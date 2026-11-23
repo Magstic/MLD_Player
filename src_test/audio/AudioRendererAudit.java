@@ -1,10 +1,12 @@
 package audio;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import mld.compile.MldCompiler;
 import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
 import mld.decode.ResourceEvent;
@@ -17,11 +19,13 @@ import mld.semantic.AudioProgram;
 import mld.semantic.NativeCompiler;
 import mld.semantic.NativeProgram;
 
-/** Deterministic code/mixer/integration vectors for the verified MldEngine 0x8001 subset. */
+/** Deterministic codec, mixer, and sampled playback regressions. */
 public final class AudioRendererAudit {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException {
         auditVerifiedDecoderVector();
         auditMfi8001ProfileFraming();
+        auditAdpcmVectors();
+        auditMachine8000Playback();
         auditMfi8002ProfileAndRendererWiring();
         auditMfi8002ControlClosure();
         auditNativeVoicePoolLimit();
@@ -35,7 +39,8 @@ public final class AudioRendererAudit {
         auditActiveAdatResourceLevelOwnership();
         auditActiveAdatLiveChannelControls();
         auditSharedLogicalSampledChannelOwners();
-        auditActiveAdatUnsupportedProfilesFailClosed();
+        auditSampledRoutes();
+        auditFixedAndOutOfRangeRoutes();
         auditMachineDurationLimit();
         auditMachine8001TwoBitRuntime();
         auditMachineLiveControls();
@@ -76,6 +81,93 @@ public final class AudioRendererAudit {
                 0x00, 0x12, 0x34, 0x56, 0x78,
                 (byte)0x9A, (byte)0xBC, (byte)0xDE, (byte)0xF0
         }));
+    }
+
+    private static void auditAdpcmVectors() {
+        byte[] adpcm = {0x71, (byte)0x8F, (byte)0xED, (byte)0xC3, 1, 0x23, 0x27, (byte)0xAB};
+        // Hashes from the lib003 codec and cache instructions, with allocation stubbed.
+        eq("0x8000 mono cache", 0x61762AF7,
+                nativeCacheHash(Mfi8000Decoder.decode(adpcm, 8000, 4, 1), 1));
+        eq("0x8000 stereo cache", 0x5534D47A,
+                nativeCacheHash(Mfi8000Decoder.decode(adpcm, 16000, 4, 2), 2));
+        eq("0x8000 single-byte stereo cache", 0xB111D292,
+                nativeCacheHash(Mfi8000Decoder.decode(Arrays.copyOf(adpcm, 1), 16000, 4, 2), 2));
+
+        byte[] imaStereo = {
+            0x34, 0x12, 10, 0, (byte)0xCC, (byte)0xED, 88, 0,
+            0x71, (byte)0x8F, (byte)0xED, (byte)0xC3, 1, 0x23, 0x27, (byte)0xAB
+        };
+        byte[] imaMono = new byte[512];
+        System.arraycopy(imaStereo, 0, imaMono, 0, 4);
+        System.arraycopy(adpcm, 0, imaMono, 4, adpcm.length);
+        System.arraycopy(imaStereo, 4, imaMono, 256, 4);
+        System.arraycopy(adpcm, 0, imaMono, 260, adpcm.length);
+        eq("0x8003 mono multiblock cache", 0x54EFB46D,
+                nativeCacheHash(Mfi8003Decoder.decode(imaMono, 8000, 4, 1), 1));
+        eq("0x8003 stereo partial block cache", 0xA42E40C5,
+                nativeCacheHash(Mfi8003Decoder.decode(imaStereo, 32000, 4, 2), 2));
+
+        short[] source = {123, -321, 5432, -1000, 32767, -32768, 9000, 151, 0};
+        eq("6400 Hz native phase cache", 0xCD459BBA,
+                nativeCacheHash(MfiPcmCache.convert(source, 6400, 1), 1));
+        eq("1280 Hz native phase accumulation", 0x6469CBAE,
+                nativeCacheHash(MfiPcmCache.convert(source, 1280, 1), 1));
+        List<TrackEvent> start = Collections.<TrackEvent>singletonList(
+                resource(0, 0, 0x00, 0x00, 0x3C));
+        AudioRenderer renderer = new AudioRenderer();
+        NativeProgram ima = compile(activeAdatDocument(0x83, 32, 4, 10, imaStereo), start, 0);
+        assertPcmHash("0x8003 active adat", renderer.render(ima), 32, 0x22332E2A);
+        NativeProgram legacy = compile(activeAdatDocument(0x80, 16, 4, 10, adpcm), start, 0);
+        assertPcmHash("0x8000 active adat", renderer.render(legacy), 16, 0x77BC0659);
+        NativeProgram oddStereo = compile(
+                activeAdatDocument(0x80, 16, 4, 10, Arrays.copyOf(adpcm, 7)), start, 0);
+        assertPcmHash("0x8000 odd stereo active adat", renderer.render(oddStereo), 14, 0x08E2C003);
+        NativeProgram awc = compile(activeAdatDocument(0x82, 2, 4, 1, repeatedEncoded(81)), start, 0);
+        assertPcmHash("0x8002 active adat at 2 kHz", renderer.render(awc), 2592, 0xD677D9FD);
+
+        imaStereo[6] = 89;
+        NativeProgram invalidIma = compile(activeAdatDocument(0x83, 32, 4, 10, imaStereo), start, 0);
+        assertPrepareRejected("0x8003 invalid initial index", invalidIma);
+    }
+
+    private static void auditMachine8000Playback() throws IOException {
+        AudioRenderer renderer = new AudioRenderer();
+        short[] expected = {
+            0, 0, -1, -1, -1, -1, -1, -1, 0, 0, 1, 1, 3, 3, 3, 3,
+            0, 0, -8, -8, -15, -15, -15, -15, 0, 0, 32, 32, 78, 78, 127, 127
+        };
+        NativeProgram direct = compile(Collections.<TrackEvent>singletonList(
+                md(0, 0, 0x71, 0x83, 0x00, 0x05, 0xFF, 0x71, 0x23)), 0);
+        eqShorts("0x002 skips the third header byte", expected,
+                renderer.render(direct).copyInterleavedPcm16());
+
+        byte[] mld = {
+            'm', 'e', 'l', 'o', 0, 0, 0, 0x27, 0, 0, 1, 1, 1,
+            't', 'r', 'a', 'c', 0, 0, 0, 0x1A,
+            0, (byte)0xFF, (byte)0xFF, 0, 6, 0x71, (byte)0x86, 0, 0x45, 1, 0x71,
+            0, (byte)0xFF, (byte)0xFF, 0, 6, 0x71, (byte)0x86, (byte)0x80, (byte)0x85, 0, 0x23,
+            0, (byte)0xFF, (byte)0xDF, 0
+        };
+        NativeProgram appended = new MldCompiler().compile(mld).getNativeProgram();
+        eqShorts("0x003 restores cached channel and operation before append/start",
+                expected, renderer.render(appended).copyInterleavedPcm16());
+
+        TrackEvent start = compact8002Control(1, 0, 0x03, 0, 127);
+        byte[] encoded = repeatedEncoded(81);
+        NativeProgram awc = compile(Arrays.asList(
+                compact8002Load(0, 0, 0, 0x01, 6400, encoded), start), 0);
+        assertPcmHash("compact AWC2 at 6400 Hz", renderer.render(awc), 800, 0x0EBD9B09);
+        int[] rates = {3200, 11025, 44100};
+        int[] frames = {1621, 471, 118};
+        int[] hashes = {0x35BE68B5, 0xFE44F527, 0xD711576D};
+        for (int i = 0; i < rates.length; i++) {
+            int rate = rates[i];
+            NativeProgram program = compile(Arrays.asList(
+                    compact8002Load(0, 0, 0, 0x01, rate, encoded), start), 0);
+            assertPcmHash("compact AWC2 at " + rate + " Hz", renderer.render(program), frames[i], hashes[i]);
+            eq("AWC2 duration estimate at " + rate + " Hz", (frames[i] + 31) / 32,
+                    Math.toIntExact(renderer.estimateLinearDurationMillis(program)));
+        }
     }
 
     private static void auditMfi8001ProfileFraming() {
@@ -165,9 +257,6 @@ public final class AudioRendererAudit {
                     || !Mfi8002Decoder.supports(rate, 4, 2)) {
                 fail("0x8002 standard profile support", "rate=" + rate);
             }
-        }
-        if (Mfi8002Decoder.supports(11025, 4, 1)) {
-            fail("0x8002 non-standard rate", "unexpectedly supported");
         }
         assert8002DecodeRejected("0x8002 mono 80-byte native minimum", new byte[80], 1);
         assert8002DecodeRejected("0x8002 stereo 161-byte native minimum", new byte[161], 2);
@@ -285,8 +374,8 @@ public final class AudioRendererAudit {
         assertSignalInRange("0x8002 16k stereo signal", renderedStereo, 0, 1024);
 
         NativeProgram unsupported = compile(Collections.<TrackEvent>singletonList(
-                compact8002Load(0, 0, 0, 0x01, 11025, encoded)), 0);
-        same("0x8002 non-standard rate remains typed only",
+                compact8002Load(0, 0, 0, 0x01, 0, encoded)), 0);
+        same("0x8002 zero rate remains typed only",
                 AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED,
                 unsupported.audio.actions.get(0).rendererSupport);
         assertDiagnostic("AUDIO_RENDERER_8002_PROFILE_UNSUPPORTED", unsupported);
@@ -318,7 +407,7 @@ public final class AudioRendererAudit {
         StereoPcm crossTrackPcm = new AudioRenderer().render(crossTrackProgram);
         int crossTrackStop = controlFrame(crossTrackProgram, 2);
         assertSignalInRange("cross-track compact start", crossTrackPcm, 0, crossTrackStop);
-        assertSilentRange("cross-track compact stop", crossTrackPcm, crossTrackStop, crossTrackPcm.getFrameCount());
+        eq("cross-track compact stop frame", crossTrackStop, crossTrackPcm.getFrameCount());
 
         List<TrackEvent> reload = new ArrayList<TrackEvent>();
         reload.add(compact8002Load(0, 0, 0, 0x01, 8000, encoded));
@@ -346,7 +435,7 @@ public final class AudioRendererAudit {
         int panFrame = controlFrame(mixedProgram, 1);
         int stopFrame = controlFrame(mixedProgram, 2);
         assertLeftSilentAfter("0x402 pan alias", mixedPcm, panFrame);
-        assertSilentRange("0x402 stop alias", mixedPcm, stopFrame, mixedPcm.getFrameCount());
+        eq("0x402 stop alias frame", stopFrame, mixedPcm.getFrameCount());
 
         NativeProgram emptyLoad = compile(Collections.<TrackEvent>singletonList(
                 compact8002Load(0, 0, 0, 0x01, 8000, new byte[0])), 0);
@@ -381,8 +470,8 @@ public final class AudioRendererAudit {
         int crossCodecReloadFrame = controlFrame(machineThen8002Program, 1);
         assertSignalInRange("0x8001 voice before 0x8002 reload",
                 machineThen8002Pcm, 0, crossCodecReloadFrame);
-        assertSilentRange("0x8002 load releases active 0x8001 voice on the same slot",
-                machineThen8002Pcm, crossCodecReloadFrame, machineThen8002Pcm.getFrameCount());
+        eq("0x8002 load releases active 0x8001 voice on the same slot",
+                crossCodecReloadFrame, machineThen8002Pcm.getFrameCount());
 
         List<List<TrackEvent>> machineThenCompactStop = emptyTrackEvents(3);
         machineThenCompactStop.get(2).add(machineStartOnTrack(
@@ -398,8 +487,8 @@ public final class AudioRendererAudit {
         int genericStopFrame = controlFrame(machineThenStopProgram, 1);
         assertSignalInRange("cross-track 0x8001 voice before compact stop",
                 machineThenStopPcm, 0, genericStopFrame);
-        assertSilentRange("compact stop uses codec-agnostic channel+slot identity",
-                machineThenStopPcm, genericStopFrame, machineThenStopPcm.getFrameCount());
+        eq("compact stop uses codec-agnostic channel+slot identity",
+                genericStopFrame, machineThenStopPcm.getFrameCount());
 
         List<TrackEvent> awcBaseline = new ArrayList<TrackEvent>();
         awcBaseline.add(compact8002Load(0, 0, 0, 0x01, 8000, encoded));
@@ -706,16 +795,70 @@ public final class AudioRendererAudit {
                         machinePanBeforeResource, 0)), 0);
     }
 
-    private static void auditActiveAdatUnsupportedProfilesFailClosed() {
-        List<TrackEvent> routedEvents = new ArrayList<TrackEvent>();
-        routedEvents.add(resource(0, 0, 0x90, 0x20));
-        routedEvents.add(resource(1, 0, 0x00, 0x00, 0x3C));
-        NativeProgram routed = compile(
-                activeAdatDocument(0x08, 0x04, 0x01, new byte[] {0x12, 0x34}), routedEvents, 0);
-        if (new AudioRenderer().hasRenderableAudio(routed)) {
-            fail("route2 active adat", "non-route0 exact output must remain fail-closed");
+    private static void auditFixedAndOutOfRangeRoutes() {
+        byte[] encoded = repeatedEncoded(512);
+        MldDocument ordinary = activeAdatDocument(8, 4, 1, encoded);
+        MldDocument fixed = activeAdatDocument(0x81, 0x07, 8, 4, 1, encoded);
+        TrackEvent pan = resource(0, 0, 0x81, 0x00);
+        TrackEvent route9 = resource(1, 0, 0x90, 0x27);
+        TrackEvent start = resource(2, 0, 0x00, 0x00, 0x3C);
+        TrackEvent route2 = resource(4, 2, 0x90, 0x20);
+        TrackEvent reset = resource(6, 4, 0x90, 0x3F);
+        List<TrackEvent> routed = Arrays.asList(pan, route9, start, route2, reset);
+        List<TrackEvent> invalid = Arrays.asList(
+                pan, route9, start, resource(3, 1, 0x90, 0x28),
+                route2, resource(5, 3, 0x90, 0x3E), reset);
+        AudioRenderer renderer = new AudioRenderer();
+        eqShorts("selectors 8 and 30 retain the previous sampled route",
+                renderer.render(compile(ordinary, routed, 4)).copyInterleavedPcm16(),
+                renderer.render(compile(ordinary, invalid, 4)).copyInterleavedPcm16());
+        StereoPcm mainRoute = renderer.render(compile(ordinary, Arrays.asList(pan, start, reset), 4));
+        assertLeftSilentAfter("audible route-0 reference", mainRoute, 0);
+        eqShorts("fixed resource remains on route 0 through channel route changes",
+                mainRoute.copyInterleavedPcm16(),
+                renderer.render(compile(fixed, routed, 4)).copyInterleavedPcm16());
+    }
+
+    private static void auditSampledRoutes() {
+        int[] samples = {100000, -20000, 3000, -5000, 7000, -11000, 13000, -17000, 19000, -23000};
+        MfiAudioMixer.Buses buses = new MfiAudioMixer.Buses(1);
+        buses.add(0, 0, samples[0], samples[1]);
+        for (int route = 2; route <= 9; route++) buses.add(0, route, samples[route], 0);
+        int pcm = buses.pcmFrame(0);
+        eq("lib003 ten-bus downmix left", 1407, (short)pcm);
+        eq("lib003 ten-bus downmix right", -468, (short)(pcm >>> 16));
+
+        byte[] encoded = repeatedEncoded(1024);
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(resource(0, 0, 0x81, 0x00));
+        events.add(machineStart(1, 0, encoded.length, encoded));
+        events.add(resource(2, 1, 0x90, 0x27));
+        events.add(resource(3, 2, 0x90, 0x3F));
+        NativeProgram program = compile(events, 2);
+        AudioPlaybackSource playback = new AudioRenderer().preparePlayback(program);
+        StereoPcm rendered = playback.renderLinear();
+        int firstRouted = controlFrame(program, 1);
+        int firstRestored = controlFrame(program, 2);
+        short[] data = rendered.copyInterleavedPcm16();
+        int audible = 0;
+        for (int frame = 0; frame < rendered.getFrameCount(); frame++) {
+            if (frame >= firstRouted && frame < firstRestored) {
+                eq("live route9 mono downmix", data[2 * frame + 1], data[2 * frame]);
+                if (data[2 * frame] != 0) audible++;
+            } else {
+                eq("live route0 preserves pan", 0, data[2 * frame]);
+            }
         }
-        assertPrepareRejected("route2 active adat fail-closed", routed);
+        if (audible == 0) fail("route9", "live route did not carry the playing slot");
+        int transportStart = firstRouted - 1;
+        int transportFrames = firstRestored + 1 - transportStart;
+        byte[] streamed = playback.forTransport(0, playback.getLinearDurationMicros())
+                .renderFrames(transportStart, transportFrames);
+        eq("transport route window byte count", transportFrames * 4, streamed.length);
+        for (int i = 0; i < streamed.length / 2; i++) {
+            short sample = (short)((streamed[i * 2] & 0xFF) | (streamed[i * 2 + 1] << 8));
+            eq("transport route downmix sample " + i, data[transportStart * 2 + i], sample);
+        }
     }
 
     private static void auditVoiceStartStateAndTiming() {
@@ -937,7 +1080,7 @@ public final class AudioRendererAudit {
         events.add(md(0, 0,
                 0x71, 0x84, 0x00, 0x45, 0x00,
                 0x00, 0x00, 0x00, 0x02, 0x12, 0x34));
-        events.add(md(1, 0, 0x71, 0x86, 0x00, 0x45, 0x00, 0x12));
+        events.add(compact8002Load(1, 0, 1, 0x01, 0, repeatedEncoded(81)));
         NativeProgram program = compile(events, 0);
         if (new AudioRenderer().hasRenderableAudio(program)) {
             fail("mixed unsupported sampled path", "partial renderer output remained enabled");
@@ -1169,6 +1312,15 @@ public final class AudioRendererAudit {
         return hash;
     }
 
+    private static void assertPcmHash(String name, StereoPcm pcm, int frames, int expectedHash) {
+        eq(name + " frames", frames, pcm.getFrameCount());
+        int hash = 0x811C9DC5;
+        for (short sample : pcm.copyInterleavedPcm16()) {
+            hash = (hash ^ sample) * 16777619;
+        }
+        eq(name + " PCM", expectedHash, hash);
+    }
+
     private static int controlFrame(NativeProgram program, int rawTick) {
         return (int)AudioPlaybackSource.microsToFrameFloor(
                 program.timing.rawTickToMicros(rawTick), AudioPlaybackSource.NATIVE_SAMPLE_RATE);
@@ -1176,10 +1328,13 @@ public final class AudioRendererAudit {
 
     private static void assertPcmEqualsFrom(
             String name, StereoPcm expected, StereoPcm actual, int firstFrame) {
+        eq(name + " frame count", expected.getFrameCount(), actual.getFrameCount());
+        if (firstFrame < 0 || firstFrame >= expected.getFrameCount()) {
+            fail(name, "no PCM to compare at frame " + firstFrame);
+        }
         short[] expectedSamples = expected.copyInterleavedPcm16();
         short[] actualSamples = actual.copyInterleavedPcm16();
-        int endFrame = Math.min(expected.getFrameCount(), actual.getFrameCount());
-        for (int frame = firstFrame; frame < endFrame; frame++) {
+        for (int frame = firstFrame; frame < expected.getFrameCount(); frame++) {
             int sample = frame * 2;
             if (expectedSamples[sample] != actualSamples[sample]
                     || expectedSamples[sample + 1] != actualSamples[sample + 1]) {
@@ -1200,8 +1355,12 @@ public final class AudioRendererAudit {
 
     private static void assertSilentRange(
             String name, StereoPcm pcm, int firstFrame, int endFrame) {
+        if (firstFrame < 0 || firstFrame >= endFrame || endFrame > pcm.getFrameCount()) {
+            fail(name, "invalid silence range " + firstFrame + ".." + endFrame
+                    + " in " + pcm.getFrameCount() + " frames");
+        }
         short[] samples = pcm.copyInterleavedPcm16();
-        for (int frame = Math.max(0, firstFrame); frame < Math.min(endFrame, pcm.getFrameCount()); frame++) {
+        for (int frame = firstFrame; frame < endFrame; frame++) {
             int sample = frame * 2;
             if (samples[sample] != 0 || samples[sample + 1] != 0) {
                 fail(name, "nonzero sample at frame " + frame);
@@ -1313,11 +1472,21 @@ public final class AudioRendererAudit {
 
     private static MldDocument activeAdatDocument(
             int rateKHz, int codedBits, int channels, byte[] encoded) {
+        return activeAdatDocument(0x81, rateKHz, codedBits, channels, encoded);
+    }
+
+    private static MldDocument activeAdatDocument(
+            int selector, int rateKHz, int codedBits, int channelFormat, byte[] encoded) {
+        return activeAdatDocument(selector, 0x03, rateKHz, codedBits, channelFormat, encoded);
+    }
+
+    private static MldDocument activeAdatDocument(
+            int selector, int flags, int rateKHz, int codedBits, int channelFormat, byte[] encoded) {
         byte[] payload = new byte[13 + encoded.length];
         payload[0] = 0x00;
         payload[1] = 0x0B;
-        payload[2] = (byte)0x81;
-        payload[3] = 0x03;
+        payload[2] = (byte)selector;
+        payload[3] = (byte)flags;
         payload[4] = 'a';
         payload[5] = 'd';
         payload[6] = 'p';
@@ -1326,7 +1495,7 @@ public final class AudioRendererAudit {
         payload[9] = 0x03;
         payload[10] = (byte)rateKHz;
         payload[11] = (byte)codedBits;
-        payload[12] = (byte)channels;
+        payload[12] = (byte)channelFormat;
         System.arraycopy(encoded, 0, payload, 13, encoded.length);
         List<TopLevelChunk> chunks = new ArrayList<TopLevelChunk>();
         chunks.add(new TopLevelChunk(

@@ -93,6 +93,66 @@ public final class MfiAudioMixer {
         return (int)(((long)sample * (long)gain) >> 15);
     }
 
+    /** Per-route accumulators for one render window and the ordinary SoundLib output. */
+    static final class Buses {
+        private static final float AUX_GAIN = 0x1.6a09e6p-1f;
+        private final int[] left;
+        private final int[] right;
+        private final int[][] auxiliary = new int[8][];
+        private boolean hasAuxiliary;
+
+        Buses(int frames) {
+            left = new int[frames];
+            right = new int[frames];
+        }
+
+        void add(int frame, int route, int mixedLeft, int mixedRight) {
+            if (route == 0) {
+                left[frame] += mixedLeft;
+                right[frame] += mixedRight;
+                return;
+            }
+            int index = route - 2;
+            if (auxiliary[index] == null) {
+                auxiliary[index] = new int[left.length];
+                hasAuxiliary = true;
+            }
+            // Addition wraps before the route is exported, so L+R can share one accumulator.
+            auxiliary[index][frame] += mixedLeft + mixedRight;
+        }
+
+        strictfp int pcmFrame(int frame) {
+            int leftBus = left[frame] << 2;
+            int rightBus = right[frame] << 2;
+            if (!hasAuxiliary) return pack(leftBus, rightBus);
+
+            double l = leftBus;
+            float r = rightBus;
+            // The native loop is unrolled by four buses. Match its binary32 spills.
+            for (int bus = 0; bus < auxiliary.length; bus += 4) {
+                double a = contribution(bus, frame);
+                double b = contribution(bus + 1, frame);
+                double c = contribution(bus + 2, frame);
+                double d = contribution(bus + 3, frame);
+                float leftAfterB = (float)((l + a) + b);
+                double rightAfterB = ((double)r + (float)a) + b;
+                l = (double)(float)(leftAfterB + c) + d;
+                r = (float)((double)(float)(rightAfterB + c) + (float)d);
+            }
+            return pack((int)(long)l, (int)(long)r);
+        }
+
+        private strictfp double contribution(int bus, int frame) {
+            return auxiliary[bus] == null ? 0.0 : (auxiliary[bus][frame] << 2) * (double)AUX_GAIN;
+        }
+
+        private static int pack(int leftBus, int rightBus) {
+            int l = clamp(leftBus >> 8, -32767, 32767);
+            int r = clamp(rightBus >> 8, -32767, 32767);
+            return (l & 0xFFFF) | (r << 16);
+        }
+    }
+
     private static int multiplyQ16(int left, int right) {
         return (int)(((long)left * (long)right) >> 16);
     }

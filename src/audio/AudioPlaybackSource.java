@@ -64,12 +64,17 @@ public final class AudioPlaybackSource {
             throw new IllegalArgumentException("rendered MLD PCM is too large");
         }
         int frames = (int)Math.max(1L, linearFrameCount);
-        int[] left = new int[frames];
-        int[] right = new int[frames];
+        MfiAudioMixer.Buses buses = new MfiAudioMixer.Buses(frames);
         for (Voice voice : voices) {
-            mixVoice(left, right, 0L, frames, voice, voice.startFrame);
+            mixVoice(buses, 0L, frames, voice, voice.startFrame);
         }
-        return stereo(left, right);
+        short[] interleaved = new short[frames * 2];
+        for (int frame = 0; frame < frames; frame++) {
+            int pcm = buses.pcmFrame(frame);
+            interleaved[frame * 2] = (short)pcm;
+            interleaved[frame * 2 + 1] = (short)(pcm >>> 16);
+        }
+        return new StereoPcm(sampleRate, interleaved);
     }
 
     public AudioPcmTimeline forTransport(int requestedLoopCount, long wholePassMicros) {
@@ -126,18 +131,19 @@ public final class AudioPlaybackSource {
         final int sourceFrame;
         final int leftGain;
         final int rightGain;
+        final int route;
 
-        GainSegment(int sourceFrame, int leftGain, int rightGain) {
+        GainSegment(int sourceFrame, int leftGain, int rightGain, int route) {
             if (sourceFrame < 0) throw new IllegalArgumentException("sourceFrame < 0");
             this.sourceFrame = sourceFrame;
             this.leftGain = leftGain;
             this.rightGain = rightGain;
+            this.route = route;
         }
     }
 
     static void mixVoice(
-            int[] left,
-            int[] right,
+            MfiAudioMixer.Buses buses,
             long chunkStartFrame,
             long chunkEndFrame,
             Voice voice,
@@ -162,8 +168,7 @@ public final class AudioPlaybackSource {
                     voice.resource.leftAt(sourceFrame), segment.leftGain);
             int mixedRight = MfiAudioMixer.applyVoiceGain(
                     voice.resource.rightAt(sourceFrame), segment.rightGain);
-            left[targetIndex + i] += mixedLeft;
-            right[targetIndex + i] += mixedRight;
+            buses.add(targetIndex + i, segment.route, mixedLeft, mixedRight);
         }
     }
 
@@ -178,34 +183,17 @@ public final class AudioPlaybackSource {
         return low;
     }
 
-    static byte[] interleavedBytes(int[] routeLeft, int[] routeRight) {
-        byte[] bytes = new byte[routeLeft.length * 4];
-        for (int frame = 0; frame < routeLeft.length; frame++) {
-            short l = quantizeRoute0(routeLeft[frame]);
-            short r = quantizeRoute0(routeRight[frame]);
+    static byte[] interleavedBytes(MfiAudioMixer.Buses buses, int frames) {
+        byte[] bytes = new byte[frames * 4];
+        for (int frame = 0; frame < frames; frame++) {
+            int pcm = buses.pcmFrame(frame);
             int offset = frame * 4;
-            bytes[offset] = (byte)(l & 0xFF);
-            bytes[offset + 1] = (byte)((l >>> 8) & 0xFF);
-            bytes[offset + 2] = (byte)(r & 0xFF);
-            bytes[offset + 3] = (byte)((r >>> 8) & 0xFF);
+            bytes[offset] = (byte)pcm;
+            bytes[offset + 1] = (byte)(pcm >>> 8);
+            bytes[offset + 2] = (byte)(pcm >>> 16);
+            bytes[offset + 3] = (byte)(pcm >>> 24);
         }
         return bytes;
-    }
-
-    private StereoPcm stereo(int[] routeLeft, int[] routeRight) {
-        short[] interleaved = new short[routeLeft.length * 2];
-        for (int frame = 0; frame < routeLeft.length; frame++) {
-            interleaved[frame * 2] = quantizeRoute0(routeLeft[frame]);
-            interleaved[frame * 2 + 1] = quantizeRoute0(routeRight[frame]);
-        }
-        return new StereoPcm(sampleRate, interleaved);
-    }
-
-    /** plugin route0 <<2, SoundLib arithmetic >>8, then legacy +/-32767 clamp. */
-    static short quantizeRoute0(int routeSample) {
-        int bus = routeSample << 2;
-        int shifted = bus >> 8;
-        return (short)clamp(shifted, -32767, 32767);
     }
 
     static long microsToFrameFloor(long micros, int sampleRate) {

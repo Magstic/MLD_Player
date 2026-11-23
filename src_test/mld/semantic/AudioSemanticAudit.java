@@ -21,7 +21,7 @@ public final class AudioSemanticAudit {
         auditConditionalFinalStateProvenance();
         auditSampledResourceDefaults();
         auditSampledResourceControls();
-        auditUnsupportedRendererDiagnostics();
+        auditMachineAudioProfiles();
         auditVerifiedTwoBitActiveAdatProfile();
         auditStrictVerifiedRendererProfile();
         auditSharedCompactSlotState();
@@ -172,7 +172,7 @@ public final class AudioSemanticAudit {
         eq("BF does not invent sampled-global action", 2, resetProgram.audio.actions.size());
     }
 
-    private static void auditUnsupportedRendererDiagnostics() {
+    private static void auditMachineAudioProfiles() {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
         events.add(md(0, 0,
                 0x71, 0x86,
@@ -190,10 +190,6 @@ public final class AudioSemanticAudit {
                 audio, 0x003, AudioProgram.ActionKind.SLOT_LOAD);
         isTrue("cached 8000 state", cached8000.cacheAware);
         eq("cached 8000 rate", 16000, cached8000.sampleRate);
-        same("8000 renderer unsupported",
-                AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED,
-                cached8000.rendererSupport);
-        containsDiagnostic(audio, "AUDIO_RENDERER_8000_UNSUPPORTED");
 
         AudioProgram.AudioAction twoBit = action(
                 audio, 0x106, AudioProgram.ActionKind.SLOT_LOAD_AND_START);

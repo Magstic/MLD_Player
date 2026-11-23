@@ -199,22 +199,21 @@ The layered parser consumes its payload and stores no dedicated metadata object.
 - excluded from the layered top-level chunk table
 - used as a selector-local subchunk inside legacy `adat` selector bodies
 
-### Selector `0x81` / Type `0x8001`
+### Sampled Audio Selectors
 
-- selector `0x81` selects MFiAudio type `0x8001`
-- selector flag bit `0x04` is clear on the sampled-resource playback path
+- selectors `0x80..0x83` select MFiAudio types `0x8000..0x8003`, respectively
+- selector flag bit `0x04` fixes a resource to route `0` in ordinary playback
 - selector-local `adpm` byte `0` gives source rate in kHz
 - selector-local `adpm` byte `1` gives coded bit depth
 - selector-local `adpm` byte `2` low3 gives channel count
-- accepted source rates: `8000`, `16000`, `32000` Hz
-- accepted coded depths: `2`, `4`
-- accepted channel counts: `1`, `2`
+- selector-local `adpm` byte `2` bit3 gives the codec format flag
 - bytes following the selector section are coded audio payload
 - `0x7F 00` starts the active resource
 - `0x7F 01` stops matching active voices
 - `0x7F 80/81` update sampled logical-channel level/pan
 - `0x7F 90` updates sampled route/config state
 
+Codec profiles are defined in `mld_audio_effects_spec.md`.
 
 ## Track Event Stream
 
@@ -513,7 +512,8 @@ Short-form payload layouts:
   - monolithic synth dispatch writes the selected config-slot pointer
   - synth selector `31` clears an out-of-range target config slot
   - audio target uses `trackIndex * 4 + localLane`
-  - audio selector `0..30` selects sampled route `selector + 2`
+  - in ordinary playback, audio selectors `0..7` select sampled routes `2..9`
+  - audio selectors `8..30` leave the ordinary sampled route unchanged
   - audio selector `31` restores sampled route `0`
 
 Config and route relationship:
@@ -645,6 +645,7 @@ Handler `2` body:
 
 - byte 0: channel high2, slot low6
 - byte 1: operation high2, format low6
+- byte 2: consumed header byte
 - remaining bytes: slot payload
 - format `4`: `4000 Hz`
 - format `5`: `8000 Hz`
@@ -658,7 +659,7 @@ Operations:
 
 The layered start gate accepts packed channel values `0/1` and applies additional live player-state gates.
 
-Handler `3` body adds one control byte after byte 1:
+Handler `3` uses byte 2 as a control byte:
 
 - control bit 0 participates in active-slot cache reuse
 - format `4`: `4000 Hz`

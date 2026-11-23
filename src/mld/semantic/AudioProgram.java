@@ -85,7 +85,8 @@ public final class AudioProgram {
         RESOURCE_ADAT(-1),
         MFI_8000(0x8000),
         MFI_8001(0x8001),
-        MFI_8002(0x8002);
+        MFI_8002(0x8002),
+        MFI_8003(0x8003);
 
         public final int nativeSelector;
 
@@ -96,10 +97,16 @@ public final class AudioProgram {
 
     public enum RendererSupport {
         CONTROL_ONLY,
+        VERIFIED_8000_4BIT,
         VERIFIED_8001_4BIT,
         VERIFIED_8001_2BIT,
         VERIFIED_8002_AWC2_4BIT,
-        RECOGNIZED_UNSUPPORTED
+        VERIFIED_8003_IMA_4BIT,
+        RECOGNIZED_UNSUPPORTED;
+
+        public boolean isVerifiedCodec() {
+            return this != CONTROL_ONLY && this != RECOGNIZED_UNSUPPORTED;
+        }
     }
 
     public enum BranchEffect {
@@ -374,6 +381,10 @@ public final class AudioProgram {
             this.encodedPayload = encodedPayload == null
                     ? new byte[0]
                     : Arrays.copyOf(encodedPayload, encodedPayload.length);
+        }
+
+        public boolean followsChannelRoute() {
+            return (selectorFlags & 0x04) == 0;
         }
 
         public byte[] copyEncodedPayload() {

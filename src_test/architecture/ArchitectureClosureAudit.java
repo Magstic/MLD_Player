@@ -171,7 +171,7 @@ public final class ArchitectureClosureAudit {
                 sourceRoot, sources,
                 "new DecodedSampledResource(",
                 "audio/Mfi8001Decoder.java",
-                "audio/Mfi8002Decoder.java");
+                "audio/MfiPcmCache.java");
         String renderer = read(sourceRoot.resolve("audio/AudioRenderer.java"));
         if (renderer.contains("MldDocument") || renderer.contains("rawBytes")) {
             fail("AudioRenderer must consume semantic sampled resources, not raw MLD container bytes");

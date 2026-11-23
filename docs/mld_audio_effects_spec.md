@@ -16,9 +16,9 @@ MLD grammar and event ordering are defined in `mld_canonical_spec.md`. MIDI proj
 
 Top-level `ainf` selects the active contiguous `adat` resource set.
 
-Selector `0x81` defines MFiAudio type `0x8001`.
+Selectors `0x80` through `0x83` select MFiAudio types `0x8000` through `0x8003`, respectively.
 
-Accepted source profiles:
+Accepted `0x8001` source profiles:
 
 | coded bits | sample rate | channels |
 |---:|---:|---:|
@@ -30,8 +30,11 @@ Selector-local `adpm` fields:
 - byte `0`: source rate in kHz
 - byte `1`: coded bit depth
 - byte `2` low3: channel count
+- byte `2` bit3: codec format flag
 
 The coded payload follows the selector section.
+
+Types `0x8000`, `0x8002`, and `0x8003` require four coded bits and flag `0` for mono or `1` for stereo. Selector flag `0x04` fixes a resource to route `0` in ordinary playback. Resources with the flag clear follow the live logical-channel route.
 
 Live resource controls:
 
@@ -42,6 +45,14 @@ Live resource controls:
 - `0x7F 90`: sampled route/config selection
 
 Repeated starts allocate independent voices. Resource data remains cached across voice completion.
+
+## MFiAudio `0x8000`
+
+Each channel starts with predictor `0` and step `127`. The decoder processes the high nibble before the low nibble in mono. Stereo uses the high nibble for channel 0 and the low nibble for channel 1, with separate state per channel. Every coded byte contributes one stereo frame, including the last byte of an odd-length payload.
+
+Each code adds or subtracts `(step >> 3)` plus the selected terms `step`, `step >> 1`, and `step >> 2`. The predictor is clamped to signed PCM16. The next step is `(step * factor) >> 8`, clamped to `[127, 24576]`. The factors are `{230,230,230,230,307,409,512,614}`, indexed by the low three code bits.
+
+Mono yields two source frames per byte. Stereo yields one source frame per byte. Both feed the common MFiAudio PCM16 cache converter.
 
 ## MFiAudio `0x8001` G.726
 
@@ -221,6 +232,22 @@ Handler `0x401` compact controls:
 
 Handler `0x402` delegates code `7` to `0x400`, code `9/15` to start, code `10` to stop, code `11` to pan, and code `8` to route-state handler `0x407`.
 
+### Common PCM16 cache converter
+
+`0x8000`, `0x8002`, and `0x8003` promote PCM16 by shifting left 8 bits and use the shared 32-kHz FIR. The FIR uses eight samples per channel, 512 phases, and zero-initialized history. Each filter input is the promoted sample shifted right 6 bits. The coefficient products accumulate in signed 32-bit arithmetic and the result is shifted right 8 bits.
+
+The phase accumulator starts at `1`. Consuming one input frame subtracts `1`. While phase is below `1`, the converter emits using phase index `trunc(phase * 512)`, then adds the double-precision ratio `sourceRate / 32000`.
+
+The converter accepts positive source rates. The playback cache is sized from the number of frames emitted by the phase accumulator. The legacy allocation `sourceFrames * floor(32000 / sourceRate)` can be smaller than that count.
+
+## MFiAudio `0x8003`
+
+The codec accepts `8000`, `11025`, `16000`, `22050`, `32000`, and `44100` Hz. Active `adat` encodes an integer rate in kHz. Its supported cache rates are `8000`, `16000`, and `32000` Hz.
+
+The payload uses blocked IMA ADPCM. A full block occupies `256` bytes per channel at `8000/11025/16000` Hz, `512` at `22050/32000` Hz, and `1024` at `44100` Hz. Each channel header has a signed LE16 predictor, an index in `0..88`, and one unused byte. The starting predictor is emitted as the first frame. Codes are low nibble first. Stereo stores four code bytes for channel 0 followed by four for channel 1 in each group.
+
+After reading all channel headers, the decoder uses a full block when the remaining byte count exceeds `2 * (blockBytesPerChannel - 4)`. Otherwise it decodes the remainder as the last block. Stereo remainders require complete eight-byte code groups. The output buffer has two source frames per input byte, with PCM zero after the decoded prefix.
+
 ## Sampled Voice Pool
 
 The layered MFiAudio backend maintains 16 active sampled voices.
@@ -243,7 +270,7 @@ The sampled gain chain contains resource level, start level, logical-channel lev
 
 ## Routes
 
-`0x7F 90` updates sampled route/config selection.
+For the audio target, `0x7F 90` selectors `0..7` select routes `2..9` in ordinary playback. Selectors `8..30` leave the route unchanged. Selector `31` restores route `0`.
 
 Handler `0x407` consumes 16 route bytes. For each lane:
 
@@ -257,7 +284,9 @@ classB = (byte >> 2) & 3
 - classA `0/2`: retain route flag
 - classB: stored route class
 
-Route `0` is the standard stereo sampled output path.
+Ordinary sampled slots and resources read the logical-channel route during mixing. A route change applies to voices already playing on that channel. Route `0` retains stereo. Routes `2..9` each have a separate stereo accumulator. Route `1` has no ordinary exported bus.
+
+Route `0` exports left and right buses shifted left 2 bits. Each route `2..9` exports a mono bus by adding its stereo channels and shifting left 2 bits, with signed 32-bit wrap. The stereo downmix adds buses `2..9` in order to both main channels using the binary32 coefficient `0x3F3504F3`. Intermediate results round to binary32. Each final result is truncated toward zero, shifted right 8 bits, and clamped to `[-32767, 32767]`.
 
 ## 3D Auxiliary Events
 

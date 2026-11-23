@@ -176,7 +176,7 @@ public final class MdNormalizer {
             int offset,
             Map<String, Object> details,
             boolean cachedVariant) {
-        if (!has(payload, offset, 2)) return;
+        if (!has(payload, offset, 3)) return;
         int channelSlot = u8(payload, offset);
         int opFormat = u8(payload, offset + 1);
         int operation = (opFormat >> 6) & 0x03;
@@ -192,8 +192,8 @@ public final class MdNormalizer {
         if (formatCode == 4) details.put("sampleRate", Integer.valueOf(4000));
         if (formatCode == 5) details.put("sampleRate", Integer.valueOf(8000));
         if (cachedVariant && formatCode == 6) details.put("sampleRate", Integer.valueOf(16000));
-        int payloadOffset = offset + (cachedVariant ? 3 : 2);
-        if (cachedVariant && has(payload, offset + 2, 1)) {
+        int payloadOffset = offset + 3;
+        if (cachedVariant) {
             details.put("controlFlag", Integer.valueOf(u8(payload, offset + 2) & 0x01));
         }
         if (payloadOffset <= payload.length) {

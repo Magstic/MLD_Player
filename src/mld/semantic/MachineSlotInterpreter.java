@@ -17,7 +17,7 @@ final class MachineSlotInterpreter {
             byte[] payload,
             boolean cached,
             List<Diagnostic> diagnostics) {
-        int headerSize = cached ? 3 : 2;
+        int headerSize = 3;
         if (!MachineAudioSupport.has(payload, match.bodyOffset, headerSize)) {
             MachineAudioSupport.truncated(
                     event, match, diagnostics, cached ? "cached 0x8000 header" : "0x8000 header");
@@ -41,13 +41,6 @@ final class MachineSlotInterpreter {
                     "AUDIO_MD_8000_FORMAT_UNSUPPORTED",
                     "Recognized 0x8000 format code " + formatCode
                             + " has no verified sample-rate mapping.");
-        }
-        if (mayExecute) {
-            MachineAudioSupport.unsupported(
-                    diagnostics,
-                    event,
-                    "AUDIO_RENDERER_8000_UNSUPPORTED",
-                    "MFiAudio type 0x8000 semantics are recognized; renderer support is not implemented.");
         }
         AudioProgram.ActionKind actionKind = operationKind(match.handlerId, operation);
         if (!cached && actionKind != AudioProgram.ActionKind.SLOT_LOAD
@@ -77,7 +70,7 @@ final class MachineSlotInterpreter {
                 cached,
                 false,
                 localChannel <= 1,
-                AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED,
+                AudioProgram.RendererSupport.VERIFIED_8000_4BIT,
                 mayExecute
                         ? AudioProgram.BranchEffect.BACKEND_ACTION
                         : AudioProgram.BranchEffect.NO_ACTION,
@@ -194,9 +187,7 @@ final class MachineSlotInterpreter {
             durationMs = Math.round((sampleCount * 1000.0) / sampleRate);
         }
         boolean verifiedRendererProfile = slot < 64
-                && encoded.length >= 81 * channelCount
-                && (sampleRate == 4000 || sampleRate == 8000
-                        || sampleRate == 16000 || sampleRate == 32000);
+                && SampledAudioFormat.supports8002(sampleRate, 4, channelCount, encoded.length);
         AudioProgram.RendererSupport support = verifiedRendererProfile
                 ? AudioProgram.RendererSupport.VERIFIED_8002_AWC2_4BIT
                 : AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED;
@@ -205,7 +196,7 @@ final class MachineSlotInterpreter {
                     diagnostics,
                     event,
                     "AUDIO_RENDERER_8002_PROFILE_UNSUPPORTED",
-                    "Recognized 0x8002 audio is outside the verified native-length slot-0..63, 4/8/16/32-kHz mono/stereo AWC2 renderer profiles.");
+                    "Compact AWC2 requires slot 0..63, a positive sample rate, and at least 81 coded bytes per channel.");
         }
         return MachineAudioSupport.action(
                 order,
@@ -244,7 +235,7 @@ final class MachineSlotInterpreter {
         return AudioProgram.ActionKind.SLOT_LOAD;
     }
 
-    private static int format8000Rate(int formatCode, boolean cached) {
+    static int format8000Rate(int formatCode, boolean cached) {
         if (formatCode == 4) return 4000;
         if (formatCode == 5) return 8000;
         if (cached && formatCode == 6) return 16000;

@@ -65,6 +65,7 @@ public final class MachineDependentSemanticsAudit {
         text("71 83 op0 enters start gate after load", "load_refresh_then_start_gate", textDetail(e3, "layeredOperation"));
         eq("71 83 format", 4, intDetail(e3, "formatCode"));
         eq("71 83 rate", 4000, intDetail(e3, "sampleRate"));
+        eq("71 83 third header byte is not coded data", 1, intDetail(e3, "codedPayloadLength"));
 
         MdNormalizedEvent e4 = at(result, 4);
         eq("61 83 handler", 0x109, intDetail(e4, "handlerId"));

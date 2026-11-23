@@ -275,7 +275,7 @@ final class AudioState {
                     int localLane = lane + (4 * resourceEvent.trackIndex);
                     if (audioTarget) {
                         logicalChannel = localLane;
-                        channelDispatchEligible = true;
+                        channelDispatchEligible = rawSubvalue < 8 || clearWhenOutOfRange;
                     } else {
                         logicalChannel = resolveVoiceMap(voiceMap, localLane);
                         channelDispatchEligible = logicalChannel >= 0 && logicalChannel < 16;
@@ -427,7 +427,7 @@ final class AudioState {
 
     private static AudioProgram.SampledResource buildSampledResource(
             LegacySelectorSummary legacy, byte[] payload) {
-        if (legacy == null || legacy.selectorId != 0x81
+        if (legacy == null || legacy.selectorId < 0x80 || legacy.selectorId > 0x83
                 || legacy.adpmByte0 < 0 || legacy.adpmByte1 < 0 || legacy.adpmByte2Low3 < 0) {
             return null;
         }
@@ -437,8 +437,16 @@ final class AudioState {
         }
         byte[] encoded = new byte[payload.length - selectorEnd];
         System.arraycopy(payload, selectorEnd, encoded, 0, encoded.length);
+        AudioProgram.AudioType type;
+        switch (legacy.selectorId) {
+            case 0x80: type = AudioProgram.AudioType.MFI_8000; break;
+            case 0x81: type = AudioProgram.AudioType.MFI_8001; break;
+            case 0x82: type = AudioProgram.AudioType.MFI_8002; break;
+            case 0x83: type = AudioProgram.AudioType.MFI_8003; break;
+            default: throw new AssertionError(legacy.selectorId);
+        }
         return new AudioProgram.SampledResource(
-                AudioProgram.AudioType.MFI_8001,
+                type,
                 legacy.selectorId,
                 legacy.selectorFlags,
                 legacy.adpmByte0 * 1000,

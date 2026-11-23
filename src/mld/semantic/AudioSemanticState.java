@@ -40,6 +40,7 @@ final class AudioSemanticState {
             new LinkedHashMap<Integer, MutableSlotState>();
     private final Map<Integer, SharedSlotCache> sharedSlotCaches =
             new LinkedHashMap<Integer, SharedSlotCache>();
+    private final boolean[] direct8000Loads = new boolean[64];
     private final Map<String, MutableConfigBinding> configs =
             new LinkedHashMap<String, MutableConfigBinding>();
     private final int[] routeFlags = filled(16, -1);
@@ -96,15 +97,14 @@ final class AudioSemanticState {
         addResourceExecutionAction(action);
 
         if (action.kind == AudioProgram.ActionKind.RESOURCE_START
-                && action.rendererSupport != AudioProgram.RendererSupport.VERIFIED_8001_4BIT
-                && action.rendererSupport != AudioProgram.RendererSupport.VERIFIED_8001_2BIT) {
+                && !action.rendererSupport.isVerifiedCodec()) {
             diagnostics.add(new Diagnostic(
                     "AUDIO_RENDERER_RESOURCE_ADAT_UNSUPPORTED",
                     Diagnostic.Severity.UNSUPPORTED,
                     event.trackIndex,
                     event.eventIndex,
                     event.rawTick,
-                    "Top-level active-adat resource is recognized but is outside the verified 0x8001 renderer profiles."));
+                    "Active-adat resource is outside the supported sampled codec profiles."));
         }
         if (action.kind == AudioProgram.ActionKind.CONFIG_SELECT) {
             diagnostics.add(new Diagnostic(
@@ -289,8 +289,12 @@ final class AudioSemanticState {
                     .append(action.controlFlag).append(',')
                     .append(action.durationByteCount).append(',')
                     .append(action.durationMs).append(',')
-                    .append(java.util.Base64.getEncoder().encodeToString(state.encodedPayload))
-                    .append(';');
+                    .append(java.util.Base64.getEncoder().encodeToString(state.encodedPayload));
+            if (state.decodedAction != null) {
+                out.append(',').append(state.decodedAction.sampleRate).append(',')
+                        .append(java.util.Base64.getEncoder().encodeToString(state.decodedPayload));
+            }
+            out.append(';');
         }
         out.append('|');
         for (Map.Entry<Integer, SharedSlotCache> entry : sharedSlotCaches.entrySet()) {
@@ -313,6 +317,7 @@ final class AudioSemanticState {
         for (int value : routeFlags) out.append(value).append(',');
         out.append('|');
         for (int value : routeClasses) out.append(value).append(',');
+        for (boolean loaded : direct8000Loads) out.append(loaded ? '1' : '0');
         return out.toString();
     }
 
@@ -330,6 +335,7 @@ final class AudioSemanticState {
         int channelCount = -1;
         int durationByteCount = -1;
         long durationMs = -1L;
+        AudioProgram.BranchEffect layeredEffect = AudioProgram.BranchEffect.BACKEND_ACTION;
         switch (state.command) {
             case 0x00:
                 kind = AudioProgram.ActionKind.RESOURCE_START;
@@ -348,16 +354,7 @@ final class AudioSemanticState {
                         durationMs = ((long)durationByteCount * 8000L)
                                 / ((long)sampleRate * codedBits * channelCount);
                     }
-                    if (type == AudioProgram.AudioType.MFI_8001
-                            && (resource.selectorFlags & 0x04) == 0) {
-                        if ((codedBits == 2 || codedBits == 4)
-                                && (sampleRate == 8000 || sampleRate == 16000 || sampleRate == 32000)
-                                && (channelCount == 1 || channelCount == 2)) {
-                            support = codedBits == 2
-                                    ? AudioProgram.RendererSupport.VERIFIED_8001_2BIT
-                                    : AudioProgram.RendererSupport.VERIFIED_8001_4BIT;
-                        }
-                    }
+                    support = resourceRendererSupport(entry);
                 }
                 break;
             case 0x01:
@@ -376,6 +373,9 @@ final class AudioSemanticState {
                 if ("audio".equals(state.target)) {
                     kind = AudioProgram.ActionKind.CHANNEL_ROUTE;
                     value = state.clearWhenOutOfRange ? 0 : state.rawSubvalue + 2;
+                    if (!state.channelDispatchEligible) {
+                        layeredEffect = AudioProgram.BranchEffect.NO_ACTION;
+                    }
                 } else {
                     kind = AudioProgram.ActionKind.CONFIG_SELECT;
                     value = state.rawSubvalue;
@@ -413,9 +413,41 @@ final class AudioSemanticState {
                         || (kind != AudioProgram.ActionKind.CONFIG_SELECT
                         && kind != AudioProgram.ActionKind.CHANNEL_ROUTE),
                 support,
-                AudioProgram.BranchEffect.BACKEND_ACTION,
+                layeredEffect,
                 monolithicResourceEffect(kind),
                 null);
+    }
+
+    private static AudioProgram.RendererSupport resourceRendererSupport(
+            AudioProgram.ResourceCatalogEntry entry) {
+        AudioProgram.SampledResource resource = entry.sampledResource;
+        AudioProgram.RendererSupport unsupported = AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED;
+        int rate = resource.sampleRate;
+        int bits = resource.codedBits;
+        int channels = resource.channelCount;
+        int bytes = resource.encodedPayloadLength();
+        if (resource.audioType == AudioProgram.AudioType.MFI_8001) {
+            if ((rate == 8000 || rate == 16000 || rate == 32000)
+                    && (channels == 1 || channels == 2)) {
+                if (bits == 2) return AudioProgram.RendererSupport.VERIFIED_8001_2BIT;
+                if (bits == 4) return AudioProgram.RendererSupport.VERIFIED_8001_4BIT;
+            }
+            return unsupported;
+        }
+        if (entry.adpmByte2Bit3 != channels - 1) return unsupported;
+        switch (resource.audioType) {
+            case MFI_8000:
+                return SampledAudioFormat.supports8000(rate, bits, channels, bytes)
+                        ? AudioProgram.RendererSupport.VERIFIED_8000_4BIT : unsupported;
+            case MFI_8002:
+                return SampledAudioFormat.supports8002(rate, bits, channels, bytes)
+                        ? AudioProgram.RendererSupport.VERIFIED_8002_AWC2_4BIT : unsupported;
+            case MFI_8003:
+                return SampledAudioFormat.supports8003(rate, bits, channels, resource.copyEncodedPayload())
+                        ? AudioProgram.RendererSupport.VERIFIED_8003_IMA_4BIT : unsupported;
+            default:
+                return unsupported;
+        }
     }
 
     private static AudioProgram.BranchEffect monolithicResourceEffect(AudioProgram.ActionKind kind) {
@@ -430,6 +462,7 @@ final class AudioSemanticState {
     }
 
     private void addResourceExecutionAction(AudioProgram.AudioAction action) {
+        if (action.layeredEffect == AudioProgram.BranchEffect.NO_ACTION) return;
         if (action.kind == AudioProgram.ActionKind.RESOURCE_START
                 || action.kind == AudioProgram.ActionKind.RESOURCE_STOP
                 || ((action.kind == AudioProgram.ActionKind.CHANNEL_LEVEL
@@ -453,9 +486,7 @@ final class AudioSemanticState {
         if (action.audioType == AudioProgram.AudioType.NONE
                 && action.kind == AudioProgram.ActionKind.SLOT_START) {
             MutableSlotState slot = slots.get(Integer.valueOf(action.slot));
-            if (slot != null
-                    && slot.action.rendererSupport
-                            != AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED) {
+            if (slot != null && slot.canStart()) {
                 executionActions.add(resolvedSlotStart(
                         action, slot, action.logicalChannel, slot.action.durationMs));
             }
@@ -506,7 +537,11 @@ final class AudioSemanticState {
             MutableSlotState slot,
             int logicalChannel,
             long durationMs) {
-        AudioProgram.AudioAction loaded = slot.action;
+        if (slot.action.audioType == AudioProgram.AudioType.MFI_8000 && slot.decodedAction == null) {
+            slot.decodedAction = slot.action;
+            slot.decodedPayload = slot.encodedPayload;
+        }
+        AudioProgram.AudioAction loaded = slot.decodedAction == null ? slot.action : slot.decodedAction;
         return new AudioProgram.AudioAction(
                 trigger.order,
                 trigger.sourceKind,
@@ -536,7 +571,7 @@ final class AudioSemanticState {
                 loaded.rendererSupport,
                 trigger.layeredEffect,
                 trigger.monolithicEffect,
-                slot.encodedPayload);
+                slot.decodedPayload == null ? slot.encodedPayload : slot.decodedPayload);
     }
 
     private void apply(AudioProgram.AudioAction action) {
@@ -556,9 +591,11 @@ final class AudioSemanticState {
             return;
         }
         if (action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE && action.logicalChannel >= 0) {
-            MutableChannelState state = channel(action.logicalChannel);
-            state.routeKnown = true;
-            state.route = action.value;
+            if (action.layeredEffect == AudioProgram.BranchEffect.BACKEND_ACTION) {
+                MutableChannelState state = channel(action.logicalChannel);
+                state.routeKnown = true;
+                state.route = action.value;
+            }
             return;
         }
         if (action.kind == AudioProgram.ActionKind.CONFIG_SELECT && action.logicalChannel >= 0) {
@@ -639,11 +676,29 @@ final class AudioSemanticState {
     }
 
     private boolean applySharedCachedSlotState(AudioProgram.AudioAction action) {
-        if (isCached8000Handler(action)) {
-            applyCached8000State(action);
+        if (action.audioType == AudioProgram.AudioType.MFI_8000 && action.slot >= 0) {
+            if (action.handlerId == 0x003) {
+                applyCached8000State(action);
+            } else {
+                applyDirect8000State(action);
+            }
             return true;
         }
         return applyCached8001State(action);
+    }
+
+    private void applyDirect8000State(AudioProgram.AudioAction action) {
+        Integer slot = Integer.valueOf(action.slot);
+        if (action.operation == 3) return;
+        if (action.operation < 2) {
+            if (action.sampleRate <= 0) return;
+            if (direct8000Loads[action.slot]) {
+                release8000Slot(slot, action);
+            }
+            direct8000Loads[action.slot] = true;
+            if (!append8000WithoutRelease(slot, action)) return;
+        }
+        start8000Slot(slot, action, action.logicalChannel);
     }
 
     private void applyCached8000State(AudioProgram.AudioAction action) {
@@ -652,19 +707,18 @@ final class AudioSemanticState {
         if (cache.pending) {
             int effectiveOperation = action.controlFlag == 0 ? cache.operation : 0;
             if (action.controlFlag == 0) cache.pending = false;
-            if (effectiveOperation == 2) return;
-
-            int effectiveSampleRate = cached8000Rate(cache.formatCode);
-            if (effectiveSampleRate <= 0 || effectiveOperation == 3) return;
+            int effectiveSampleRate = MachineSlotInterpreter.format8000Rate(cache.formatCode, true);
             if (effectiveOperation == 0 || effectiveOperation == 1) {
-                append8000WithoutRelease(
-                        slot,
+                if (effectiveSampleRate <= 0 || !append8000WithoutRelease(slot,
                         resolved8000Load(
                                 action,
                                 effectiveOperation,
                                 cache.formatCode,
                                 effectiveSampleRate,
-                                cache.logicalChannel));
+                                cache.logicalChannel))) return;
+            }
+            if (effectiveOperation == 1 || effectiveOperation == 2) {
+                start8000Slot(slot, action, cache.logicalChannel);
             }
             return;
         }
@@ -675,7 +729,7 @@ final class AudioSemanticState {
             cache.logicalChannel = action.logicalChannel;
             cache.pending = true;
             // Cached 0x003 releases before format dispatch, then forces operation 0.
-            slots.remove(slot);
+            release8000Slot(slot, action);
             if (action.sampleRate > 0) {
                 slots.put(slot, new MutableSlotState(
                         resolved8000Load(
@@ -690,10 +744,24 @@ final class AudioSemanticState {
 
         if (action.operation == 0 || action.operation == 1) {
             // The native wrapper releases before validating the cached 0x8000 format.
-            slots.remove(slot);
-            if (action.sampleRate > 0) {
-                slots.put(slot, new MutableSlotState(action));
-            }
+            release8000Slot(slot, action);
+            if (action.sampleRate <= 0) return;
+            slots.put(slot, new MutableSlotState(action));
+        }
+        if (action.operation == 1 || action.operation == 2) {
+            start8000Slot(slot, action, action.logicalChannel);
+        }
+    }
+
+    private void release8000Slot(Integer slot, AudioProgram.AudioAction trigger) {
+        slots.remove(slot);
+        executionActions.add(slotReleaseAction(trigger));
+    }
+
+    private void start8000Slot(Integer slot, AudioProgram.AudioAction trigger, int channel) {
+        MutableSlotState current = slots.get(slot);
+        if (channel <= 1 && current != null && current.canStart()) {
+            executionActions.add(resolvedSlotStart(trigger, current, channel, -1L));
         }
     }
 
@@ -759,13 +827,6 @@ final class AudioSemanticState {
                 && action.slot >= 0 && action.slot < 64;
     }
 
-    private static boolean isCached8000Handler(AudioProgram.AudioAction action) {
-        return action.sourceKind == AudioProgram.SourceKind.MACHINE_DEPENDENT
-                && action.handlerId == 0x003
-                && action.audioType == AudioProgram.AudioType.MFI_8000
-                && action.slot >= 0 && action.slot < 64;
-    }
-
     private SharedSlotCache sharedSlotCache(Integer slot) {
         SharedSlotCache cache = sharedSlotCaches.get(slot);
         if (cache == null) {
@@ -773,13 +834,6 @@ final class AudioSemanticState {
             sharedSlotCaches.put(slot, cache);
         }
         return cache;
-    }
-
-    private static int cached8000Rate(int formatCode) {
-        if (formatCode == 4) return 4000;
-        if (formatCode == 5) return 8000;
-        if (formatCode == 6) return 16000;
-        return -1;
     }
 
     private static AudioProgram.AudioAction resolved8000Load(
@@ -837,15 +891,17 @@ final class AudioSemanticState {
         return false;
     }
 
-    private void append8000WithoutRelease(
+    private boolean append8000WithoutRelease(
             Integer slot, AudioProgram.AudioAction action) {
         MutableSlotState current = slots.get(slot);
         if (current == null) {
             slots.put(slot, new MutableSlotState(action));
+            return true;
         } else if (current.action.audioType == AudioProgram.AudioType.MFI_8000) {
             current.append(action);
+            return true;
         }
-        // A current non-0x8000 slot takes MFiAudio's type-mismatch return unchanged.
+        return false;
     }
 
     private void applyRoute(byte[] payload) {
@@ -910,10 +966,18 @@ final class AudioSemanticState {
     private static final class MutableSlotState {
         AudioProgram.AudioAction action;
         byte[] encodedPayload;
+        AudioProgram.AudioAction decodedAction;
+        byte[] decodedPayload;
 
         MutableSlotState(AudioProgram.AudioAction action) {
             this.action = action;
             this.encodedPayload = action.copyEncodedPayload();
+        }
+
+        boolean canStart() {
+            return action.rendererSupport.isVerifiedCodec()
+                    && (action.audioType != AudioProgram.AudioType.MFI_8000
+                            || decodedAction != null || encodedPayload.length != 0);
         }
 
         void append(AudioProgram.AudioAction appended) {

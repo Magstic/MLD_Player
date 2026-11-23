@@ -108,34 +108,35 @@ public final class AudioRenderer {
 
     private static long resolvedFrameCount(
             NativeProgram program, AudioProgram.AudioAction action) {
+        int bytes = action.encodedPayloadLength();
         if (action.kind == AudioProgram.ActionKind.RESOURCE_START) {
             AudioProgram.ResourceCatalogEntry entry = resourceEntry(program, action.linkedCatalogIndex);
             if (entry == null || entry.sampledResource == null) {
                 throw new IllegalArgumentException("verified resource start has no typed sampled resource");
             }
-            AudioProgram.SampledResource resource = entry.sampledResource;
-            return Mfi8001Decoder.decodedFrameCount(
-                    resource.encodedPayloadLength(), resource.sampleRate,
-                    resource.codedBits, resource.channelCount);
+            bytes = entry.sampledResource.encodedPayloadLength();
         }
-        if (action.audioType == AudioProgram.AudioType.MFI_8001) {
-            return Mfi8001Decoder.decodedFrameCount(
-                    action.encodedPayloadLength(), action.sampleRate,
-                    action.codedBits, action.channelCount);
+        switch (action.audioType) {
+            case MFI_8000:
+                return Mfi8000Decoder.decodedFrameCount(bytes, action.sampleRate, action.channelCount);
+            case MFI_8001:
+                return Mfi8001Decoder.decodedFrameCount(
+                        bytes, action.sampleRate, action.codedBits, action.channelCount);
+            case MFI_8002:
+                return Mfi8002Decoder.decodedFrameCount(
+                        bytes, action.sampleRate, action.codedBits, action.channelCount);
+            case MFI_8003:
+                return (long)bytes * 2L * (AudioPlaybackSource.NATIVE_SAMPLE_RATE / action.sampleRate);
+            default:
+                throw new IllegalArgumentException("resolved sampled voice has unsupported audio type");
         }
-        if (action.audioType == AudioProgram.AudioType.MFI_8002) {
-            return Mfi8002Decoder.decodedFrameCount(
-                    action.encodedPayloadLength(), action.sampleRate,
-                    action.codedBits, action.channelCount);
-        }
-        throw new IllegalArgumentException("resolved sampled slot has unsupported audio type");
     }
 
 
     private AudioPlaybackSource prepareNativePlayback(NativeProgram program) {
         Map<Integer, Integer> channelLevels = new HashMap<Integer, Integer>();
         Map<Integer, Integer> channelPans = new HashMap<Integer, Integer>();
-        Map<Integer, Integer> resourceChannelRoutes = new HashMap<Integer, Integer>();
+        Map<Integer, Integer> channelRoutes = new HashMap<Integer, Integer>();
         Map<Integer, DecodedSampledResource> activeResourceCache =
                 new HashMap<Integer, DecodedSampledResource>();
         List<MutableVoice> voiceBuilders = new ArrayList<MutableVoice>();
@@ -175,8 +176,18 @@ public final class AudioRenderer {
                 continue;
             }
             if (action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE) {
-                resourceChannelRoutes.put(
+                channelRoutes.put(
                         Integer.valueOf(action.logicalChannel), Integer.valueOf(action.value));
+                long routeFrame = AudioPlaybackSource.microsToFrameFloor(
+                        program.timing.rawTickToMicros(action.rawTick),
+                        AudioPlaybackSource.NATIVE_SAMPLE_RATE);
+                for (MutableVoice voice : voiceBuilders) {
+                    long sourceFrame = routeFrame - voice.startFrame;
+                    if (voice.followsChannelRoute && voice.logicalChannel == action.logicalChannel
+                            && sourceFrame >= 0L && sourceFrame < voice.frameCount) {
+                        voice.setRoute((int)sourceFrame, action.value);
+                    }
+                }
                 continue;
             }
             if (action.kind == AudioProgram.ActionKind.RESOURCE_STOP
@@ -198,6 +209,7 @@ public final class AudioRenderer {
             int voiceFrameCount;
             int startLogicalChannel = action.logicalChannel;
             int startSlot = -1;
+            boolean followsChannelRoute = true;
             if (resourceStart) {
                 AudioProgram.ResourceCatalogEntry entry = resourceEntry(program, action.linkedCatalogIndex);
                 if (entry == null || entry.sampledResource == null) {
@@ -206,16 +218,14 @@ public final class AudioRenderer {
                 Integer key = Integer.valueOf(entry.catalogIndex);
                 decoded = activeResourceCache.get(key);
                 if (decoded == null) {
-                    AudioProgram.SampledResource resource = entry.sampledResource;
-                    decoded = Mfi8001Decoder.decode(
-                            resource.copyEncodedPayload(), resource.sampleRate,
-                            resource.codedBits, resource.channelCount);
+                    decoded = decodeSampled(action, entry.sampledResource.copyEncodedPayload());
                     activeResourceCache.put(key, decoded);
                 }
                 startLevel = action.value >= 0 ? action.value : 126;
                 voiceFrameCount = decoded.getFrameCount();
+                followsChannelRoute = entry.sampledResource.followsChannelRoute();
             } else {
-                decoded = decodeSlotStart(action);
+                decoded = decodeSampled(action, action.copyEncodedPayload());
                 startLevel = action.value >= 0 ? action.value : DEFAULT_START_LEVEL;
                 startSlot = action.slot;
                 voiceFrameCount = durationLimitedFrameCount(decoded, action.durationMs);
@@ -225,13 +235,9 @@ public final class AudioRenderer {
                     channelLevels, startLogicalChannel, DEFAULT_CHANNEL_LEVEL);
             int channelPan = valueOrDefault(
                     channelPans, startLogicalChannel, DEFAULT_CHANNEL_PAN);
-            int route = resourceStart
-                    ? valueOrDefault(resourceChannelRoutes, startLogicalChannel, DEFAULT_ROUTE)
+            int route = followsChannelRoute
+                    ? valueOrDefault(channelRoutes, startLogicalChannel, DEFAULT_ROUTE)
                     : DEFAULT_ROUTE;
-            if (route != 0) {
-                throw new IllegalArgumentException(
-                        "Sampled route " + route + " is outside the enabled exact route-0 output path");
-            }
 
             int leftGain = MfiAudioMixer.leftVoiceGain(
                     resourceLevel, startLevel, channelLevel, globalSampledLevel,
@@ -253,7 +259,9 @@ public final class AudioRenderer {
                     startLevel,
                     globalSampledLevel,
                     leftGain,
-                    rightGain);
+                    rightGain,
+                    route,
+                    followsChannelRoute);
             stopOldestIfNativePoolFull(voiceBuilders, started);
             voiceBuilders.add(started);
         }
@@ -276,17 +284,18 @@ public final class AudioRenderer {
                 voices);
     }
 
-    private static DecodedSampledResource decodeSlotStart(AudioProgram.AudioAction action) {
-        byte[] encoded = action.copyEncodedPayload();
-        if (action.audioType == AudioProgram.AudioType.MFI_8001) {
-            return Mfi8001Decoder.decode(
-                    encoded, action.sampleRate, action.codedBits, action.channelCount);
+    private static DecodedSampledResource decodeSampled(
+            AudioProgram.AudioAction action, byte[] encoded) {
+        int rate = action.sampleRate;
+        int bits = action.codedBits;
+        int channels = action.channelCount;
+        switch (action.audioType) {
+            case MFI_8000: return Mfi8000Decoder.decode(encoded, rate, bits, channels);
+            case MFI_8001: return Mfi8001Decoder.decode(encoded, rate, bits, channels);
+            case MFI_8002: return Mfi8002Decoder.decode(encoded, rate, bits, channels);
+            case MFI_8003: return Mfi8003Decoder.decode(encoded, rate, bits, channels);
+            default: throw new IllegalArgumentException("resolved sampled voice has unsupported audio type");
         }
-        if (action.audioType == AudioProgram.AudioType.MFI_8002) {
-            return Mfi8002Decoder.decode(
-                    encoded, action.sampleRate, action.codedBits, action.channelCount);
-        }
-        throw new IllegalArgumentException("resolved sampled slot has unsupported audio type");
     }
 
     private static void updateLiveVoices(
@@ -409,6 +418,8 @@ public final class AudioRenderer {
         final DecodedSampledResource resource;
         final int startLevel;
         final int globalSampledLevel;
+        final boolean followsChannelRoute;
+        int route;
         final List<AudioPlaybackSource.GainSegment> gainSegments =
                 new ArrayList<AudioPlaybackSource.GainSegment>();
 
@@ -423,12 +434,16 @@ public final class AudioRenderer {
                 int startLevel,
                 int globalSampledLevel,
                 int leftGain,
-                int rightGain) {
+                int rightGain,
+                int route,
+                boolean followsChannelRoute) {
             super(startFrame, frameCount, logicalChannel, resourceIndex, slot);
             this.startMicros = startMicros;
             this.resource = resource;
             this.startLevel = startLevel;
             this.globalSampledLevel = globalSampledLevel;
+            this.route = route;
+            this.followsChannelRoute = followsChannelRoute;
             addGainSegment(0, leftGain, rightGain);
         }
 
@@ -436,11 +451,18 @@ public final class AudioRenderer {
             int last = gainSegments.size() - 1;
             if (last >= 0 && gainSegments.get(last).sourceFrame == sourceFrame) {
                 gainSegments.set(last, new AudioPlaybackSource.GainSegment(
-                        sourceFrame, leftGain, rightGain));
+                        sourceFrame, leftGain, rightGain, route));
             } else {
                 gainSegments.add(new AudioPlaybackSource.GainSegment(
-                        sourceFrame, leftGain, rightGain));
+                        sourceFrame, leftGain, rightGain, route));
             }
+        }
+
+        void setRoute(int sourceFrame, int route) {
+            AudioPlaybackSource.GainSegment current = gainSegments.get(gainSegments.size() - 1);
+            if (current.route == route) return;
+            this.route = route;
+            addGainSegment(sourceFrame, current.leftGain, current.rightGain);
         }
 
         AudioPlaybackSource.Voice freeze() {
@@ -481,7 +503,7 @@ public final class AudioRenderer {
         if (program == null) throw new IllegalArgumentException("program == null");
         if (hasBlockingUnsupportedSampledPath(program)) {
             throw new IllegalArgumentException(
-                    "Native program contains sampled-audio execution outside the enabled exact route-0 profiles");
+                    "Native program contains sampled-audio execution outside the supported profiles");
         }
         if (!hasPeriodicNativePcmTemplate(program)) {
             throw new IllegalArgumentException(
@@ -490,18 +512,9 @@ public final class AudioRenderer {
     }
 
     private static boolean hasBlockingUnsupportedSampledPath(NativeProgram program) {
-        boolean hasResourceExecution = false;
         for (AudioProgram.AudioAction action : program.audio.actions) {
             if (action.kind == AudioProgram.ActionKind.RESOURCE_START) {
-                hasResourceExecution = true;
                 if (!isVerifiedResourceStart(action)) return true;
-            }
-        }
-        for (AudioProgram.AudioAction action : program.audio.actions) {
-            if (hasResourceExecution
-                    && action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE
-                    && action.value != 0) {
-                return true;
             }
             if (action.sourceKind == AudioProgram.SourceKind.MACHINE_DEPENDENT
                     && action.rendererSupport
@@ -516,11 +529,8 @@ public final class AudioRenderer {
     private static boolean isVerifiedResourceStart(AudioProgram.AudioAction action) {
         return action.sourceKind == AudioProgram.SourceKind.RESOURCE_7F
                 && action.kind == AudioProgram.ActionKind.RESOURCE_START
-                && action.audioType == AudioProgram.AudioType.MFI_8001
                 && action.linkedCatalogIndex >= 0
-                && (action.rendererSupport == AudioProgram.RendererSupport.VERIFIED_8001_4BIT
-                        || action.rendererSupport
-                                == AudioProgram.RendererSupport.VERIFIED_8001_2BIT);
+                && action.rendererSupport.isVerifiedCodec();
     }
 
     private static boolean hasPeriodicNativePcmTemplate(NativeProgram program) {

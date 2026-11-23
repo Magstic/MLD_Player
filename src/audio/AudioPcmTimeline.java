@@ -50,35 +50,34 @@ public final class AudioPcmTimeline {
                 ? requestedFrames : Math.max(0L, totalFrames - transportStartFrame);
         int frames = (int) Math.min((long) requestedFrames, remaining);
         if (frames <= 0) return new byte[0];
-        int[] left = new int[frames];
-        int[] right = new int[frames];
+        MfiAudioMixer.Buses buses = new MfiAudioMixer.Buses(frames);
         long chunkEnd = AudioPlaybackSource.safeAdd(transportStartFrame, frames);
         for (AudioPlaybackSource.Voice voice : voices) {
-            mixVoiceInstances(left, right, transportStartFrame, chunkEnd, voice);
+            mixVoiceInstances(buses, transportStartFrame, chunkEnd, voice);
         }
-        return AudioPlaybackSource.interleavedBytes(left, right);
+        return AudioPlaybackSource.interleavedBytes(buses, frames);
     }
 
     private void mixVoiceInstances(
-            int[] left, int[] right, long chunkStart, long chunkEnd, AudioPlaybackSource.Voice voice) {
+            MfiAudioMixer.Buses buses, long chunkStart, long chunkEnd, AudioPlaybackSource.Voice voice) {
         if (nativeInfiniteLoop) {
             if (voice.startMicros < loopStartMicros) {
-                AudioPlaybackSource.mixVoice(left, right, chunkStart, chunkEnd, voice, voice.startFrame);
+                AudioPlaybackSource.mixVoice(buses, chunkStart, chunkEnd, voice, voice.startFrame);
                 return;
             }
             if (voice.startMicros >= loopEndMicros) return;
-            mixRepeated(left, right, chunkStart, chunkEnd, voice, loopBodyMicros, -1);
+            mixRepeated(buses, chunkStart, chunkEnd, voice, loopBodyMicros, -1);
             return;
         }
         if (requestedWholeLoopCount == 0) {
-            AudioPlaybackSource.mixVoice(left, right, chunkStart, chunkEnd, voice, voice.startFrame);
+            AudioPlaybackSource.mixVoice(buses, chunkStart, chunkEnd, voice, voice.startFrame);
             return;
         }
-        mixRepeated(left, right, chunkStart, chunkEnd, voice, wholePassMicros, totalWholePasses);
+        mixRepeated(buses, chunkStart, chunkEnd, voice, wholePassMicros, totalWholePasses);
     }
 
     private void mixRepeated(
-            int[] left, int[] right, long chunkStart, long chunkEnd,
+            MfiAudioMixer.Buses buses, long chunkStart, long chunkEnd,
             AudioPlaybackSource.Voice voice, long passMicros, int passes) {
         long voiceLength = voice.frameCount;
         long approximateShift = Math.max(1L, AudioPlaybackSource.microsToFrameFloor(passMicros, sampleRate));
@@ -97,7 +96,7 @@ public final class AudioPcmTimeline {
         if (firstPass > lastPass) return;
         for (long pass = firstPass; pass <= lastPass; pass++) {
             AudioPlaybackSource.mixVoice(
-                    left, right, chunkStart, chunkEnd, voice, instanceStartFrame(voice, pass, passMicros));
+                    buses, chunkStart, chunkEnd, voice, instanceStartFrame(voice, pass, passMicros));
             if (pass == Long.MAX_VALUE) break;
         }
     }
