@@ -27,6 +27,7 @@ public final class FormatDecodeFoundationAudit {
         expectReadFailure("declared size before fixed header",withDeclaredSize(source,4));
         expectReadFailure("declared size beyond physical EOF",withDeclaredSize(source,(source.length-8)+1));
         expectReadFailure("chunk may not cross logical end",withDeclaredSize(source,(source.length-8)-1));
+        auditOpaqueCodeChunk(source);
         eq("first note chunk wins",1,document.noteExtraBytes); eq("info chunk view",4,document.infoChunks().size()); eq("last title text","Second",clean(document.lastInfoText("titl")));
         byte originalMagic=document.copyRawBytes()[0]; source[0]=0; eq("input mutation isolation",originalMagic&0xFF,document.copyRawBytes()[0]&0xFF);
         byte[] rawCopy=document.copyRawBytes(); rawCopy[0]=0; eq("raw copy isolation",originalMagic&0xFF,document.copyRawBytes()[0]&0xFF);
@@ -37,6 +38,25 @@ public final class FormatDecodeFoundationAudit {
         MachineDependentEvent machine=require(decoded.events,1,MachineDependentEvent.class); eq("machine payload length",2,machine.payloadLength()); eq("machine payload prefix",0x71,machine.payloadByte(0)); byte[] machinePayload=machine.copyPayload(); machinePayload[0]=0; eq("machine payload isolation",0x71,machine.payloadByte(0));
         assertNoPublicByteArrays(MldDocument.class,TopLevelChunk.class,TrackChunk.class,ResourceEvent.class,MachineDependentEvent.class,ReservedEvent.class);
         System.out.println("FormatDecodeFoundationAudit: PASS");
+    }
+
+    private static void auditOpaqueCodeChunk(byte[] source) throws IOException {
+        int trackOffset = new MldReader().read(source).tracks.get(0).offset;
+        byte[] chunk = {'c', 'o', 'd', 'e', 0, 4, 0, 0, (byte)0xFD, (byte)0xE9};
+        byte[] framed = new byte[source.length + chunk.length];
+        System.arraycopy(source, 0, framed, 0, trackOffset);
+        System.arraycopy(chunk, 0, framed, trackOffset, chunk.length);
+        System.arraycopy(source, trackOffset, framed, trackOffset + chunk.length, source.length - trackOffset);
+        framed = withDeclaredSize(framed, framed.length - 8);
+
+        MldDocument document = new MldReader().read(framed);
+        TopLevelChunk code = document.firstTopLevelChunk("code");
+        eq("code stays binary", null, code.decodedText);
+        eq("code retains payload size", 4, code.payloadLength());
+        eq("code retains binary byte", 0xFD, code.payloadByte(2));
+        TrackChunk track = document.tracks.get(0);
+        eq("track follows code payload", trackOffset + chunk.length, track.offset);
+        eq("track still decodes", 3, new TrackDecoder().decode(document, track).events.size());
     }
     private static byte[] fixture() throws Exception { ByteArrayOutputStream chunks=new ByteArrayOutputStream(); DataOutputStream out=new DataOutputStream(chunks); writeBe16Chunk(out,"titl","First".getBytes(StandardCharsets.US_ASCII)); writeBe16Chunk(out,"titl","Second".getBytes(StandardCharsets.US_ASCII)); writeBe16Chunk(out,"note",new byte[]{0,1}); writeBe16Chunk(out,"note",new byte[]{0,2}); writeBe16Chunk(out,"cuep",new byte[]{0,0,0,0}); writeBe32Chunk(out,"trac",new byte[]{0,0x7F,(byte)0x80,0x55,0,(byte)0xFF,(byte)0xFF,0,2,0x71,(byte)0x84,0,(byte)0xFF,(byte)0xDF,0}); out.flush(); byte[] cb=chunks.toByteArray(); ByteArrayOutputStream fb=new ByteArrayOutputStream(); DataOutputStream f=new DataOutputStream(fb); f.writeBytes("melo"); f.writeInt(5+cb.length); f.writeShort(0); f.writeByte(1); f.writeByte(1); f.writeByte(1); f.write(cb); f.flush(); return fb.toByteArray(); }
     private static byte[] append(byte[] source,byte[] trailing){byte[] result=new byte[source.length+trailing.length];System.arraycopy(source,0,result,0,source.length);System.arraycopy(trailing,0,result,source.length,trailing.length);return result;}

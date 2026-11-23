@@ -23,6 +23,7 @@ public final class MldReader {
             "auth",
             "titl",
             "copy",
+            "code",
             "date",
             "note",
             "exst",
@@ -239,7 +240,6 @@ public final class MldReader {
                 || "vers".equals(chunkId)
                 || "supt".equals(chunkId)
                 || "auth".equals(chunkId)
-                || "code".equals(chunkId)
                 || "prot".equals(chunkId)) {
             try {
                 return new String(payload, SHIFT_JIS);

@@ -67,6 +67,7 @@ Recognized top-level chunk ids:
 - `auth`
 - `titl`
 - `copy`
+- `code`
 - `date`
 - `note`
 - `exst`
@@ -144,6 +145,11 @@ The layered parser consumes its payload and stores no dedicated metadata object.
 - metadata date string
 - only the first accepted top-level `date` chunk is kept
 - later duplicates are skipped without overwriting the first value
+
+### `code`
+
+- uses the ordinary header chunk framing with a big-endian 16-bit payload length
+- the payload is consumed as opaque bytes and has no playback effect
 
 ### `supt`
 
