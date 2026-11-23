@@ -1,6 +1,7 @@
 package audio;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -27,6 +28,7 @@ public final class AudioRendererAudit {
         auditMfi8001ProfileFraming();
         auditAdpcmVectors();
         auditMachine8000Playback();
+        auditLegacyNecPlayback();
         auditMfi8002ProfileAndRendererWiring();
         auditMfi8002ControlClosure();
         auditNativeVoicePoolLimit();
@@ -130,6 +132,51 @@ public final class AudioRendererAudit {
         imaStereo[6] = 89;
         NativeProgram invalidIma = compile(activeAdatDocument(0x83, 32, 4, 10, imaStereo), start, 0);
         assertPrepareRejected("0x8003 invalid initial index", invalidIma);
+    }
+
+    private static void auditLegacyNecPlayback() throws IOException {
+        int[] expected = MfiPcmCache.convert(new short[] {46, 282, 548, 718}, 8000, 1)
+                .copyInterleavedStereo();
+        int[] actual = LegacyNecAdpcmDecoder.decode(new byte[] {0x71, 0x23}, 8000).copyInterleavedStereo();
+        if (!Arrays.equals(expected, actual)) fail("NEC ADPCM", "unexpected low-nibble-first PCM");
+
+        AudioRenderer renderer = new AudioRenderer();
+        NativeProgram refreshed = new MldCompiler().compile(legacyNecFixture(true)).getNativeProgram();
+        NativeProgram held = new MldCompiler().compile(legacyNecFixture(false)).getNativeProgram();
+        StereoPcm pcm = renderer.render(refreshed);
+        eqShorts("NEC gate refresh continues the original waveform",
+                renderer.render(held).copyInterleavedPcm16(), pcm.copyInterleavedPcm16());
+        assertSignalInRange("NEC refresh extends past the original gate", pcm,
+                controlFrame(refreshed, 4), controlFrame(refreshed, 7));
+        assertSilentRange("NEC gate expires", pcm, controlFrame(refreshed, 7), controlFrame(refreshed, 9));
+        assertSignalInRange("NEC starts after expiry", pcm,
+                controlFrame(refreshed, 9), controlFrame(refreshed, 11));
+        assertSilentRange("NEC second gate expires", pcm,
+                controlFrame(refreshed, 11), pcm.getFrameCount());
+    }
+
+    private static byte[] legacyNecFixture(boolean refresh) {
+        byte[] encoded = repeatedEncoded(256);
+        int trackSize = 4 + 10 + encoded.length + 9 + 10 + (refresh ? 10 : 4) + 10 + 4;
+        ByteBuffer file = ByteBuffer.allocate(31 + trackSize);
+        file.putInt(0x6D656C6F).putInt(file.capacity() - 8).putShort((short)13);
+        file.put(new byte[] {1, 1, 1, 'v', 'e', 'r', 's', 0, 4, '0', '2', '0', '0'});
+        file.putInt(0x74726163).putInt(trackSize);
+        file.put(new byte[] {0, (byte)0xFF, (byte)0xCB, 125, 0, (byte)0xFF, (byte)0xFF});
+        file.putShort((short)(5 + encoded.length));
+        file.put(new byte[] {0x11, (byte)0xF0, 0x02, 1, 1}).put(encoded);
+        file.put(new byte[] {0, (byte)0xFF, (byte)0xFF, 0, 4, 0x11, (byte)0xF2, 1, 0x3F});
+        file.put(new byte[] {
+            1, (byte)0xFF, (byte)0xFF, 0, 5, 0x11, (byte)0xF1, 0x20, 1, (byte)(refresh ? 3 : 6)
+        });
+        if (refresh) {
+            file.put(new byte[] {2, (byte)0xFF, (byte)0xFF, 0, 5, 0x11, (byte)0xF1, 0x20, 1, 4});
+        } else {
+            file.put(new byte[] {2, (byte)0xFF, (byte)0xDE, 0});
+        }
+        file.put(new byte[] {6, (byte)0xFF, (byte)0xFF, 0, 5, 0x11, (byte)0xF1, 0x20, 1, 2});
+        file.put(new byte[] {5, (byte)0xFF, (byte)0xDF, 0});
+        return file.array();
     }
 
     private static void auditMachine8000Playback() throws IOException {

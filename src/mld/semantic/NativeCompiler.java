@@ -30,6 +30,7 @@ public final class NativeCompiler {
         int order = 0;
         for (TrackEvent event : timing.events) {
             semanticEnd = Math.max(semanticEnd, melody.flushExpired(event.rawTick));
+            audio.advance(event.rawTick);
             linearEnd = Math.max(linearEnd, event.rawTick);
             semanticEnd = Math.max(semanticEnd, event.rawTick);
             if (event instanceof NoteEvent) {
@@ -51,6 +52,7 @@ public final class NativeCompiler {
             }
         }
         semanticEnd = Math.max(semanticEnd, melody.flushExpired(Integer.MAX_VALUE));
+        audio.advance(Integer.MAX_VALUE);
         linearEnd = Math.max(linearEnd, execution.endRawTick);
         semanticEnd = Math.max(semanticEnd, execution.endRawTick);
         AudioProgram audioProgram = audio.finish();

@@ -55,6 +55,7 @@ public final class NativeLoopRuntime {
         }
         nextTransportMicros = initialEndMicros;
         nextRawTick = initialEndRawTick;
+        audio.advance(initialEndRawTick);
         initialStateFingerprint = stateFingerprint(initialEndRawTick);
         melody.drain();
         audio.drain();
@@ -86,6 +87,7 @@ public final class NativeLoopRuntime {
 
         int cycleEnd = cycleStart + cycleRawTicks;
         melody.flushExpired(cycleEnd);
+        audio.advance(cycleEnd);
         MelodyProgram melodyDelta = melody.drain();
         AudioProgram audioDelta = audio.drain();
         TimingModel localTiming = new TimingModel(points);
@@ -107,6 +109,7 @@ public final class NativeLoopRuntime {
 
     private void process(TrackEvent event) {
         melody.flushExpired(event.rawTick);
+        audio.advance(event.rawTick);
         if (event instanceof NoteEvent) {
             melody.processNote((NoteEvent) event);
             order++;
@@ -137,7 +140,7 @@ public final class NativeLoopRuntime {
     private String stateFingerprint(int rawOrigin) {
         return timing.timebase + ":" + timing.tempo + "|"
                 + melody.runtimeFingerprint(rawOrigin) + "|"
-                + audio.runtimeFingerprint();
+                + audio.runtimeFingerprint(rawOrigin);
     }
 
     private static NativeProgram cycleProgram(

@@ -631,6 +631,22 @@ Effective descriptor aliases:
 
 Later duplicate descriptors for `41 81`, `71 81`, and `21 82` are unreachable under first-match dispatch.
 
+### Legacy NEC Sampled Audio
+
+Track-zero MFi 2 machine-dependent payloads use these layouts.
+
+| Prefix | Body | Effect |
+|---|---|---|
+| `11 F0 02` | slot, rate selector, ADPCM bytes | load a mono sample |
+| `11 F1 xx` with `xx & 0x3F = 0x20` | slot, gate | trigger or extend a sample |
+| `11 F2 01` | level | set the sampled start level to twice the value in `0..63` |
+
+Rate selectors `0` and `1` select 4 kHz and 8 kHz. Four-bit Yamaha ADPCM decodes the low nibble first.
+
+Playable slot IDs are `1..62`. A nonzero gate expires at the event tick plus the unsigned gate byte.
+Expiry precedes dispatch at the same tick. A later expiry replaces earlier pending expiries for the same slot without restarting the waveform.
+A new start replaces the current sampled voice and uses the current sampled start level. A zero gate does not start a voice.
+
 ### Audio Level and Pan
 
 Handlers `0` and `1` consume one packed byte:

@@ -99,6 +99,20 @@ public final class MachineDescriptorMatcher {
         return null;
     }
 
+    public LegacyNecCommand matchLegacyNec(MachineDependentEvent event) {
+        if (event.payloadLength() < 3 || event.payloadByte(0) != 0x11) return null;
+        int function = event.payloadByte(1);
+        int command = event.payloadByte(2);
+        if (function == 0xF0 && command == 0x02) return LegacyNecCommand.LOAD;
+        if (function == 0xF1 && (command & 0x3F) == 0x20) return LegacyNecCommand.PLAY;
+        if (function == 0xF2 && command == 0x01) return LegacyNecCommand.LEVEL;
+        return null;
+    }
+
+    public enum LegacyNecCommand {
+        LOAD, PLAY, LEVEL
+    }
+
     private static boolean matches(byte[] payload, int offset, byte[] pattern) {
         if (offset < 0 || offset + pattern.length > payload.length) {
             return false;

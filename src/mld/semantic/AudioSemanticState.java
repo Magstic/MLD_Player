@@ -46,6 +46,7 @@ final class AudioSemanticState {
     private final int[] routeFlags = filled(16, -1);
     private final int[] routeClasses = filled(16, -1);
     private final MachineDescriptorMatcher descriptorMatcher = new MachineDescriptorMatcher();
+    private final LegacyNecAudioState legacyNec;
     private final List<String> warnings;
     private final Set<String> warningKeys;
     private int masterVolume = INITIAL_MASTER_VOLUME;
@@ -55,6 +56,7 @@ final class AudioSemanticState {
     AudioSemanticState(MldDocument document, List<String> warnings, Set<String> warningKeys) {
         this.warnings = warnings;
         this.warningKeys = warningKeys;
+        this.legacyNec = LegacyNecAudioState.appliesTo(document) ? new LegacyNecAudioState() : null;
         this.catalog = AudioState.buildCatalog(document, warnings, warningKeys);
         this.initialConfigs = AudioState.buildInitialChannelConfigs(document, warnings, warningKeys);
         for (AudioProgram.InitialChannelConfig config : initialConfigs) {
@@ -117,9 +119,19 @@ final class AudioSemanticState {
         }
     }
 
+    void advance(int rawTick) {
+        if (legacyNec != null) legacyNec.advance(rawTick, executionActions);
+    }
+
     void handleMachine(MachineDependentEvent event, int order) {
         MachineDescriptorMatcher.Match match = descriptorMatcher.match(event);
         if (match == null) {
+            if (legacyNec != null) {
+                MachineDescriptorMatcher.LegacyNecCommand command = descriptorMatcher.matchLegacyNec(event);
+                if (command != null) {
+                    legacyNec.handle(event, command, order, actions, executionActions, diagnostics);
+                }
+            }
             return;
         }
         AudioProgram.AudioAction action =
@@ -257,11 +269,12 @@ final class AudioSemanticState {
         return result;
     }
 
-    String runtimeFingerprint() {
+    String runtimeFingerprint(int rawOrigin) {
         StringBuilder out = new StringBuilder();
         out.append(masterVolume).append(',')
                 .append(resourceLevel).append(',')
                 .append(resourcePan).append('|');
+        if (legacyNec != null) legacyNec.appendFingerprint(out, rawOrigin);
         for (Map.Entry<Integer, MutableChannelState> entry : channels.entrySet()) {
             MutableChannelState state = entry.getValue();
             out.append(entry.getKey()).append(':')

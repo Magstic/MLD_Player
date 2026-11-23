@@ -86,7 +86,8 @@ public final class AudioProgram {
         MFI_8000(0x8000),
         MFI_8001(0x8001),
         MFI_8002(0x8002),
-        MFI_8003(0x8003);
+        MFI_8003(0x8003),
+        NEC_LEGACY_ADPCM(-2);
 
         public final int nativeSelector;
 
@@ -102,6 +103,7 @@ public final class AudioProgram {
         VERIFIED_8001_2BIT,
         VERIFIED_8002_AWC2_4BIT,
         VERIFIED_8003_IMA_4BIT,
+        VERIFIED_NEC_LEGACY_ADPCM,
         RECOGNIZED_UNSUPPORTED;
 
         public boolean isVerifiedCodec() {

@@ -92,7 +92,8 @@ public final class AudioRenderer {
                     action.logicalChannel,
                     action.kind == AudioProgram.ActionKind.RESOURCE_START
                             ? action.resourceIndex : -1,
-                    action.kind == AudioProgram.ActionKind.SLOT_START ? action.slot : -1);
+                    action.kind == AudioProgram.ActionKind.SLOT_START ? action.slot : -1,
+                    action.audioType);
             stopOldestIfNativePoolFull(voices, started);
             voices.add(started);
         }
@@ -117,6 +118,8 @@ public final class AudioRenderer {
             bytes = entry.sampledResource.encodedPayloadLength();
         }
         switch (action.audioType) {
+            case NEC_LEGACY_ADPCM:
+                return LegacyNecAdpcmDecoder.decodedFrameCount(bytes, action.sampleRate);
             case MFI_8000:
                 return Mfi8000Decoder.decodedFrameCount(bytes, action.sampleRate, action.channelCount);
             case MFI_8001:
@@ -256,6 +259,7 @@ public final class AudioRenderer {
                     startLogicalChannel,
                     resourceStart ? action.resourceIndex : -1,
                     startSlot,
+                    action.audioType,
                     startLevel,
                     globalSampledLevel,
                     leftGain,
@@ -299,6 +303,7 @@ public final class AudioRenderer {
         int bits = action.codedBits;
         int channels = action.channelCount;
         switch (action.audioType) {
+            case NEC_LEGACY_ADPCM: return LegacyNecAdpcmDecoder.decode(encoded, rate);
             case MFI_8000: return Mfi8000Decoder.decode(encoded, rate, bits, channels);
             case MFI_8001: return Mfi8001Decoder.decode(encoded, rate, bits, channels);
             case MFI_8002: return Mfi8002Decoder.decode(encoded, rate, bits, channels);
@@ -346,14 +351,16 @@ public final class AudioRenderer {
         boolean slotStop = action.kind == AudioProgram.ActionKind.SLOT_STOP;
         if (!resourceStop && !slotRelease && !slotStop) return false;
 
+        boolean legacyStop = action.audioType == AudioProgram.AudioType.NEC_LEGACY_ADPCM;
         for (VoiceLifetime voice : voices) {
             if (resourceStop
                     && voice.resourceIndex == action.resourceIndex
                     && voice.logicalChannel == action.logicalChannel) {
                 voice.stopAt(stopFrame);
-            } else if (slotRelease && voice.slot == action.slot) {
+            } else if (slotRelease && !voice.isLegacyNec() && voice.slot == action.slot) {
                 voice.stopAt(stopFrame);
             } else if (slotStop
+                    && voice.isLegacyNec() == legacyStop
                     && voice.slot == action.slot
                     && voice.logicalChannel == action.logicalChannel) {
                 voice.stopAt(stopFrame);
@@ -394,6 +401,7 @@ public final class AudioRenderer {
         final int logicalChannel;
         final int resourceIndex;
         final int slot;
+        final AudioProgram.AudioType audioType;
         boolean explicitlyStopped;
 
         VoiceLifetime(
@@ -401,12 +409,18 @@ public final class AudioRenderer {
                 long frameCount,
                 int logicalChannel,
                 int resourceIndex,
-                int slot) {
+                int slot,
+                AudioProgram.AudioType audioType) {
             this.startFrame = startFrame;
             this.frameCount = frameCount;
             this.logicalChannel = logicalChannel;
             this.resourceIndex = resourceIndex;
             this.slot = slot;
+            this.audioType = audioType;
+        }
+
+        boolean isLegacyNec() {
+            return audioType == AudioProgram.AudioType.NEC_LEGACY_ADPCM;
         }
 
         void stopAt(long stopFrame) {
@@ -440,13 +454,14 @@ public final class AudioRenderer {
                 int logicalChannel,
                 int resourceIndex,
                 int slot,
+                AudioProgram.AudioType audioType,
                 int startLevel,
                 int globalSampledLevel,
                 int leftGain,
                 int rightGain,
                 int route,
                 boolean followsChannelRoute) {
-            super(startFrame, frameCount, logicalChannel, resourceIndex, slot);
+            super(startFrame, frameCount, logicalChannel, resourceIndex, slot, audioType);
             this.startMicros = startMicros;
             this.resource = resource;
             this.startLevel = startLevel;
