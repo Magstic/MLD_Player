@@ -56,7 +56,7 @@ final class TimingState {
         return e.command >= 0xC0 && e.command <= 0xCF && e.timebase > 0;
     }
 
-    private static boolean isEffectiveTimingEvent(SystemEvent e) {
+    static boolean isEffectiveTimingEvent(SystemEvent e) {
         if (e.trackIndex != 0) return false;
         if (isTempo(e)) return true;
         if (e.command == 0xBC) return e.value < 0x80;

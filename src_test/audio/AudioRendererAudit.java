@@ -17,6 +17,7 @@ import mld.format.MldDocument;
 import mld.format.TopLevelChunk;
 import mld.semantic.AudioProgram;
 import mld.semantic.NativeCompiler;
+import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
 /** Deterministic codec, mixer, and sampled playback regressions. */
@@ -49,6 +50,7 @@ public final class AudioRendererAudit {
         auditUnverifiedControlDoesNotPolluteVerifiedMix();
         auditAudioProfileMetadataDoesNotGateRenderer();
         auditMixedUnsupportedProgramFailsClosed();
+        auditSampledInfiniteLoopClock();
         auditFractionalLoopFramePhase();
         auditStrictRendererBoundary();
         System.out.println("AudioRendererAudit: PASS");
@@ -961,9 +963,15 @@ public final class AudioRendererAudit {
         mutedByChannel.add(start);
         mutedByChannel.add(md(1, 1, 0x71, 0x81, 0x00));
         NativeProgram channelProgram = compile(mutedByChannel, 2);
+        StereoPcm mutedPcm = new AudioRenderer().render(channelProgram);
         assertSilentAfter("71:81 updates an active machine voice",
-                baseline, new AudioRenderer().render(channelProgram),
+                baseline, mutedPcm,
                 controlFrame(channelProgram, 1));
+
+        mutedByChannel.set(1, md(1, 1, 0x41, 0x81, 0x00));
+        eqShorts("41:81 applies the same live channel level as 71:81",
+                mutedPcm.copyInterleavedPcm16(),
+                new AudioRenderer().render(compile(mutedByChannel, 2)).copyInterleavedPcm16());
 
         List<TrackEvent> pannedByChannel = new ArrayList<TrackEvent>();
         pannedByChannel.add(start);
@@ -1086,6 +1094,44 @@ public final class AudioRendererAudit {
             fail("mixed unsupported sampled path", "partial renderer output remained enabled");
         }
         assertPrepareRejected("mixed unsupported sampled path fail-closed", program);
+    }
+
+    private static void auditSampledInfiniteLoopClock() {
+        byte[] encoded = repeatedEncoded(32);
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(new SystemEvent(0, 0, 0, 0, 0xC3, 120, "tempo", -1, 48));
+        events.add(system(1, 0, 0xB0, 110));
+        events.add(system(2, 2, 0xDD, 0x00));
+        events.add(machineStart(3, 3, encoded.length, encoded));
+        events.add(system(4, 7, 0xB0, 90));
+        events.add(system(5, 9, 0xDD, 0x01));
+
+        NativeProgram program = compile(events, 9);
+        AudioRenderer renderer = new AudioRenderer();
+        if (!renderer.hasRenderableAudio(program)) {
+            fail("sampled infinite loop", "stable sampled cycle was rejected");
+        }
+        NativeLoopRuntime.Cycle continued = program.nativeLoop.openRuntime().nextCycle();
+        eqLong("native loop clock counts the tempo segment once",
+                72916L, continued.transportEndMicros - continued.transportStartMicros);
+        eqLong("cycle duration matches its event timestamps",
+                continued.transportEndMicros, continued.transportMicrosAtRawTick(continued.rawEndTick));
+
+        AudioPlaybackSource source = renderer.preparePlayback(program);
+        AudioPcmTimeline timeline = source.forTransport(0, source.getLinearDurationMicros());
+        byte[] first = timeline.renderFrames(1000L, 256);
+        byte[] proof = timeline.renderFrames(3333L, 256);
+        byte[] repeated = timeline.renderFrames(5666L, 256);
+        eq("repeated sampled voice byte count", 1024, repeated.length);
+        if (Arrays.equals(proof, new byte[1024]) || Arrays.equals(first, proof)) {
+            fail("sampled infinite loop", "audible proof pass should reflect the carried resource level");
+        }
+        if (!Arrays.equals(proof, repeated)) {
+            fail("sampled infinite loop", "transport did not repeat the proven sampled pass");
+        }
+
+        events.set(4, system(4, 7, 0xBD, 0x41));
+        assertPrepareRejected("evolving sampled level cannot use a periodic template", compile(events, 9));
     }
 
     private static void auditFractionalLoopFramePhase() {

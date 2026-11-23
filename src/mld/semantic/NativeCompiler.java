@@ -55,7 +55,7 @@ public final class NativeCompiler {
         semanticEnd = Math.max(semanticEnd, execution.endRawTick);
         AudioProgram audioProgram = audio.finish();
         NativeLoopPlan nativeLoop = execution.loop.hasInfiniteLoop()
-                ? new NativeLoopPlan(document, execution) : null;
+                ? new NativeLoopPlan(document, execution, timing.timing) : null;
         return new NativeProgram(
                 document.trackCount,
                 timing.timing,

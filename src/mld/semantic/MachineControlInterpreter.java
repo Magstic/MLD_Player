@@ -258,7 +258,7 @@ final class MachineControlInterpreter {
     private static AudioProgram.RendererSupport rendererSupportForChannelControl(
             MachineDescriptorMatcher.Match match, boolean level) {
         boolean verified = level
-                ? match.handlerId == 0x000 && match.descriptorIndex == 18
+                ? match.handlerId == 0x000 && (match.descriptorIndex == 11 || match.descriptorIndex == 18)
                 : match.handlerId == 0x105 && match.descriptorIndex == 21;
         return verified
                 ? AudioProgram.RendererSupport.CONTROL_ONLY

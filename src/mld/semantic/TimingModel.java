@@ -17,19 +17,25 @@ public final class TimingModel {
     }
 
     public long rawTickToMicros(int rawTick) {
-        if (rawTick <= 0) return 0L;
+        return rawIntervalToMicros(0, rawTick);
+    }
+
+    /** Integrates elapsed time with the starting tick as the rounding origin. */
+    public long rawIntervalToMicros(int startRawTick, int endRawTick) {
+        if (endRawTick <= startRawTick) return 0L;
         long micros = 0;
         Point current = points.get(0);
-        int currentRaw = 0;
+        int currentRaw = startRawTick;
         for (int i = 1; i < points.size(); i++) {
             Point next = points.get(i);
-            if (next.rawTick > rawTick) break;
-            int delta = Math.max(0, next.rawTick - currentRaw);
-            micros += rawDurationToMicros(delta, current.timebase, current.tempo);
-            currentRaw = next.rawTick;
+            if (next.rawTick > endRawTick) break;
+            if (next.rawTick > currentRaw) {
+                micros += rawDurationToMicros(next.rawTick - currentRaw, current.timebase, current.tempo);
+                currentRaw = next.rawTick;
+            }
             current = next;
         }
-        micros += rawDurationToMicros(Math.max(0, rawTick - currentRaw), current.timebase, current.tempo);
+        micros += rawDurationToMicros(endRawTick - currentRaw, current.timebase, current.tempo);
         return micros;
     }
 

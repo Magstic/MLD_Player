@@ -14,8 +14,9 @@ public final class NativeLoopPlan {
     private final List<TrackEvent> repeatEvents;
     private final LoopModel loop;
     private final int initialEndRawTick;
+    private final long initialEndMicros;
 
-    NativeLoopPlan(MldDocument document, NativeEventScheduler.Execution execution) {
+    NativeLoopPlan(MldDocument document, NativeEventScheduler.Execution execution, TimingModel timing) {
         if (document == null || execution == null || !execution.loop.hasInfiniteLoop()) {
             throw new IllegalArgumentException("Native loop plan requires a proven parser cycle.");
         }
@@ -24,6 +25,7 @@ public final class NativeLoopPlan {
         this.repeatEvents = immutable(execution.repeatEvents);
         this.loop = execution.loop;
         this.initialEndRawTick = execution.loop.infiniteRegion.parserCycleEndRawTick;
+        this.initialEndMicros = timing.rawTickToMicros(initialEndRawTick);
         if (repeatEvents.isEmpty()) {
             throw new IllegalArgumentException("Native loop parser cycle is empty.");
         }
@@ -34,7 +36,8 @@ public final class NativeLoopPlan {
     }
 
     public NativeLoopRuntime openRuntime() {
-        return new NativeLoopRuntime(document, initialEvents, repeatEvents, loop, initialEndRawTick);
+        return new NativeLoopRuntime(
+                document, initialEvents, repeatEvents, loop, initialEndRawTick, initialEndMicros);
     }
 
     /** True when the compiled proof-cycle PCM projection is safe to repeat unchanged. */
@@ -45,26 +48,28 @@ public final class NativeLoopPlan {
         if (!runtime.initialStateFingerprint().equals(next.stateFingerprint)) return false;
 
         LoopModel.InfiniteRegion region = loop.infiniteRegion;
-        long proofDuration = program.timing.rawTickToMicros(region.parserCycleEndRawTick)
-                - program.timing.rawTickToMicros(region.parserCycleStartRawTick);
+        long proofDuration = program.timing.rawIntervalToMicros(
+                region.parserCycleStartRawTick, region.parserCycleEndRawTick);
         if (proofDuration != next.transportEndMicros - next.transportStartMicros) return false;
 
         List<String> proofActions = new ArrayList<String>();
         for (AudioProgram.AudioAction action : program.audio.executionActions) {
             if (action.rawTick >= region.parserCycleStartRawTick
                     && action.rawTick < region.parserCycleEndRawTick) {
-                proofActions.add(actionSignature(action));
+                long phaseMicros = program.timing.rawIntervalToMicros(
+                        region.parserCycleStartRawTick, action.rawTick);
+                proofActions.add(actionSignature(action, phaseMicros));
             }
         }
         List<String> nextActions = new ArrayList<String>();
         for (AudioProgram.AudioAction action : next.program.audio.executionActions) {
-            nextActions.add(actionSignature(action));
+            nextActions.add(actionSignature(action, next.localTiming.rawTickToMicros(action.rawTick)));
         }
         return proofActions.equals(nextActions);
     }
 
-    private static String actionSignature(AudioProgram.AudioAction action) {
-        return action.sourceKind + "|" + action.kind + "|"
+    private static String actionSignature(AudioProgram.AudioAction action, long phaseMicros) {
+        return phaseMicros + "|" + action.sourceKind + "|" + action.kind + "|"
                 + action.sourceTrack + "|" + action.eventIndex + "|"
                 + action.descriptorIndex + "|" + action.handlerId + "|"
                 + action.logicalChannel + "|" + action.slot + "|"

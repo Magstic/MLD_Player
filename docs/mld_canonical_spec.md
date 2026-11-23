@@ -448,7 +448,8 @@ The four slots may be sequential, nested, or crossing. Rewinding one slot may ru
 - Every pass runs its timing, melody, control, and sampled-audio events again.
 - Infinite playback starts when the parser state repeats. This identifies the recurring events but does not mean their results stay unchanged.
 - Tempo, volume, melody, and audio changes carry into later passes.
-- Sampled audio repeats only when the next pass has the same state, duration, and audio actions. Otherwise sampled-audio playback is rejected.
+- Each tempo segment is converted to elapsed microseconds as a whole.
+- Sampled audio repeats the proven parser cycle when the next pass has the same state, duration, and timed audio actions.
 - After a long stall, MIDI skips expired messages and restores the current controllers and notes.
 
 Zero-duration rule:
@@ -640,6 +641,8 @@ Handlers `0` and `1` consume one packed byte:
 - handler `1` uses layered audio backend slot `+0x3C`
 
 Layered handlers `0` and `1` require `context+0x1C14 < 0x30340000` and `arg4 == 0`.
+
+`41 81` and `71 81` both update the logical-channel level of active sampled voices.
 
 Handlers `0x104` and `0x105` use the same payload and backend actions. Runtime phase value `1` suppresses these wrappers.
 

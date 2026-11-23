@@ -74,7 +74,7 @@ public final class AudioRenderer {
         List<VoiceLifetime> voices = new ArrayList<VoiceLifetime>();
         for (AudioProgram.AudioAction action : program.audio.executionActions) {
             long actionFrame = AudioPlaybackSource.microsToFrameFloor(
-                    program.timing.rawTickToMicros(action.rawTick),
+                    pcmMicrosAt(program, action.rawTick),
                     AudioPlaybackSource.NATIVE_SAMPLE_RATE);
             if (stopVoicesForAction(voices, action, actionFrame)) continue;
             if (action.kind != AudioProgram.ActionKind.RESOURCE_START
@@ -97,7 +97,7 @@ public final class AudioRenderer {
             voices.add(started);
         }
 
-        long semanticEndMicros = program.timing.rawTickToMicros(program.semanticEndRawTick);
+        long semanticEndMicros = pcmMicrosAt(program, program.semanticEndRawTick);
         long end = Math.max(1L, AudioPlaybackSource.microsToFrameCeil(
                 semanticEndMicros, AudioPlaybackSource.NATIVE_SAMPLE_RATE));
         for (VoiceLifetime voice : voices) {
@@ -179,7 +179,7 @@ public final class AudioRenderer {
                 channelRoutes.put(
                         Integer.valueOf(action.logicalChannel), Integer.valueOf(action.value));
                 long routeFrame = AudioPlaybackSource.microsToFrameFloor(
-                        program.timing.rawTickToMicros(action.rawTick),
+                        pcmMicrosAt(program, action.rawTick),
                         AudioPlaybackSource.NATIVE_SAMPLE_RATE);
                 for (MutableVoice voice : voiceBuilders) {
                     long sourceFrame = routeFrame - voice.startFrame;
@@ -194,7 +194,7 @@ public final class AudioRenderer {
                     || action.kind == AudioProgram.ActionKind.SLOT_RELEASE
                     || action.kind == AudioProgram.ActionKind.SLOT_STOP) {
                 long actionFrame = AudioPlaybackSource.microsToFrameFloor(
-                        program.timing.rawTickToMicros(action.rawTick),
+                        pcmMicrosAt(program, action.rawTick),
                         AudioPlaybackSource.NATIVE_SAMPLE_RATE);
                 stopVoicesForAction(voiceBuilders, action, actionFrame);
                 continue;
@@ -245,7 +245,7 @@ public final class AudioRenderer {
             int rightGain = MfiAudioMixer.rightVoiceGain(
                     resourceLevel, startLevel, channelLevel, globalSampledLevel,
                     resourcePan, channelPan);
-            long startMicros = program.timing.rawTickToMicros(action.rawTick);
+            long startMicros = pcmMicrosAt(program, action.rawTick);
             long startFrame = AudioPlaybackSource.microsToFrameFloor(
                     startMicros, AudioPlaybackSource.NATIVE_SAMPLE_RATE);
             MutableVoice started = new MutableVoice(
@@ -269,12 +269,12 @@ public final class AudioRenderer {
         List<AudioPlaybackSource.Voice> voices = new ArrayList<AudioPlaybackSource.Voice>();
         for (MutableVoice builder : voiceBuilders) voices.add(builder.freeze());
 
-        long semanticEndMicros = program.timing.rawTickToMicros(program.semanticEndRawTick);
+        long semanticEndMicros = pcmMicrosAt(program, program.semanticEndRawTick);
         LoopModel.InfiniteRegion infiniteLoop = program.loop.infiniteRegion;
         long loopStartMicros = infiniteLoop == null
-                ? 0L : program.timing.rawTickToMicros(infiniteLoop.loopStartRawTick);
+                ? 0L : pcmMicrosAt(program, infiniteLoop.parserCycleStartRawTick);
         long loopEndMicros = infiniteLoop == null
-                ? semanticEndMicros : program.timing.rawTickToMicros(infiniteLoop.loopEndRawTick);
+                ? semanticEndMicros : pcmMicrosAt(program, infiniteLoop.parserCycleEndRawTick);
         return new AudioPlaybackSource(
                 AudioPlaybackSource.NATIVE_SAMPLE_RATE,
                 semanticEndMicros,
@@ -282,6 +282,15 @@ public final class AudioRenderer {
                 loopStartMicros,
                 loopEndMicros,
                 voices);
+    }
+
+    private static long pcmMicrosAt(NativeProgram program, int rawTick) {
+        LoopModel.InfiniteRegion loop = program.loop.infiniteRegion;
+        if (loop == null || rawTick < loop.parserCycleStartRawTick) {
+            return program.timing.rawTickToMicros(rawTick);
+        }
+        int start = loop.parserCycleStartRawTick;
+        return program.timing.rawTickToMicros(start) + program.timing.rawIntervalToMicros(start, rawTick);
     }
 
     private static DecodedSampledResource decodeSampled(
@@ -307,7 +316,7 @@ public final class AudioRenderer {
             int resourcePan,
             Map<Integer, Integer> channelLevels,
             Map<Integer, Integer> channelPans) {
-        long controlMicros = program.timing.rawTickToMicros(action.rawTick);
+        long controlMicros = pcmMicrosAt(program, action.rawTick);
         long controlFrame = AudioPlaybackSource.microsToFrameFloor(
                 controlMicros, AudioPlaybackSource.NATIVE_SAMPLE_RATE);
         for (MutableVoice voice : voices) {

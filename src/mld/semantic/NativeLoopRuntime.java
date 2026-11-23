@@ -38,7 +38,8 @@ public final class NativeLoopRuntime {
             List<TrackEvent> initialEvents,
             List<TrackEvent> repeatEvents,
             LoopModel loop,
-            int initialEndRawTick) {
+            int initialEndRawTick,
+            long initialEndMicros) {
         sourceTrackCount = document.trackCount;
         this.repeatEvents = repeatEvents;
         this.loop = loop;
@@ -49,19 +50,10 @@ public final class NativeLoopRuntime {
         }
         melody = new MelodyState(Math.max(16, document.trackCount * 4), warnings, warningKeys);
         audio = new AudioSemanticState(document, warnings, warningKeys);
-        int previousRaw = 0;
         for (TrackEvent event : initialEvents) {
-            nextTransportMicros = safeAdd(
-                    nextTransportMicros,
-                    TimingModel.rawDurationToMicros(
-                            Math.max(0, event.rawTick - previousRaw), timing.timebase, timing.tempo));
             process(event);
-            previousRaw = event.rawTick;
         }
-        nextTransportMicros = safeAdd(
-                nextTransportMicros,
-                TimingModel.rawDurationToMicros(
-                        Math.max(0, initialEndRawTick - previousRaw), timing.timebase, timing.tempo));
+        nextTransportMicros = initialEndMicros;
         nextRawTick = initialEndRawTick;
         initialStateFingerprint = stateFingerprint(initialEndRawTick);
         melody.drain();
@@ -79,36 +71,25 @@ public final class NativeLoopRuntime {
         int startTempo = timing.tempo;
         List<TimingModel.Point> points = new ArrayList<TimingModel.Point>();
         points.add(new TimingModel.Point(0, startTimebase, startTempo, true));
-        int previousPhase = 0;
 
         for (TrackEvent template : repeatEvents) {
             int phase = template.rawTick - parserCycleStartRawTick;
             if (phase < 0 || phase > cycleRawTicks) {
                 throw new IllegalStateException("Native parser-cycle event lies outside its cycle bounds.");
             }
-            nextTransportMicros = safeAdd(
-                    nextTransportMicros,
-                    TimingModel.rawDurationToMicros(
-                            phase - previousPhase, timing.timebase, timing.tempo));
             TrackEvent event = NativeEventScheduler.copyAt(template, cycleStart + phase);
-            int beforeTimebase = timing.timebase;
-            int beforeTempo = timing.tempo;
             process(event);
-            if (timing.timebase != beforeTimebase || timing.tempo != beforeTempo) {
+            if (event instanceof SystemEvent && TimingState.isEffectiveTimingEvent((SystemEvent)event)) {
                 points.add(new TimingModel.Point(phase, timing.timebase, timing.tempo, false));
             }
-            previousPhase = phase;
         }
 
-        nextTransportMicros = safeAdd(
-                nextTransportMicros,
-                TimingModel.rawDurationToMicros(
-                        cycleRawTicks - previousPhase, timing.timebase, timing.tempo));
         int cycleEnd = cycleStart + cycleRawTicks;
         melody.flushExpired(cycleEnd);
         MelodyProgram melodyDelta = melody.drain();
         AudioProgram audioDelta = audio.drain();
         TimingModel localTiming = new TimingModel(points);
+        nextTransportMicros = safeAdd(transportStart, localTiming.rawTickToMicros(cycleRawTicks));
         NativeProgram cycleProgram = cycleProgram(
                 sourceTrackCount, cycleStart, cycleRawTicks, localTiming, melodyDelta, audioDelta);
         Cycle cycle = new Cycle(
