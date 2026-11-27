@@ -74,6 +74,7 @@ public final class AudioProgram {
         SLOT_LOAD_AND_START,
         SLOT_STOP,
         SLOT_CONTROL,
+        SLOT_ROUTE,
         ROUTE_UPDATE,
         RESOURCE_LEVEL,
         RESOURCE_PAN,
@@ -149,6 +150,9 @@ public final class AudioProgram {
         public final RendererSupport rendererSupport;
         public final BranchEffect layeredEffect;
         public final BranchEffect monolithicEffect;
+        /** Shared encoded snapshot for starts that reuse the same decoded slot cache. */
+        public final SampledResource cachedSample;
+        public final boolean followsChannelRoute;
         private final byte[] encodedPayload;
 
         AudioAction(
@@ -181,6 +185,22 @@ public final class AudioProgram {
                 BranchEffect layeredEffect,
                 BranchEffect monolithicEffect,
                 byte[] encodedPayload) {
+            this(order, sourceKind, kind, sourceTrack, eventIndex, rawTick, descriptorIndex, handlerId,
+                    logicalChannel, slot, resourceIndex, linkedCatalogIndex, audioType, operation,
+                    formatCode, sampleRate, codedBits, channelCount, controlFlag, durationByteCount,
+                    durationMs, value, cacheAware, phaseGated, layeredStartEligible, rendererSupport,
+                    layeredEffect, monolithicEffect, encodedPayload, null, true);
+        }
+
+        AudioAction(
+                int order, SourceKind sourceKind, ActionKind kind, int sourceTrack, int eventIndex,
+                int rawTick, int descriptorIndex, int handlerId, int logicalChannel, int slot,
+                int resourceIndex, int linkedCatalogIndex, AudioType audioType, int operation,
+                int formatCode, int sampleRate, int codedBits, int channelCount, int controlFlag,
+                int durationByteCount, long durationMs, int value, boolean cacheAware,
+                boolean phaseGated, boolean layeredStartEligible, RendererSupport rendererSupport,
+                BranchEffect layeredEffect, BranchEffect monolithicEffect, byte[] encodedPayload,
+                SampledResource cachedSample, boolean followsChannelRoute) {
             this.order = order;
             this.sourceKind = sourceKind;
             this.kind = kind;
@@ -209,17 +229,29 @@ public final class AudioProgram {
             this.rendererSupport = rendererSupport;
             this.layeredEffect = layeredEffect;
             this.monolithicEffect = monolithicEffect;
+            this.cachedSample = cachedSample;
+            this.followsChannelRoute = followsChannelRoute;
             this.encodedPayload = encodedPayload == null
                     ? new byte[0]
                     : Arrays.copyOf(encodedPayload, encodedPayload.length);
         }
 
         public byte[] copyEncodedPayload() {
-            return Arrays.copyOf(encodedPayload, encodedPayload.length);
+            return cachedSample == null ? Arrays.copyOf(encodedPayload, encodedPayload.length)
+                    : cachedSample.copyEncodedPayload();
         }
 
         public int encodedPayloadLength() {
-            return encodedPayload.length;
+            return cachedSample == null ? encodedPayload.length : cachedSample.encodedPayloadLength();
+        }
+
+        AudioAction atRawTick(int tick) {
+            return new AudioAction(order, sourceKind, kind, sourceTrack, eventIndex, tick,
+                    descriptorIndex, handlerId, logicalChannel, slot, resourceIndex,
+                    linkedCatalogIndex, audioType, operation, formatCode, sampleRate, codedBits,
+                    channelCount, controlFlag, durationByteCount, durationMs, value, cacheAware,
+                    phaseGated, layeredStartEligible, rendererSupport, layeredEffect, monolithicEffect,
+                    encodedPayload, cachedSample, followsChannelRoute);
         }
     }
 

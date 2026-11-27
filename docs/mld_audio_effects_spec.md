@@ -34,6 +34,8 @@ Selector-local `adpm` fields:
 
 The coded payload follows the selector section.
 
+Subchunks in the selector section use a four-byte ID, BE16 payload length, and payload. The first `adpm` supplies the format. A first `adpm` shorter than three bytes leaves the format unavailable. Other subchunks are skipped after their bounds are checked, including those following `adpm`.
+
 Types `0x8000`, `0x8002`, and `0x8003` require four coded bits and flag `0` for mono or `1` for stereo. Selector flag `0x04` fixes a resource to route `0` in ordinary playback. Resources with the flag clear follow the live logical-channel route.
 
 Live resource controls:
@@ -44,7 +46,11 @@ Live resource controls:
 - `0x7F 81`: sampled logical-channel pan
 - `0x7F 90`: sampled route/config selection
 
-Repeated starts allocate independent voices. Resource data remains cached across voice completion.
+The first eligible start loads the resource into the backend slot with the same index. A resource start plays the complete decoded cache. Repeated starts allocate independent voices and reuse the slot's decoded cache. Stopping a voice or reaching its end leaves the cache allocated.
+
+The `adat` resource index and machine-dependent slot number address the same backend slots. A load without release appends bytes to an occupied slot of the same codec type and retains its decoded cache. A type mismatch leaves the slot unchanged. A release stops all voices on the slot and clears the coded and decoded buffers. The resource registration remains in effect after release. A later resource start uses the slot's current contents or produces no voice if the slot is empty.
+
+A live stop matches the backend slot and logical channel. Appending data updates the slot's route setting for all voices that use the slot.
 
 ## MFi 4 Direct `adat` Playback
 

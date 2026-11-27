@@ -37,6 +37,8 @@ public final class AudioRendererAudit {
         auditVerifiedMixerVectors();
         auditVerifiedLegacyRendererWiring();
         auditActiveAdatRendererWiring();
+        auditAdatSelectorSubchunks();
+        auditAdatSharedSlotCache();
         auditMfi4DirectAdatPlayback();
         auditActiveAdatTwoBitMatrix();
         auditActiveAdatResourceStop();
@@ -717,6 +719,83 @@ public final class AudioRendererAudit {
         }
     }
 
+    private static void auditAdatSelectorSubchunks() throws IOException {
+        byte[] encoded = {0x12, 0x34};
+        byte[] track = {0, 0x7F, 0, 0};
+        byte[] adpm = {'a', 'd', 'p', 'm', 0, 3, 8, 4, 1};
+        byte[] duplicate = {
+                't', 'e', 's', 't', 0, 1, 42,
+                'a', 'd', 'p', 'm', 0, 3, 8, 4, 1,
+                'a', 'd', 'p', 'm', 0, 3, 32, 2, 1
+        };
+        MldCompiler compiler = new MldCompiler();
+        AudioRenderer renderer = new AudioRenderer();
+        NativeProgram baseline = compiler.compile(adatFixture(
+                '5', 1, adatWithSubchunks(adpm, encoded), null, track)).getNativeProgram();
+        NativeProgram extra = compiler.compile(adatFixture(
+                '5', 1, adatWithSubchunks(duplicate, encoded), null, track)).getNativeProgram();
+        eqShorts("first adpm determines decoded PCM", renderer.render(baseline).copyInterleavedPcm16(),
+                renderer.render(extra).copyInterleavedPcm16());
+
+        byte[][] malformed = {
+                {'a', 'd', 'p', 'm', 0, 2, 8, 4, 'a', 'd', 'p', 'm', 0, 3, 8, 4, 1},
+                {'a', 'd', 'p', 'm', 0, 3, 8, 4, 1, 't'},
+                {'a', 'd', 'p', 'm', 0, 3, 8, 4, 1, 't', 'e', 's', 't', 0, 1}
+        };
+        for (byte[] subchunks : malformed) {
+            NativeProgram rejected = compiler.compile(adatFixture(
+                    '5', 1, adatWithSubchunks(subchunks, encoded), null, track)).getNativeProgram();
+            if (renderer.hasRenderableAudio(rejected)) fail("malformed adat subchunk", "started a voice");
+        }
+    }
+
+    private static byte[] adatWithSubchunks(byte[] subchunks, byte[] encoded) {
+        return ByteBuffer.allocate(4 + subchunks.length + encoded.length)
+                .putShort((short)(2 + subchunks.length)).put((byte)0x81).put((byte)3)
+                .put(subchunks).put(encoded).array();
+    }
+
+    private static void auditAdatSharedSlotCache() {
+        byte[] first = repeatedEncoded(512);
+        byte[] replacement = new byte[2048];
+        Arrays.fill(replacement, (byte)0x77);
+        MldDocument document = activeAdatDocument(8, 4, 1, first);
+        AudioRenderer renderer = new AudioRenderer();
+        ResourceEvent start = resource(0, 0, 0x00, 0);
+        ResourceEvent restart = resource(2, 2, 0x00, 0);
+        MachineDependentEvent replace = machineStartWithControl(1, 1, 0x15, 0, replacement.length, replacement);
+        NativeProgram replaced = compile(document, Arrays.<TrackEvent>asList(start, replace, restart), 2);
+        StereoPcm before = renderer.render(compile(document, Collections.<TrackEvent>singletonList(start), 2));
+        StereoPcm after = renderer.render(compile(activeAdatDocument(32, 4, 1, replacement),
+                Collections.<TrackEvent>singletonList(restart), 2));
+        int release = controlFrame(replaced, 1);
+        int restartFrame = controlFrame(replaced, 2);
+        short[] expected = after.copyInterleavedPcm16();
+        System.arraycopy(before.copyInterleavedPcm16(), 0, expected, 0, release * 2);
+        assertSignalInRange("replacement fixture old voice", before, release, restartFrame);
+        assertSignalInRange("replacement fixture new voice", after, restartFrame, after.getFrameCount());
+        eqShorts("machine load releases adat voice and supplies the next 7F:00",
+                expected, renderer.render(replaced).copyInterleavedPcm16());
+
+        List<TrackEvent> machine = Collections.<TrackEvent>singletonList(machineStart(0, 0, first.length, first));
+        NativeProgram stopped = compile(Arrays.<TrackEvent>asList(machine.get(0), resource(1, 1, 0x01, 0)), 2);
+        assertSilentAfter("7F:01 stops a machine voice on the same slot",
+                renderer.render(compile(machine, 2)), renderer.render(stopped), controlFrame(stopped, 1));
+
+        MachineDependentEvent pending = machineStartWithControl(0, 0, 0x45, 1, 1024, new byte[] {0x12, 0x34});
+        ResourceEvent initial = resource(1, 0, 0x00, 0);
+        ResourceEvent repeat = resource(3, 0, 0x00, 0);
+        NativeProgram appended = compile(document, Arrays.<TrackEvent>asList(pending, initial,
+                machineStartWithControl(2, 0, 0x55, 0, 1024, replacement), repeat), 0);
+        NativeProgram emptyAppend = compile(document, Arrays.<TrackEvent>asList(pending, initial,
+                machineStartWithControl(2, 0, 0x45, 0, 1024, new byte[0]), repeat), 0);
+        same("resource and machine starts reuse the first decoded cache",
+                appended.audio.executionActions.get(1).cachedSample, appended.audio.executionActions.get(2).cachedSample);
+        eqShorts("same-slot append preserves mixed PCM and decoded length",
+                renderer.render(emptyAppend).copyInterleavedPcm16(),
+                renderer.render(appended).copyInterleavedPcm16());
+    }
+
     private static void auditMfi4DirectAdatPlayback() throws IOException {
         byte[] adat = adatPayload(0x81, 3, 8, 4, 1, new byte[] {0x12, 0x34});
         byte[] extraAdat = adatPayload(0x81, 3, 8, 4, 1, repeatedEncoded(128));
@@ -724,7 +803,7 @@ public final class AudioRendererAudit {
         AudioRenderer renderer = new AudioRenderer();
 
         // The trailing trac is structurally complete; its single byte cannot frame a track event.
-        NativeProgram program = compiler.compile(directAdatFixture(
+        NativeProgram program = compiler.compile(adatFixture(
                 '4', 0x42, adat, extraAdat, new byte[] {0x7F})).getNativeProgram();
         eq("direct adat starts once", 1, program.audio.executionActions.size());
         AudioProgram.AudioAction action = program.audio.executionActions.get(0);
@@ -740,27 +819,27 @@ public final class AudioRendererAudit {
         }, renderer.render(program).copyInterleavedPcm16());
 
         byte[] track = {48, 0x05, 0x04};
-        NativeProgram ordinary = compiler.compile(directAdatFixture(
+        NativeProgram ordinary = compiler.compile(adatFixture(
                 '4', 0x01, adat, null, track)).getNativeProgram();
         eq("MFi 4 resource table keeps track notes", 1, ordinary.melody.notes.size());
         if (renderer.hasRenderableAudio(ordinary)) fail("MFi 4 resource table", "started without a resource event");
-        NativeProgram otherVersion = compiler.compile(directAdatFixture(
+        NativeProgram otherVersion = compiler.compile(adatFixture(
                 '5', 0x41, adat, null, track)).getNativeProgram();
         eq("non-MFi 4 keeps track notes", 1, otherVersion.melody.notes.size());
         if (renderer.hasRenderableAudio(otherVersion)) fail("non-MFi 4 direct gate", "started a sampled voice");
 
         byte[] ima = adatPayload(0x83, 3, 32, 4, 1, new byte[] {0x12, 0x34, 0, 0, 0x11});
-        NativeProgram rejected = compiler.compile(directAdatFixture(
+        NativeProgram rejected = compiler.compile(adatFixture(
                 '4', 0x41, ima, adat, track)).getNativeProgram();
         eq("rejected direct adat keeps tracks inactive", 0, rejected.melody.notes.size());
         eq("rejected direct adat diagnostic", 1, rejected.diagnostics.size());
         if (renderer.hasRenderableAudio(rejected)) fail("direct adat selector gate", "started a sampled voice");
-        NativeProgram zeroCount = compiler.compile(directAdatFixture(
+        NativeProgram zeroCount = compiler.compile(adatFixture(
                 '4', 0x40, adat, null, null)).getNativeProgram();
         if (renderer.hasRenderableAudio(zeroCount)) fail("direct adat count gate", "started a sampled voice");
     }
 
-    private static byte[] directAdatFixture(
+    private static byte[] adatFixture(
             char versionMajor, int ainf, byte[] adat, byte[] extraAdat, byte[] track) {
         int headerLength = 3 + 10 + 7;
         int size = 10 + headerLength + 8 + adat.length;

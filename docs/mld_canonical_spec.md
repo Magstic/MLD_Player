@@ -217,6 +217,9 @@ Direct playback starts the first `adat` as resource `0` on logical channel `0` a
 - selector-local `adpm` byte `1` gives coded bit depth
 - selector-local `adpm` byte `2` low3 gives channel count
 - selector-local `adpm` byte `2` bit3 gives the codec format flag
+- selector-local subchunks use a four-byte ID and BE16 payload length
+- the first `adpm` supplies the format and requires at least three payload bytes
+- every subchunk header and payload must fit inside the selector section
 - bytes following the selector section are coded audio payload
 - `0x7F 00` starts the active resource
 - `0x7F 01` stops matching active voices

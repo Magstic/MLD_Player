@@ -2,6 +2,7 @@ package audio;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -82,17 +83,13 @@ public final class AudioRenderer {
                 continue;
             }
 
-            long frameCount = resolvedFrameCount(program, action);
-            if (action.kind == AudioProgram.ActionKind.SLOT_START) {
-                frameCount = durationLimitedFrameCount(frameCount, action.durationMs);
-            }
+            long frameCount = resolvedFrameCount(action);
+            frameCount = durationLimitedFrameCount(frameCount, action.durationMs);
             VoiceLifetime started = new VoiceLifetime(
                     actionFrame,
                     frameCount,
                     action.logicalChannel,
-                    action.kind == AudioProgram.ActionKind.RESOURCE_START
-                            ? action.resourceIndex : -1,
-                    action.kind == AudioProgram.ActionKind.SLOT_START ? action.slot : -1,
+                    action.slot,
                     action.audioType);
             stopOldestIfNativePoolFull(voices, started);
             voices.add(started);
@@ -107,16 +104,8 @@ public final class AudioRenderer {
         return end;
     }
 
-    private static long resolvedFrameCount(
-            NativeProgram program, AudioProgram.AudioAction action) {
+    private static long resolvedFrameCount(AudioProgram.AudioAction action) {
         int bytes = action.encodedPayloadLength();
-        if (action.kind == AudioProgram.ActionKind.RESOURCE_START) {
-            AudioProgram.ResourceCatalogEntry entry = resourceEntry(program, action.linkedCatalogIndex);
-            if (entry == null || entry.sampledResource == null) {
-                throw new IllegalArgumentException("verified resource start has no typed sampled resource");
-            }
-            bytes = entry.sampledResource.encodedPayloadLength();
-        }
         switch (action.audioType) {
             case NEC_LEGACY_ADPCM:
                 return LegacyNecAdpcmDecoder.decodedFrameCount(bytes, action.sampleRate);
@@ -140,8 +129,8 @@ public final class AudioRenderer {
         Map<Integer, Integer> channelLevels = new HashMap<Integer, Integer>();
         Map<Integer, Integer> channelPans = new HashMap<Integer, Integer>();
         Map<Integer, Integer> channelRoutes = new HashMap<Integer, Integer>();
-        Map<Integer, DecodedSampledResource> activeResourceCache =
-                new HashMap<Integer, DecodedSampledResource>();
+        Map<AudioProgram.SampledResource, DecodedSampledResource> decodedSlots =
+                new IdentityHashMap<AudioProgram.SampledResource, DecodedSampledResource>();
         List<MutableVoice> voiceBuilders = new ArrayList<MutableVoice>();
         int resourceLevel = DEFAULT_RESOURCE_LEVEL;
         int resourcePan = DEFAULT_RESOURCE_PAN;
@@ -193,6 +182,20 @@ public final class AudioRenderer {
                 }
                 continue;
             }
+            if (action.kind == AudioProgram.ActionKind.SLOT_ROUTE) {
+                long loadFrame = AudioPlaybackSource.microsToFrameFloor(
+                        pcmMicrosAt(program, action.rawTick), AudioPlaybackSource.NATIVE_SAMPLE_RATE);
+                for (MutableVoice voice : voiceBuilders) {
+                    long sourceFrame = loadFrame - voice.startFrame;
+                    if (!voice.isLegacyNec() && voice.slot == action.slot
+                            && sourceFrame >= 0L && sourceFrame < voice.frameCount) {
+                        voice.followsChannelRoute = action.followsChannelRoute;
+                        voice.setRoute((int)sourceFrame, voice.followsChannelRoute
+                                ? valueOrDefault(channelRoutes, voice.logicalChannel, DEFAULT_ROUTE) : DEFAULT_ROUTE);
+                    }
+                }
+                continue;
+            }
             if (action.kind == AudioProgram.ActionKind.RESOURCE_STOP
                     || action.kind == AudioProgram.ActionKind.SLOT_RELEASE
                     || action.kind == AudioProgram.ActionKind.SLOT_STOP) {
@@ -207,32 +210,15 @@ public final class AudioRenderer {
             boolean slotStart = action.kind == AudioProgram.ActionKind.SLOT_START;
             if (!resourceStart && !slotStart) continue;
 
-            DecodedSampledResource decoded;
-            int startLevel;
-            int voiceFrameCount;
-            int startLogicalChannel = action.logicalChannel;
-            int startSlot = -1;
-            boolean followsChannelRoute = true;
-            if (resourceStart) {
-                AudioProgram.ResourceCatalogEntry entry = resourceEntry(program, action.linkedCatalogIndex);
-                if (entry == null || entry.sampledResource == null) {
-                    throw new IllegalArgumentException("verified resource start has no typed sampled resource");
-                }
-                Integer key = Integer.valueOf(entry.catalogIndex);
-                decoded = activeResourceCache.get(key);
-                if (decoded == null) {
-                    decoded = decodeSampled(action, entry.sampledResource.copyEncodedPayload());
-                    activeResourceCache.put(key, decoded);
-                }
-                startLevel = action.value >= 0 ? action.value : 126;
-                voiceFrameCount = decoded.getFrameCount();
-                followsChannelRoute = entry.sampledResource.followsChannelRoute();
-            } else {
+            DecodedSampledResource decoded = decodedSlots.get(action.cachedSample);
+            if (decoded == null) {
                 decoded = decodeSampled(action, action.copyEncodedPayload());
-                startLevel = action.value >= 0 ? action.value : DEFAULT_START_LEVEL;
-                startSlot = action.slot;
-                voiceFrameCount = durationLimitedFrameCount(decoded, action.durationMs);
+                if (action.cachedSample != null) decodedSlots.put(action.cachedSample, decoded);
             }
+            int startLevel = action.value >= 0 ? action.value : resourceStart ? 126 : DEFAULT_START_LEVEL;
+            int voiceFrameCount = durationLimitedFrameCount(decoded, action.durationMs);
+            int startLogicalChannel = action.logicalChannel;
+            boolean followsChannelRoute = action.followsChannelRoute;
 
             int channelLevel = valueOrDefault(
                     channelLevels, startLogicalChannel, DEFAULT_CHANNEL_LEVEL);
@@ -257,8 +243,7 @@ public final class AudioRenderer {
                     decoded,
                     voiceFrameCount,
                     startLogicalChannel,
-                    resourceStart ? action.resourceIndex : -1,
-                    startSlot,
+                    action.slot,
                     action.audioType,
                     startLevel,
                     globalSampledLevel,
@@ -353,13 +338,9 @@ public final class AudioRenderer {
 
         boolean legacyStop = action.audioType == AudioProgram.AudioType.NEC_LEGACY_ADPCM;
         for (VoiceLifetime voice : voices) {
-            if (resourceStop
-                    && voice.resourceIndex == action.resourceIndex
-                    && voice.logicalChannel == action.logicalChannel) {
+            if (slotRelease && !voice.isLegacyNec() && voice.slot == action.slot) {
                 voice.stopAt(stopFrame);
-            } else if (slotRelease && !voice.isLegacyNec() && voice.slot == action.slot) {
-                voice.stopAt(stopFrame);
-            } else if (slotStop
+            } else if ((slotStop || resourceStop)
                     && voice.isLegacyNec() == legacyStop
                     && voice.slot == action.slot
                     && voice.logicalChannel == action.logicalChannel) {
@@ -399,7 +380,6 @@ public final class AudioRenderer {
         final long startFrame;
         long frameCount;
         final int logicalChannel;
-        final int resourceIndex;
         final int slot;
         final AudioProgram.AudioType audioType;
         boolean explicitlyStopped;
@@ -408,13 +388,11 @@ public final class AudioRenderer {
                 long startFrame,
                 long frameCount,
                 int logicalChannel,
-                int resourceIndex,
                 int slot,
                 AudioProgram.AudioType audioType) {
             this.startFrame = startFrame;
             this.frameCount = frameCount;
             this.logicalChannel = logicalChannel;
-            this.resourceIndex = resourceIndex;
             this.slot = slot;
             this.audioType = audioType;
         }
@@ -441,7 +419,7 @@ public final class AudioRenderer {
         final DecodedSampledResource resource;
         final int startLevel;
         final int globalSampledLevel;
-        final boolean followsChannelRoute;
+        boolean followsChannelRoute;
         int route;
         final List<AudioPlaybackSource.GainSegment> gainSegments =
                 new ArrayList<AudioPlaybackSource.GainSegment>();
@@ -452,7 +430,6 @@ public final class AudioRenderer {
                 DecodedSampledResource resource,
                 int frameCount,
                 int logicalChannel,
-                int resourceIndex,
                 int slot,
                 AudioProgram.AudioType audioType,
                 int startLevel,
@@ -461,7 +438,7 @@ public final class AudioRenderer {
                 int rightGain,
                 int route,
                 boolean followsChannelRoute) {
-            super(startFrame, frameCount, logicalChannel, resourceIndex, slot, audioType);
+            super(startFrame, frameCount, logicalChannel, slot, audioType);
             this.startMicros = startMicros;
             this.resource = resource;
             this.startLevel = startLevel;
@@ -493,14 +470,6 @@ public final class AudioRenderer {
             return new AudioPlaybackSource.Voice(
                     startMicros, startFrame, resource, (int)frameCount, gainSegments);
         }
-    }
-
-    private static AudioProgram.ResourceCatalogEntry resourceEntry(
-            NativeProgram program, int catalogIndex) {
-        for (AudioProgram.ResourceCatalogEntry entry : program.audio.resourceCatalog) {
-            if (entry.catalogIndex == catalogIndex) return entry;
-        }
-        return null;
     }
 
     private static StereoPcm resampleFinalPcm(StereoPcm input, int targetRate) {
@@ -536,10 +505,10 @@ public final class AudioRenderer {
     }
 
     private static boolean hasBlockingUnsupportedSampledPath(NativeProgram program) {
+        for (AudioProgram.AudioAction action : program.audio.executionActions) {
+            if (action.kind == AudioProgram.ActionKind.RESOURCE_START && action.cachedSample == null) return true;
+        }
         for (AudioProgram.AudioAction action : program.audio.actions) {
-            if (action.kind == AudioProgram.ActionKind.RESOURCE_START) {
-                if (!isVerifiedResourceStart(action)) return true;
-            }
             if (action.sourceKind == AudioProgram.SourceKind.MACHINE_DEPENDENT
                     && action.rendererSupport
                             == AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED
@@ -548,14 +517,6 @@ public final class AudioRenderer {
             }
         }
         return false;
-    }
-
-    private static boolean isVerifiedResourceStart(AudioProgram.AudioAction action) {
-        return (action.sourceKind == AudioProgram.SourceKind.RESOURCE_7F
-                        || action.sourceKind == AudioProgram.SourceKind.HEADER)
-                && action.kind == AudioProgram.ActionKind.RESOURCE_START
-                && action.linkedCatalogIndex >= 0
-                && action.rendererSupport.isVerifiedCodec();
     }
 
     private static boolean hasPeriodicNativePcmTemplate(NativeProgram program) {

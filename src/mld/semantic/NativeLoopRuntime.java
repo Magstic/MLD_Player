@@ -229,36 +229,7 @@ public final class NativeLoopRuntime {
             List<AudioProgram.AudioAction> source, int rawStart) {
         List<AudioProgram.AudioAction> result = new ArrayList<AudioProgram.AudioAction>();
         for (AudioProgram.AudioAction action : source) {
-            result.add(new AudioProgram.AudioAction(
-                    action.order,
-                    action.sourceKind,
-                    action.kind,
-                    action.sourceTrack,
-                    action.eventIndex,
-                    action.rawTick - rawStart,
-                    action.descriptorIndex,
-                    action.handlerId,
-                    action.logicalChannel,
-                    action.slot,
-                    action.resourceIndex,
-                    action.linkedCatalogIndex,
-                    action.audioType,
-                    action.operation,
-                    action.formatCode,
-                    action.sampleRate,
-                    action.codedBits,
-                    action.channelCount,
-                    action.controlFlag,
-                    action.durationByteCount,
-                    action.durationMs,
-                    action.value,
-                    action.cacheAware,
-                    action.phaseGated,
-                    action.layeredStartEligible,
-                    action.rendererSupport,
-                    action.layeredEffect,
-                    action.monolithicEffect,
-                    action.copyEncodedPayload()));
+            result.add(action.atRawTick(action.rawTick - rawStart));
         }
         return result;
     }

@@ -419,23 +419,29 @@ final class AudioState {
         int adpmByte1 = -1;
         int adpmByte2Low3 = -1;
         int adpmByte2Bit3 = -1;
+        boolean adpmSeen = false;
 
         int offset = 4;
-        while (offset + 6 <= selectorSectionEnd) {
-            String id = new String(payload, offset, 4);
+        while (offset < selectorSectionEnd) {
+            if (selectorSectionEnd - offset < 6) {
+                return null;
+            }
             int length = readBe16(payload, offset + 4);
             int payloadStart = offset + 6;
             int payloadEnd = payloadStart + length;
             if (payloadEnd > selectorSectionEnd) {
                 return null;
             }
-            if ("adpm".equals(id) && length >= 3) {
-                adpmByte0 = payload[payloadStart] & 0xFF;
-                adpmByte1 = payload[payloadStart + 1] & 0xFF;
-                int byte2 = payload[payloadStart + 2] & 0xFF;
-                adpmByte2Low3 = byte2 & 0x07;
-                adpmByte2Bit3 = (byte2 >> 3) & 0x01;
-                break;
+            if (!adpmSeen && payload[offset] == 'a' && payload[offset + 1] == 'd'
+                    && payload[offset + 2] == 'p' && payload[offset + 3] == 'm') {
+                adpmSeen = true;
+                if (length >= 3) {
+                    adpmByte0 = payload[payloadStart] & 0xFF;
+                    adpmByte1 = payload[payloadStart + 1] & 0xFF;
+                    int byte2 = payload[payloadStart + 2] & 0xFF;
+                    adpmByte2Low3 = byte2 & 0x07;
+                    adpmByte2Bit3 = (byte2 >> 3) & 0x01;
+                }
             }
             offset = payloadEnd;
         }
@@ -458,7 +464,7 @@ final class AudioState {
             return null;
         }
         int selectorEnd = 2 + legacy.selectorHeaderLength;
-        if (selectorEnd < 0 || selectorEnd > payload.length) {
+        if (selectorEnd >= payload.length) {
             return null;
         }
         byte[] encoded = new byte[payload.length - selectorEnd];

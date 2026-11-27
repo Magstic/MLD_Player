@@ -82,6 +82,7 @@ public final class NativeLoopPlan {
                 + action.cacheAware + "|" + action.phaseGated + "|"
                 + action.layeredStartEligible + "|" + action.rendererSupport + "|"
                 + action.layeredEffect + "|" + action.monolithicEffect + "|"
+                + action.followsChannelRoute + "|"
                 + java.util.Base64.getEncoder().encodeToString(action.copyEncodedPayload());
     }
 
