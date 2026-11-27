@@ -48,6 +48,7 @@ public final class AudioRendererAudit {
         auditSampledRoutes();
         auditFixedAndOutOfRangeRoutes();
         auditMachineDurationLimit();
+        auditZeroDurationSampledStart();
         auditMachine8001TwoBitRuntime();
         auditMachineLiveControls();
         auditLightweightLinearDuration();
@@ -1105,6 +1106,28 @@ public final class AudioRendererAudit {
         eq("machine voice duration cap", 32, rendered.getFrameCount());
         eqLong("machine capped linear duration", 1L,
                 renderer.estimateLinearDurationMillis(program));
+    }
+
+    private static void auditZeroDurationSampledStart() {
+        int startTick = 2; // 20 ms, on a native frame boundary.
+        byte[] encoded = repeatedEncoded(16);
+        NativeProgram program = compile(Collections.<TrackEvent>singletonList(
+                machineStart(0, startTick, 1, encoded)), startTick);
+        eqLong("single counted byte rounds to 0 ms", 0L, program.audio.executionActions.get(1).durationMs);
+
+        AudioRenderer renderer = new AudioRenderer();
+        int startFrame = controlFrame(program, startTick);
+        StereoPcm rendered = renderer.render(program);
+        eq("zero-ms start extends the rendered timeline by one frame", startFrame + 1, rendered.getFrameCount());
+        eqLong("zero-ms start extends the estimated duration", 21L, renderer.estimateLinearDurationMillis(program));
+
+        NativeProgram longer = compile(Collections.<TrackEvent>singletonList(
+                machineStart(0, startTick, encoded.length, encoded)), startTick);
+        StereoPcm reference = renderer.render(longer);
+        assertSignalInRange("zero-ms start fixture", reference, startFrame + 1, reference.getFrameCount());
+        eqShorts("zero-ms start renders only the first decoded frame",
+                Arrays.copyOf(reference.copyInterleavedPcm16(), (startFrame + 1) * 2),
+                rendered.copyInterleavedPcm16());
     }
 
     private static void auditMachine8001TwoBitRuntime() {

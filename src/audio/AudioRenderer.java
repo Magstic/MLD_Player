@@ -373,7 +373,8 @@ public final class AudioRenderer {
         if (durationMs < 0L) return decodedFrames;
         long durationFrames = AudioPlaybackSource.safeMultiply(
                 durationMs, AudioPlaybackSource.NATIVE_SAMPLE_RATE / 1000L);
-        return Math.min(decodedFrames, durationFrames);
+        // The native mixer emits the first frame before checking the voice end.
+        return Math.min(decodedFrames, Math.max(1L, durationFrames));
     }
 
     private static class VoiceLifetime {

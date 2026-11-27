@@ -221,13 +221,7 @@ sampleCount    = (durationByteCount * samplesPerByte) mod 2^32
 durationMs     = floor(sampleCount * 1000 / sampleRate + 0.5)
 ```
 
-Start level is `127`. Voice length is capped at:
-
-```text
-min(decodedFrames, durationMs * 32)
-```
-
-The decoded slot cache remains complete.
+Start level is `127`. The duration applies to the started voice. The decoded slot cache remains complete.
 
 ### Shared Pending State
 
@@ -325,6 +319,8 @@ The layered MFiAudio backend maintains 16 active sampled voices.
 A start uses the first inactive voice entry. A full pool reuses the active entry with the oldest start serial.
 
 Repeated starts of the same channel/slot remain independent voices until stop, release, completion, or pool reuse.
+
+A negative start duration plays the entire decoded cache. A nonnegative duration limits the voice to `min(decodedFrames, max(1, durationMs * 32))` frames. At `0 ms`, a nonempty cache contributes its first frame because the mixer checks the end position after mixing that frame.
 
 ## Sampled Level and Pan
 
