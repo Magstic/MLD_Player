@@ -46,6 +46,10 @@ Live resource controls:
 
 Repeated starts allocate independent voices. Resource data remains cached across voice completion.
 
+## MFi 4 Direct `adat` Playback
+
+With `vers` `04xx`, `ainf` bit `0x40` set and a nonzero low-6 declaration start the first `adat` in the resource stage. Direct playback uses selectors `0x80`, `0x81`, and `0x82`. The voice starts at tick `0` on slot `0` and logical channel `0` with start level `127`, and plays the complete decoded resource. Track events are inactive in this mode.
+
 ## MFiAudio `0x8000`
 
 Each channel starts with predictor `0` and step `127`. The decoder processes the high nibble before the low nibble in mono. Stereo uses the high nibble for channel 0 and the low nibble for channel 1, with separate state per channel. Every coded byte contributes one stereo frame, including the last byte of an odd-length payload.

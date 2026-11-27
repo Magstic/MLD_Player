@@ -2,6 +2,7 @@ package mld.compile;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.List;
 
 import midi.MidiPlan;
@@ -31,7 +32,8 @@ public final class MldCompiler {
     }
 
     private MldCompilation compileDocument(MldDocument document) throws IOException {
-        List<DecodedTrack> decodedTracks = decoder.decodeAll(document);
+        List<DecodedTrack> decodedTracks = nativeCompiler.usesTrackEvents(document)
+                ? decoder.decodeAll(document) : Collections.<DecodedTrack>emptyList();
         NativeProgram nativeProgram = nativeCompiler.compile(document, decodedTracks);
         MidiPlan midiPlan = midiProjector.project(nativeProgram);
         return new MldCompilation(document, decodedTracks, nativeProgram, midiPlan);

@@ -20,8 +20,33 @@ final class AudioState {
     private AudioState() {
     }
 
+    static boolean declaresDirectAdat(MldDocument file) {
+        TopLevelChunk version = firstHeaderChunk(file, "vers");
+        if (version == null || version.payloadLength() != 4
+                || version.payloadByte(0) != '0' || version.payloadByte(1) != '4') {
+            return false;
+        }
+        TopLevelChunk ainf = firstHeaderChunk(file, "ainf");
+        return ainf != null && ainf.payloadLength() > 0 && (ainf.payloadByte(0) & 0x40) != 0;
+    }
+
+    static boolean hasDirectAdatLayout(MldDocument file) {
+        int index = topLevelChunkIndexAtOffset(file, resourceStageOffset(file));
+        if (file.trackCount > 4 || index < 0 || !"adat".equals(file.topLevelChunks.get(index).id)) {
+            return false;
+        }
+        while (index < file.topLevelChunks.size() && "adat".equals(file.topLevelChunks.get(index).id)) {
+            index++;
+        }
+        for (; index < file.topLevelChunks.size(); index++) {
+            if (!"trac".equals(file.topLevelChunks.get(index).id)) return false;
+        }
+        return true;
+    }
+
     static List<AudioProgram.ResourceCatalogEntry> buildCatalog(
             MldDocument file,
+            boolean directAdat,
             List<String> warnings,
             Set<String> warningKeys) {
         List<AudioProgram.ResourceCatalogEntry> entries = new ArrayList<AudioProgram.ResourceCatalogEntry>();
@@ -44,7 +69,7 @@ final class AudioState {
                         warningKeys,
                         "ainf_empty",
                         "The first header ainf chunk is empty and fails the playback resource-table header rule.");
-            } else if ((firstAinf.payloadByte(0) & 0x40) != 0) {
+            } else if (!directAdat && (firstAinf.payloadByte(0) & 0x40) != 0) {
                 WarningSink.addOnce(
                         warnings,
                         warningKeys,
@@ -52,6 +77,7 @@ final class AudioState {
                         "The first header ainf chunk sets bit 0x40 in byte 0 and fails the playback resource-table header rule.");
             } else {
                 activeAdatCount = firstAinf.payloadByte(0) & 0x3F;
+                if (directAdat) activeAdatCount = Math.min(activeAdatCount, 1);
                 useAinfTable = true;
             }
         }
@@ -362,7 +388,7 @@ final class AudioState {
         return -1;
     }
 
-    private static AudioProgram.ResourceCatalogEntry findActiveAdatByIndex(
+    static AudioProgram.ResourceCatalogEntry findActiveAdatByIndex(
             List<AudioProgram.ResourceCatalogEntry> resourceCatalog,
             int adatIndex) {
         for (AudioProgram.ResourceCatalogEntry entry : resourceCatalog) {

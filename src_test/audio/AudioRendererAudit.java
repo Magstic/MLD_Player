@@ -37,6 +37,7 @@ public final class AudioRendererAudit {
         auditVerifiedMixerVectors();
         auditVerifiedLegacyRendererWiring();
         auditActiveAdatRendererWiring();
+        auditMfi4DirectAdatPlayback();
         auditActiveAdatTwoBitMatrix();
         auditActiveAdatResourceStop();
         auditActiveAdatResourceLevelOwnership();
@@ -714,6 +715,67 @@ public final class AudioRendererAudit {
             eq("active 2-bit stereo frames " + ratesKHz[i] + "k", stereoFrames[i],
                     renderer.render(stereo).getFrameCount());
         }
+    }
+
+    private static void auditMfi4DirectAdatPlayback() throws IOException {
+        byte[] adat = adatPayload(0x81, 3, 8, 4, 1, new byte[] {0x12, 0x34});
+        byte[] extraAdat = adatPayload(0x81, 3, 8, 4, 1, repeatedEncoded(128));
+        MldCompiler compiler = new MldCompiler();
+        AudioRenderer renderer = new AudioRenderer();
+
+        // The trailing trac is structurally complete; its single byte cannot frame a track event.
+        NativeProgram program = compiler.compile(directAdatFixture(
+                '4', 0x42, adat, extraAdat, new byte[] {0x7F})).getNativeProgram();
+        eq("direct adat starts once", 1, program.audio.executionActions.size());
+        AudioProgram.AudioAction action = program.audio.executionActions.get(0);
+        same("direct adat provenance", AudioProgram.SourceKind.HEADER, action.sourceKind);
+        eq("direct adat start level", 127, action.value);
+        eq("direct adat starts at raw tick zero", 0, action.rawTick);
+        eq("direct adat uses channel zero", 0, action.logicalChannel);
+        eq("direct adat uses resource zero", 0, action.resourceIndex);
+        eq("direct adat duration in ms", 1, (int)renderer.estimateLinearDurationMillis(program));
+        eqShorts("direct adat PCM", new short[] {
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 2, 2, 4, 4, 7, 7, 9, 9, 9, 9, 9, 9, 9, 9
+        }, renderer.render(program).copyInterleavedPcm16());
+
+        byte[] track = {48, 0x05, 0x04};
+        NativeProgram ordinary = compiler.compile(directAdatFixture(
+                '4', 0x01, adat, null, track)).getNativeProgram();
+        eq("MFi 4 resource table keeps track notes", 1, ordinary.melody.notes.size());
+        if (renderer.hasRenderableAudio(ordinary)) fail("MFi 4 resource table", "started without a resource event");
+        NativeProgram otherVersion = compiler.compile(directAdatFixture(
+                '5', 0x41, adat, null, track)).getNativeProgram();
+        eq("non-MFi 4 keeps track notes", 1, otherVersion.melody.notes.size());
+        if (renderer.hasRenderableAudio(otherVersion)) fail("non-MFi 4 direct gate", "started a sampled voice");
+
+        byte[] ima = adatPayload(0x83, 3, 32, 4, 1, new byte[] {0x12, 0x34, 0, 0, 0x11});
+        NativeProgram rejected = compiler.compile(directAdatFixture(
+                '4', 0x41, ima, adat, track)).getNativeProgram();
+        eq("rejected direct adat keeps tracks inactive", 0, rejected.melody.notes.size());
+        eq("rejected direct adat diagnostic", 1, rejected.diagnostics.size());
+        if (renderer.hasRenderableAudio(rejected)) fail("direct adat selector gate", "started a sampled voice");
+        NativeProgram zeroCount = compiler.compile(directAdatFixture(
+                '4', 0x40, adat, null, null)).getNativeProgram();
+        if (renderer.hasRenderableAudio(zeroCount)) fail("direct adat count gate", "started a sampled voice");
+    }
+
+    private static byte[] directAdatFixture(
+            char versionMajor, int ainf, byte[] adat, byte[] extraAdat, byte[] track) {
+        int headerLength = 3 + 10 + 7;
+        int size = 10 + headerLength + 8 + adat.length;
+        if (extraAdat != null) size += 8 + extraAdat.length;
+        if (track != null) size += 8 + track.length;
+        ByteBuffer file = ByteBuffer.allocate(size);
+        file.putInt(0x6D656C6F).putInt(size - 8).putShort((short)headerLength); // melo
+        file.put((byte)0).put((byte)0).put((byte)(track == null ? 0 : 1));
+        file.putInt(0x76657273).putShort((short)4); // vers
+        file.put((byte)'0').put((byte)versionMajor).put((byte)'0').put((byte)'1');
+        file.putInt(0x61696E66).putShort((short)1).put((byte)ainf); // ainf
+        file.putInt(0x61646174).putInt(adat.length).put(adat); // adat
+        if (extraAdat != null) file.putInt(0x61646174).putInt(extraAdat.length).put(extraAdat);
+        if (track != null) file.putInt(0x74726163).putInt(track.length).put(track); // trac
+        return file.array();
     }
 
     private static void auditActiveAdatResourceStop() {
@@ -1575,6 +1637,19 @@ public final class AudioRendererAudit {
 
     private static MldDocument activeAdatDocument(
             int selector, int flags, int rateKHz, int codedBits, int channelFormat, byte[] encoded) {
+        byte[] payload = adatPayload(selector, flags, rateKHz, codedBits, channelFormat, encoded);
+        List<TopLevelChunk> chunks = new ArrayList<TopLevelChunk>();
+        chunks.add(new TopLevelChunk(
+                "ainf", 13, 1, 2, "header", new byte[] {0x01}, null));
+        chunks.add(new TopLevelChunk(
+                "adat", 42, payload.length, 4, "resource", payload, null));
+        return new MldDocument(
+                new byte[0], "melo", 0, 32, 0, 0, 1, 0, 0,
+                Collections.<Long>emptyList(), chunks, Collections.emptyList());
+    }
+
+    private static byte[] adatPayload(
+            int selector, int flags, int rateKHz, int codedBits, int channelFormat, byte[] encoded) {
         byte[] payload = new byte[13 + encoded.length];
         payload[0] = 0x00;
         payload[1] = 0x0B;
@@ -1590,14 +1665,7 @@ public final class AudioRendererAudit {
         payload[11] = (byte)codedBits;
         payload[12] = (byte)channelFormat;
         System.arraycopy(encoded, 0, payload, 13, encoded.length);
-        List<TopLevelChunk> chunks = new ArrayList<TopLevelChunk>();
-        chunks.add(new TopLevelChunk(
-                "ainf", 13, 1, 2, "header", new byte[] {0x01}, null));
-        chunks.add(new TopLevelChunk(
-                "adat", 42, payload.length, 4, "resource", payload, null));
-        return new MldDocument(
-                new byte[0], "melo", 0, 32, 0, 0, 1, 0, 0,
-                Collections.<Long>emptyList(), chunks, Collections.emptyList());
+        return payload;
     }
 
     private static MachineDependentEvent md(int eventIndex, int rawTick, int... values) {

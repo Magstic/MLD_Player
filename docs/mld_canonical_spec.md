@@ -185,20 +185,24 @@ The layered parser consumes its payload and stores no dedicated metadata object.
 - uses the ordinary `be16` top-level framing
 - only the first accepted header `ainf` chunk is applied
 - payload length is at least `1`
-- byte `0` bit `0x40` is `0` for this playback resource path
-- byte `0` low 6 bits define active `adat` count `0..63`
-- bytes `1..` produce no resource-table state change in this playback path
+- byte `0` bit `0x40` clear selects the track playback resource table
+- in track playback, byte `0` low 6 bits define active `adat` count `0..63`
+- with `vers` `04xx`, byte `0` bit `0x40` set selects direct `adat` playback
+- direct playback requires a nonzero low-6 declaration
+- bytes `1..` produce no resource-table state change
 
 ### `adat`
 
 - resource payload chunk with `be32` payload length
 - resource-stage offset = `10 + header_length`
 - the resource stage begins with a contiguous `adat` run
-- the first `ainf.count` entries become active resource indices `0..count-1`
+- in track playback, the first `ainf.count` entries become active resource indices `0..count-1`
 - each active entry stores payload position and payload length
 - every required active entry must be present and structurally valid
 - additional contiguous `adat` chunks are structurally validated and skipped
 - the first following non-`adat` chunk ends this resource stage
+
+Direct playback starts the first `adat` as resource `0` on logical channel `0` at tick `0`. Additional contiguous `adat` chunks are skipped. Any following chunks are `trac` chunks. Their events are inactive in direct playback.
 
 ### `adpm`
 
@@ -223,7 +227,7 @@ Codec profiles are defined in `mld_audio_effects_spec.md`.
 
 ## Track Event Stream
 
-Each `trac` payload is an event stream.
+In track playback, each `trac` payload is an event stream.
 
 Every event begins with:
 

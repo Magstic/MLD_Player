@@ -1,6 +1,7 @@
 package mld.semantic;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -16,11 +17,16 @@ import mld.format.MldDocument;
 /** Coordinates semantic state compilation over the scheduled native execution timeline. */
 public final class NativeCompiler {
 
+    public boolean usesTrackEvents(MldDocument document) {
+        return !AudioState.declaresDirectAdat(document);
+    }
+
     public NativeProgram compile(MldDocument document, List<DecodedTrack> decodedTracks) {
         List<String> warnings = new ArrayList<String>();
         Set<String> keys = new LinkedHashSet<String>();
         ContainerRules.emitFirstOnlyWarnings(document, warnings, keys);
-        NativeEventScheduler.Execution execution = NativeEventScheduler.schedule(decodedTracks, warnings);
+        NativeEventScheduler.Execution execution = NativeEventScheduler.schedule(
+                usesTrackEvents(document) ? decodedTracks : Collections.<DecodedTrack>emptyList(), warnings);
         TimingState.Analysis timing = TimingState.analyze(execution.events, warnings);
         TimingState.Runtime timingRuntime = TimingState.newRuntime();
         MelodyState melody = new MelodyState(Math.max(16, document.trackCount * 4), warnings, keys);

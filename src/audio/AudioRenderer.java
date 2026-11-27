@@ -551,7 +551,8 @@ public final class AudioRenderer {
     }
 
     private static boolean isVerifiedResourceStart(AudioProgram.AudioAction action) {
-        return action.sourceKind == AudioProgram.SourceKind.RESOURCE_7F
+        return (action.sourceKind == AudioProgram.SourceKind.RESOURCE_7F
+                        || action.sourceKind == AudioProgram.SourceKind.HEADER)
                 && action.kind == AudioProgram.ActionKind.RESOURCE_START
                 && action.linkedCatalogIndex >= 0
                 && action.rendererSupport.isVerifiedCodec();

@@ -358,8 +358,10 @@ The sound backend owns the config-table count and base. MLD conversion preserves
 Active resource catalog:
 
 - active `adat` indices come from the contiguous resource-stage run beginning at `10 + header_length`
-- `ainf` low6 defines the required active count
+- in track playback, `ainf` low6 defines the required active count
 - each active entry preserves chunk offset, payload length, and active index
+
+MFi 4 direct playback maps the first `adat` to a header-origin sampled start. Trailing `trac` chunks produce no executed events or MIDI messages.
 
 Live resource state preserves:
 

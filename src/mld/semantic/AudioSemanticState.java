@@ -1,6 +1,7 @@
 package mld.semantic;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,8 +58,10 @@ final class AudioSemanticState {
         this.warnings = warnings;
         this.warningKeys = warningKeys;
         this.legacyNec = LegacyNecAudioState.appliesTo(document) ? new LegacyNecAudioState() : null;
-        this.catalog = AudioState.buildCatalog(document, warnings, warningKeys);
-        this.initialConfigs = AudioState.buildInitialChannelConfigs(document, warnings, warningKeys);
+        boolean directAdat = AudioState.declaresDirectAdat(document);
+        this.catalog = AudioState.buildCatalog(document, directAdat, warnings, warningKeys);
+        this.initialConfigs = directAdat ? Collections.<AudioProgram.InitialChannelConfig>emptyList()
+                : AudioState.buildInitialChannelConfigs(document, warnings, warningKeys);
         for (AudioProgram.InitialChannelConfig config : initialConfigs) {
             configs.put(
                     configKey(config.target, config.logicalChannel),
@@ -70,6 +73,27 @@ final class AudioSemanticState {
                             -1,
                             -1));
         }
+        if (directAdat) startDirectAdat(document);
+    }
+
+    private void startDirectAdat(MldDocument document) {
+        AudioProgram.ResourceCatalogEntry entry = AudioState.findActiveAdatByIndex(catalog, 0);
+        if (AudioState.hasDirectAdatLayout(document) && entry != null
+                && entry.selectorId >= 0x80 && entry.selectorId <= 0x82
+                && entry.sampledResource != null && entry.sampledResource.encodedPayloadLength() > 0) {
+            AudioProgram.AudioAction action = resourceStart(
+                    entry, AudioProgram.SourceKind.HEADER, 0, -1, -1, 0, 0, 0, 127);
+            if (action.rendererSupport.isVerifiedCodec()) {
+                actions.add(action);
+                addResourceExecutionAction(action);
+                return;
+            }
+        }
+        diagnostics.add(new Diagnostic(
+                "AUDIO_DIRECT_ADAT_UNSUPPORTED",
+                Diagnostic.Severity.UNSUPPORTED,
+                -1, -1, 0,
+                "MFi 4 direct playback requires a nonzero ainf count and a supported first adat at the resource-stage boundary."));
     }
 
     void handleResource(
@@ -339,37 +363,14 @@ final class AudioSemanticState {
             AudioProgram.ResourceEventState state,
             int order) {
         AudioProgram.ActionKind kind;
-        AudioProgram.RendererSupport support = AudioProgram.RendererSupport.CONTROL_ONLY;
         int value = -1;
         int slot = -1;
-        AudioProgram.AudioType type = AudioProgram.AudioType.NONE;
-        int sampleRate = -1;
-        int codedBits = -1;
-        int channelCount = -1;
-        int durationByteCount = -1;
-        long durationMs = -1L;
         AudioProgram.BranchEffect layeredEffect = AudioProgram.BranchEffect.BACKEND_ACTION;
         switch (state.command) {
             case 0x00:
-                kind = AudioProgram.ActionKind.RESOURCE_START;
-                value = state.extraParam2x;
-                type = AudioProgram.AudioType.RESOURCE_ADAT;
-                support = AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED;
-                AudioProgram.ResourceCatalogEntry entry = catalogEntry(state.linkedCatalogIndex);
-                if (entry != null && entry.sampledResource != null) {
-                    AudioProgram.SampledResource resource = entry.sampledResource;
-                    type = resource.audioType;
-                    sampleRate = resource.sampleRate;
-                    codedBits = resource.codedBits;
-                    channelCount = resource.channelCount;
-                    durationByteCount = resource.encodedPayloadLength();
-                    if (sampleRate > 0 && codedBits > 0 && channelCount > 0) {
-                        durationMs = ((long)durationByteCount * 8000L)
-                                / ((long)sampleRate * codedBits * channelCount);
-                    }
-                    support = resourceRendererSupport(entry);
-                }
-                break;
+                return resourceStart(catalogEntry(state.linkedCatalogIndex), AudioProgram.SourceKind.RESOURCE_7F,
+                        order, event.trackIndex, event.eventIndex, event.rawTick,
+                        state.logicalChannel, state.resourceIndex, state.extraParam2x);
             case 0x01:
                 kind = AudioProgram.ActionKind.RESOURCE_STOP;
                 slot = state.resourceIndex;
@@ -410,24 +411,48 @@ final class AudioSemanticState {
                 slot,
                 state.resourceIndex,
                 state.linkedCatalogIndex,
-                type,
+                AudioProgram.AudioType.NONE,
                 -1,
                 -1,
-                sampleRate,
-                codedBits,
-                channelCount,
                 -1,
-                durationByteCount,
-                durationMs,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1L,
                 value,
                 false,
                 false,
                 state.channelDispatchEligible
                         || (kind != AudioProgram.ActionKind.CONFIG_SELECT
                         && kind != AudioProgram.ActionKind.CHANNEL_ROUTE),
-                support,
+                AudioProgram.RendererSupport.CONTROL_ONLY,
                 layeredEffect,
                 monolithicResourceEffect(kind),
+                null);
+    }
+
+    private static AudioProgram.AudioAction resourceStart(
+            AudioProgram.ResourceCatalogEntry entry, AudioProgram.SourceKind source,
+            int order, int track, int eventIndex, int rawTick, int channel, int resourceIndex, int level) {
+        AudioProgram.SampledResource resource = entry == null ? null : entry.sampledResource;
+        int rate = resource == null ? -1 : resource.sampleRate;
+        int bits = resource == null ? -1 : resource.codedBits;
+        int channels = resource == null ? -1 : resource.channelCount;
+        int bytes = resource == null ? -1 : resource.encodedPayloadLength();
+        long durationMs = rate > 0 && bits > 0 && channels > 0
+                ? (bytes * 8000L) / ((long)rate * bits * channels) : -1L;
+        return new AudioProgram.AudioAction(
+                order, source, AudioProgram.ActionKind.RESOURCE_START,
+                track, eventIndex, rawTick, -1, -1, channel, -1,
+                resourceIndex, entry == null ? -1 : entry.catalogIndex,
+                resource == null ? AudioProgram.AudioType.RESOURCE_ADAT : resource.audioType,
+                -1, -1, rate, bits, channels, -1, bytes, durationMs, level,
+                false, false, true,
+                resource == null ? AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED : resourceRendererSupport(entry),
+                AudioProgram.BranchEffect.BACKEND_ACTION,
+                source == AudioProgram.SourceKind.HEADER
+                        ? AudioProgram.BranchEffect.UNRESOLVED : AudioProgram.BranchEffect.BACKEND_ACTION,
                 null);
     }
 
@@ -464,9 +489,6 @@ final class AudioSemanticState {
     }
 
     private static AudioProgram.BranchEffect monolithicResourceEffect(AudioProgram.ActionKind kind) {
-        if (kind == AudioProgram.ActionKind.RESOURCE_START) {
-            return AudioProgram.BranchEffect.BACKEND_ACTION;
-        }
         if (kind == AudioProgram.ActionKind.CONFIG_SELECT
                 || kind == AudioProgram.ActionKind.CHANNEL_ROUTE) {
             return AudioProgram.BranchEffect.STATE_ONLY;
