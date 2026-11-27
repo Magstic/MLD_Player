@@ -40,7 +40,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     private volatile boolean discoveringInputs;
     private volatile boolean sessionActive;
     private volatile boolean paused;
+    private volatile boolean draggingProgress;
     private volatile boolean stopRequested;
+    private volatile SeekRequest seekRequest;
     private volatile ApplicationTrack currentTrack;
     private volatile PlaylistState.Entry currentEntry;
     private volatile PlaylistState.Entry pendingPlaybackEntry;
@@ -88,6 +90,19 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         } else {
             startPlayback(currentTrack);
         }
+    }
+
+    @Override
+    public void onSeekDragStarted() {
+        draggingProgress = sessionActive && !stopRequested;
+    }
+
+    @Override
+    public void onSeekRequested(double fraction) {
+        if (sessionActive && !stopRequested) {
+            seekRequest = new SeekRequest(fraction);
+        }
+        draggingProgress = false;
     }
 
     @Override
@@ -464,7 +479,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         debugLog("Starting playback for: " + track.displayTitle());
         sessionActive = true;
         paused = false;
+        draggingProgress = false;
         stopRequested = false;
+        seekRequest = null;
         view.setPlaybackStarted();
         view.repaintPlaylist();
 
@@ -474,13 +491,28 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             String failureMessage = null;
             try {
                 PlaybackMonitor monitor = new PlaybackMonitor() {
+                    private SeekRequest consumedSeek;
+
                     @Override
                     public void onPlaybackPrepared(Descriptor descriptor) {
                     }
 
                     @Override
                     public void onPlaybackProgress(final Progress progress) {
-                        EventQueue.invokeLater(() -> view.setPlaybackProgress(progress.fraction));
+                        SeekRequest appliedSeek = consumedSeek;
+                        EventQueue.invokeLater(() -> {
+                            if (appliedSeek == seekRequest) {
+                                view.setPlaybackProgress(progress.seekFraction);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public double pollSeekFraction() {
+                        SeekRequest request = seekRequest;
+                        if (consumedSeek == request || request == null) return Double.NaN;
+                        consumedSeek = request;
+                        return request.fraction;
                     }
 
                     @Override
@@ -490,7 +522,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
                     @Override
                     public boolean isPauseRequested() {
-                        return paused;
+                        return paused || draggingProgress;
                     }
                 };
                 int loopCount = playlist.loopMode() == PlaylistState.LoopMode.PLAYLIST ? 0 : -1;
@@ -517,9 +549,18 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         worker.start();
     }
 
+    private static final class SeekRequest {
+        final double fraction;
+
+        SeekRequest(double fraction) {
+            this.fraction = fraction;
+        }
+    }
+
     private void onPlaybackFinished(boolean completedNaturally, String failureMessage) {
         sessionActive = false;
         paused = false;
+        draggingProgress = false;
         stopRequested = false;
         view.setPlaybackStopped();
         PlaylistState.Entry queuedEntry = pendingPlaybackEntry;

@@ -45,6 +45,11 @@ public final class AudioPcmTimeline {
     public long getTotalFrames() { return totalFrames; }
 
     public byte[] renderFrames(long transportStartFrame, int requestedFrames) {
+        return renderFrames(transportStartFrame, requestedFrames, 0L);
+    }
+
+    /** Renders voices started at or after the most recent transport seek. */
+    public byte[] renderFrames(long transportStartFrame, int requestedFrames, long firstStartMicros) {
         if (transportStartFrame < 0L || requestedFrames <= 0) return new byte[0];
         long remaining = totalFrames == Long.MAX_VALUE
                 ? requestedFrames : Math.max(0L, totalFrames - transportStartFrame);
@@ -53,32 +58,28 @@ public final class AudioPcmTimeline {
         MfiAudioMixer.Buses buses = new MfiAudioMixer.Buses(frames);
         long chunkEnd = AudioPlaybackSource.safeAdd(transportStartFrame, frames);
         for (AudioPlaybackSource.Voice voice : voices) {
-            mixVoiceInstances(buses, transportStartFrame, chunkEnd, voice);
+            mixVoiceInstances(buses, transportStartFrame, chunkEnd, voice, firstStartMicros);
         }
         return AudioPlaybackSource.interleavedBytes(buses, frames);
     }
 
     private void mixVoiceInstances(
-            MfiAudioMixer.Buses buses, long chunkStart, long chunkEnd, AudioPlaybackSource.Voice voice) {
-        if (nativeInfiniteLoop) {
-            if (voice.startMicros < loopStartMicros) {
-                AudioPlaybackSource.mixVoice(buses, chunkStart, chunkEnd, voice, voice.startFrame);
-                return;
+            MfiAudioMixer.Buses buses, long chunkStart, long chunkEnd,
+            AudioPlaybackSource.Voice voice, long firstStartMicros) {
+        if (nativeInfiniteLoop && voice.startMicros >= loopStartMicros) {
+            if (voice.startMicros < loopEndMicros) {
+                mixRepeated(buses, chunkStart, chunkEnd, voice, loopBodyMicros, -1, firstStartMicros);
             }
-            if (voice.startMicros >= loopEndMicros) return;
-            mixRepeated(buses, chunkStart, chunkEnd, voice, loopBodyMicros, -1);
-            return;
-        }
-        if (requestedWholeLoopCount == 0) {
+        } else if (!nativeInfiniteLoop && requestedWholeLoopCount != 0) {
+            mixRepeated(buses, chunkStart, chunkEnd, voice, wholePassMicros, totalWholePasses, firstStartMicros);
+        } else if (voice.startMicros >= firstStartMicros) {
             AudioPlaybackSource.mixVoice(buses, chunkStart, chunkEnd, voice, voice.startFrame);
-            return;
         }
-        mixRepeated(buses, chunkStart, chunkEnd, voice, wholePassMicros, totalWholePasses);
     }
 
     private void mixRepeated(
             MfiAudioMixer.Buses buses, long chunkStart, long chunkEnd,
-            AudioPlaybackSource.Voice voice, long passMicros, int passes) {
+            AudioPlaybackSource.Voice voice, long passMicros, int passes, long firstStartMicros) {
         long voiceLength = voice.frameCount;
         long approximateShift = Math.max(1L, AudioPlaybackSource.microsToFrameFloor(passMicros, sampleRate));
         long firstPass = Math.max(0L, Math.floorDiv(chunkStart - voiceLength - voice.startFrame, approximateShift) + 1L);
@@ -88,6 +89,10 @@ public final class AudioPcmTimeline {
         }
         while (AudioPlaybackSource.safeAdd(instanceStartFrame(voice, firstPass, passMicros), voiceLength) <= chunkStart) {
             firstPass++;
+        }
+        if (firstStartMicros > voice.startMicros) {
+            long firstEligiblePass = 1L + (firstStartMicros - voice.startMicros - 1L) / passMicros;
+            firstPass = Math.max(firstPass, firstEligiblePass);
         }
         long lastPass = Math.max(0L, Math.floorDiv((chunkEnd - 1L) - voice.startFrame, approximateShift));
         while (lastPass > 0L && instanceStartFrame(voice, lastPass, passMicros) >= chunkEnd) lastPass--;

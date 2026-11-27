@@ -11,11 +11,13 @@ import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.MouseEvent;
+import java.util.function.DoubleConsumer;
 
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JSlider;
 import javax.swing.SwingUtilities;
+import javax.swing.event.MouseInputAdapter;
 import javax.swing.plaf.basic.BasicSliderUI;
 
 /** Reusable custom widgets and painting details for the Swing view. */
@@ -301,17 +303,58 @@ static final class MinimalSliderUI extends BasicSliderUI {
 
 static final class ProgressBar extends JComponent {
     private static final long serialVersionUID = 1L;
+    private static final int THUMB_SIZE = 12;
 
     private int maximum = 100;
     private int value;
+    private boolean seekEnabled;
+    private boolean dragging;
     private volatile boolean indeterminate;
     private volatile float animationOffset;
     private transient Thread animationThread;
 
-    ProgressBar() {
-        setPreferredSize(new Dimension(1, 12));
-        setMaximumSize(new Dimension(Integer.MAX_VALUE, 12));
-        setMinimumSize(new Dimension(50, 12));
+    ProgressBar(Runnable beginSeek, DoubleConsumer seek) {
+        setPreferredSize(new Dimension(1, 20));
+        setMaximumSize(new Dimension(Integer.MAX_VALUE, 20));
+        setMinimumSize(new Dimension(50, 20));
+        MouseInputAdapter scrub = new MouseInputAdapter() {
+            @Override
+            public void mousePressed(MouseEvent event) {
+                if (!seekEnabled || indeterminate || !SwingUtilities.isLeftMouseButton(event)) return;
+                dragging = true;
+                beginSeek.run();
+                updateDrag(event.getX());
+            }
+
+            @Override
+            public void mouseDragged(MouseEvent event) {
+                if (dragging) updateDrag(event.getX());
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent event) {
+                if (!dragging || !SwingUtilities.isLeftMouseButton(event)) return;
+                updateDrag(event.getX());
+                dragging = false;
+                seek.accept((double) value / maximum);
+            }
+        };
+        addMouseListener(scrub);
+        addMouseMotionListener(scrub);
+    }
+
+    void setSeekEnabled(boolean enabled) {
+        seekEnabled = enabled;
+        dragging = false;
+        setCursor(Cursor.getPredefinedCursor(enabled ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
+        repaint();
+    }
+
+    private void updateDrag(int x) {
+        int left = THUMB_SIZE / 2;
+        int width = Math.max(1, getWidth() - THUMB_SIZE);
+        value = (int) Math.round((double) Math.max(0, Math.min(x - left, width)) * maximum / width);
+        repaint();
     }
 
     void setMaximum(int max) {
@@ -320,6 +363,7 @@ static final class ProgressBar extends JComponent {
     }
 
     void setValue(int val) {
+        if (dragging) return;
         value = Math.max(0, Math.min(val, maximum));
         repaint();
     }
@@ -327,7 +371,10 @@ static final class ProgressBar extends JComponent {
     void setIndeterminate(boolean indeterminate) {
         if (this.indeterminate == indeterminate) return;
         this.indeterminate = indeterminate;
-        if (indeterminate) startAnimation();
+        if (indeterminate) {
+            dragging = false;
+            startAnimation();
+        }
         repaint();
     }
 
@@ -353,19 +400,24 @@ static final class ProgressBar extends JComponent {
     protected void paintComponent(Graphics g) {
         Graphics2D g2d = (Graphics2D) g.create();
         g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        int w = getWidth();
-        int h = getHeight();
+        int left = THUMB_SIZE / 2;
+        int w = Math.max(0, getWidth() - THUMB_SIZE);
+        int h = 6;
+        int y = (getHeight() - h) / 2;
         g2d.setColor(PROGRESS_BG_COLOR);
-        g2d.fillRoundRect(0, 0, w, h, h, h);
+        g2d.fillRoundRect(left, y, w, h, h, h);
         if (indeterminate) {
-            int barWidth = Math.max(w / 4, 30);
-            int x = (int) ((w - barWidth) * animationOffset);
+            int barWidth = w / 4;
+            int x = left + (int) ((w - barWidth) * animationOffset);
             g2d.setColor(PROGRESS_FG_COLOR);
-            g2d.fillRoundRect(x, 0, barWidth, h, h, h);
-        } else if (value > 0) {
+            g2d.fillRoundRect(x, y, barWidth, h, h, h);
+        } else {
             int fillWidth = (int) ((long) value * w / maximum);
             g2d.setColor(PROGRESS_FG_COLOR);
-            g2d.fillRoundRect(0, 0, fillWidth, h, h, h);
+            g2d.fillRoundRect(left, y, fillWidth, h, h, h);
+            if (seekEnabled) {
+                g2d.fillOval(fillWidth, (getHeight() - THUMB_SIZE) / 2, THUMB_SIZE, THUMB_SIZE);
+            }
         }
         g2d.dispose();
     }

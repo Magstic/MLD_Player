@@ -183,7 +183,19 @@ final class TransportTimeline {
                 displayPosition,
                 Math.max(1L, displayTotal),
                 fraction,
-                label(position, finalFrame));
+                label(position, finalFrame),
+                (double) (infinite ? sourcePositionMicros(position) : position) / seekRangeMicros());
+    }
+
+    long seekTargetMicros(double fraction) {
+        long range = seekRangeMicros();
+        long target = Math.round(Math.max(0.0, Math.min(1.0, fraction)) * range);
+        return infinite ? Math.min(target, range - 1L) : target;
+    }
+
+    private long seekRangeMicros() {
+        if (!infinite) return totalDurationMicros;
+        return nativeLoop ? loopEndMicros : baseDurationMicros;
     }
 
     private boolean loopHasSourcePlayhead() {
@@ -201,6 +213,11 @@ final class TransportTimeline {
             observedNativeCycleNumber++;
         }
         observedNativeCycle = cycle;
+    }
+
+    void resetNativeCycle() {
+        observedNativeCycle = null;
+        observedNativeCycleNumber = 2L;
     }
 
     String describeLoop() {

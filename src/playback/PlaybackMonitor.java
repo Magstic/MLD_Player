@@ -29,6 +29,11 @@ public interface PlaybackMonitor {
         return false;
     }
 
+    /** Returns the next requested slider position, or NaN when there is no request. */
+    default double pollSeekFraction() {
+        return Double.NaN;
+    }
+
     final class Descriptor {
         public final String mode;
         public final String loopDescription;
@@ -47,13 +52,19 @@ public interface PlaybackMonitor {
         public final long position;
         public final long total;
         public final double fraction;
+        public final double seekFraction;
         public final String label;
 
         public Progress(long position, long total, double fraction, String label) {
+            this(position, total, fraction, label, fraction);
+        }
+
+        Progress(long position, long total, double fraction, String label, double seekFraction) {
             this.position = position;
             this.total = total;
             this.fraction = fraction;
             this.label = label;
+            this.seekFraction = seekFraction;
         }
     }
 }

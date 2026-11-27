@@ -1,5 +1,6 @@
 package main;
 
+import java.awt.event.MouseEvent;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -14,6 +15,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import javax.sound.midi.MidiSystem;
+import javax.swing.SwingUtilities;
 
 import midi.MidiPlan;
 import midi.MidiProjector;
@@ -37,7 +39,30 @@ public final class ApplicationCompositionAudit {
         auditPlaylistState();
         auditPlaylistFilteringHelpers();
         auditEmbeddedMldScanner();
+        auditPlaybackProgressDrag();
         System.out.println("ApplicationCompositionAudit: PASS");
+    }
+
+    private static void auditPlaybackProgressDrag() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            double[] requested = {-1.0};
+            boolean[] dragging = {false};
+            SwingPlayerWidgets.ProgressBar progress =
+                    new SwingPlayerWidgets.ProgressBar(() -> dragging[0] = true,
+                            fraction -> requested[0] = fraction);
+            progress.setSize(212, 20);
+            progress.setSeekEnabled(true);
+            progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_PRESSED, 0L,
+                    MouseEvent.BUTTON1_DOWN_MASK, 46, 10, 1, false, MouseEvent.BUTTON1));
+            progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_DRAGGED, 0L,
+                    MouseEvent.BUTTON1_DOWN_MASK, 156, 10, 0, false, MouseEvent.NOBUTTON));
+            progress.setValue(10);
+            yes("drag holds playback while choosing a target", dragging[0]);
+            yes("drag waits for release", requested[0] < 0.0);
+            progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_RELEASED, 0L,
+                    0, 156, 10, 1, false, MouseEvent.BUTTON1));
+            yes("drag commits the pointer position", requested[0] == 0.75);
+        });
     }
 
     private static void auditSharedLoadAndPlaybackComposition() throws Exception {

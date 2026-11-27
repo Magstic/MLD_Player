@@ -63,7 +63,19 @@ public final class PlaybackSession {
                     break;
                 }
 
-                if (safeMonitor.isPauseRequested()) {
+                boolean pauseRequested = safeMonitor.isPauseRequested();
+                double seekFraction = safeMonitor.pollSeekFraction();
+                if (!Double.isNaN(seekFraction)) {
+                    long target = timeline.seekTargetMicros(seekFraction);
+                    clock.pause();
+                    if (pcm != null) pcm.pause();
+                    if (midi != null) midi.seek(target);
+                    if (pcm != null) pcm.reposition(target);
+                    clock.seek(target);
+                    paused = true;
+                }
+
+                if (pauseRequested) {
                     if (!paused) {
                         clock.pause();
                         if (midi != null) midi.pause();
@@ -88,10 +100,10 @@ public final class PlaybackSession {
                     completedNaturally = false;
                     break;
                 }
-                if (timeline.isComplete(transportMicros)) break;
+                if (!paused && timeline.isComplete(transportMicros)) break;
 
                 long sleepMicros = DEFAULT_POLL_MICROS;
-                if (midi != null) {
+                if (!paused && midi != null) {
                     sleepMicros = Math.min(
                             sleepMicros,
                             midi.microsUntilNextEvent(transportMicros));

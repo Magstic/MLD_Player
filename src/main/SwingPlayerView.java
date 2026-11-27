@@ -55,6 +55,8 @@ import playback.MidiOutput;
 final class SwingPlayerView {
     interface Listener {
         void onPlayRequested();
+        void onSeekDragStarted();
+        void onSeekRequested(double fraction);
         void onLoopModeToggleRequested();
         void onExportRequested();
         void onMidiOutputSelected(MidiOutput output);
@@ -240,6 +242,7 @@ final class SwingPlayerView {
 
     void setPlaybackStarted() {
         progressBar.setValue(0);
+        progressBar.setSeekEnabled(true);
         playButton.setPlaying(true);
         playButton.setPaused(false);
     }
@@ -253,6 +256,7 @@ final class SwingPlayerView {
     }
 
     void setPlaybackStopped() {
+        progressBar.setSeekEnabled(false);
         playButton.setPlaying(false);
         playButton.setPaused(false);
         playlistList.repaint();
@@ -344,7 +348,8 @@ final class SwingPlayerView {
         titleLabel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
         trackInfo.add(titleLabel);
         trackInfo.add(Box.createVerticalStrut(14));
-        progressBar = new SwingPlayerWidgets.ProgressBar();
+        progressBar = new SwingPlayerWidgets.ProgressBar(
+                listener::onSeekDragStarted, listener::onSeekRequested);
         progressBar.setMaximum(1000);
         progressBar.setValue(0);
         progressBar.setAlignmentX(JComponent.LEFT_ALIGNMENT);

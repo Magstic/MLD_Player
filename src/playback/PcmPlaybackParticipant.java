@@ -18,6 +18,7 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
     private long lineFrameOrigin;
     private long transportFrameOrigin;
     private long nextWriteTransportFrame;
+    private long firstVoiceStartMicros;
     private volatile int masterVolumeValue = 127;
     private boolean started;
     private boolean paused;
@@ -85,9 +86,14 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
         long targetFrame = microsToFrameFloor(Math.max(0L, transportMicros), source.getSampleRate());
         long actualFrame = transportFramePosition();
         if (targetFrame >= warmupFrames && absoluteDifference(actualFrame, targetFrame) > driftFrames) {
-            seek(targetFrame);
+            resetBuffer(targetFrame);
         }
         fillAhead(targetFrame);
+    }
+
+    void reposition(long transportMicros) {
+        firstVoiceStartMicros = transportMicros;
+        resetBuffer(microsToFrameFloor(transportMicros, source.getSampleRate()));
     }
 
     void finish() {
@@ -111,7 +117,7 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
         return transportFrameOrigin + rendered;
     }
 
-    private void seek(long targetFrame) {
+    private void resetBuffer(long targetFrame) {
         boolean resumeAfterSeek = started && !paused;
         output.stop();
         output.flush();
@@ -136,7 +142,8 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
                     Math.min((long) PUMP_CHUNK_FRAMES, (long) availableFrames),
                     desiredEnd - nextWriteTransportFrame);
             if (frameCount <= 0) break;
-            byte[] bytes = source.renderFrames(nextWriteTransportFrame, frameCount);
+            byte[] bytes = source.renderFrames(
+                    nextWriteTransportFrame, frameCount, firstVoiceStartMicros);
             applyMasterVolume(bytes, masterVolumeValue);
             if (bytes.length == 0) {
                 nextWriteTransportFrame = desiredEnd;

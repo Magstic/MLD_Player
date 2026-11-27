@@ -22,14 +22,17 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     private static final int MODE_NATIVE_LOOP = 1;
     private static final long LATE_RECOVERY_MICROS = 250000L;
     private static final int MAX_IMMEDIATE_MESSAGES = 256;
+    private static final int[] PITCH_RANGE_CONTROLS = {101, 100, 6, 38};
 
     private final Receiver receiver;
     private final TransportTimeline timeline;
     private final int mode;
     private final List<Event> linearEvents;
     private final List<Event> nativeInitialEvents;
-    private final NativeLoopRuntime nativeRuntime;
-    private final MidiLiveProjector liveProjector;
+    private final MidiPlan plan;
+    private final NativeProgram program;
+    private NativeLoopRuntime nativeRuntime;
+    private MidiLiveProjector liveProjector;
     private final int[][] activeNotes = new int[16][128];
     private final int[][] noteVelocities = new int[16][128];
     private final int[][] controllers = filled(16, 128, -1);
@@ -50,15 +53,16 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             int mode,
             List<Event> linearEvents,
             List<Event> nativeInitialEvents,
-            NativeLoopRuntime nativeRuntime,
-            MidiLiveProjector liveProjector) {
+            MidiPlan plan,
+            NativeProgram program) {
         this.receiver = receiver;
         this.timeline = timeline;
         this.mode = mode;
         this.linearEvents = linearEvents;
         this.nativeInitialEvents = nativeInitialEvents;
-        this.nativeRuntime = nativeRuntime;
-        this.liveProjector = liveProjector;
+        this.plan = plan;
+        this.program = program;
+        if (mode == MODE_NATIVE_LOOP) resetNativeRuntime();
     }
 
     static MidiPlaybackParticipant open(
@@ -85,8 +89,8 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                             plan,
                             program.timing,
                             program.nativeLoop.initialEndRawTick()),
-                    program.nativeLoop.openRuntime(),
-                    new MidiLiveProjector(plan, program));
+                    plan,
+                    program);
         }
         return new MidiPlaybackParticipant(
                 receiver,
@@ -94,8 +98,8 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                 MODE_LINEAR,
                 buildLinearEvents(plan, program.timing),
                 Collections.<Event>emptyList(),
-                null,
-                null);
+                plan,
+                program);
     }
 
     void sync(long transportMicros) {
@@ -139,6 +143,44 @@ final class MidiPlaybackParticipant implements AutoCloseable {
 
     void resume() {
         if (!closed) sendStateSnapshot();
+    }
+
+    void seek(long targetMicros) {
+        if (closed) return;
+        releaseActiveNotes();
+        sendOutputReset();
+        for (int channel = 0; channel < 16; channel++) {
+            Arrays.fill(controllers[channel], -1);
+            if (programs[channel] >= 0) programs[channel] = 0;
+        }
+        Arrays.fill(channelPressure, -1);
+        Arrays.fill(pitchBend, -1);
+
+        if (mode == MODE_NATIVE_LOOP) {
+            resetNativeRuntime();
+            timeline.resetNativeCycle();
+        } else {
+            linearIndex = 0;
+            linearPass = 0L;
+        }
+        while (true) {
+            Scheduled scheduled = nextScheduled();
+            if (scheduled == null || scheduled.transportMicros >= targetMicros) return;
+            Event event = scheduled.event;
+            if (event.command >= 0 && event.command != ShortMessage.NOTE_ON
+                    && event.command != ShortMessage.NOTE_OFF) {
+                trackState(message(event));
+            }
+            advance();
+        }
+    }
+
+    private void resetNativeRuntime() {
+        nativeInitialIndex = 0;
+        nativeCycleIndex = 0;
+        nativeCycleEvents = Collections.emptyList();
+        nativeRuntime = program.nativeLoop.openRuntime();
+        liveProjector = new MidiLiveProjector(plan, program);
     }
 
     void stop() {
@@ -267,13 +309,9 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         List<ShortMessage> messages = new ArrayList<ShortMessage>();
         for (int channel = 0; channel < 16; channel++) {
             for (int controller = 0; controller < 128; controller++) {
-                if (controllers[channel][controller] < 0
-                        || controller == 120 || controller == 123) continue;
-                messages.add(shortMessage(
-                        ShortMessage.CONTROL_CHANGE,
-                        channel,
-                        controller,
-                        controllers[channel][controller]));
+                if (controller == 6 || controller == 38 || controller == 100
+                        || controller == 101 || controller == 120 || controller == 123) continue;
+                addControllerSnapshot(messages, channel, controller);
             }
             if (programs[channel] >= 0) {
                 messages.add(shortMessage(ShortMessage.PROGRAM_CHANGE, channel, programs[channel], 0));
@@ -281,6 +319,9 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             if (channelPressure[channel] >= 0) {
                 messages.add(shortMessage(
                         ShortMessage.CHANNEL_PRESSURE, channel, channelPressure[channel], 0));
+            }
+            for (int controller : PITCH_RANGE_CONTROLS) {
+                addControllerSnapshot(messages, channel, controller);
             }
             if (pitchBend[channel] >= 0) {
                 messages.add(shortMessage(
@@ -299,6 +340,11 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             }
         }
         dispatch(messages);
+    }
+
+    private void addControllerSnapshot(List<ShortMessage> messages, int channel, int controller) {
+        int value = controllers[channel][controller];
+        if (value >= 0) messages.add(shortMessage(ShortMessage.CONTROL_CHANGE, channel, controller, value));
     }
 
     private void releaseActiveNotes() {

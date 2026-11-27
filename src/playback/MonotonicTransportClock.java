@@ -5,6 +5,7 @@ import java.util.function.LongSupplier;
 /** Pause-aware monotonic microsecond clock used as the shared transport authority. */
 final class MonotonicTransportClock {
     private final LongSupplier nanoTime;
+    private long originMicros;
     private long accumulatedNanos;
     private long startedAtNanos;
     private boolean running;
@@ -21,9 +22,16 @@ final class MonotonicTransportClock {
     }
 
     void start() {
+        originMicros = 0L;
         accumulatedNanos = 0L;
         startedAtNanos = nanoTime.getAsLong();
         running = true;
+    }
+
+    void seek(long positionMicros) {
+        originMicros = positionMicros;
+        accumulatedNanos = 0L;
+        startedAtNanos = nanoTime.getAsLong();
     }
 
     void pause() {
@@ -47,6 +55,7 @@ final class MonotonicTransportClock {
         if (running) {
             nanos += Math.max(0L, nanoTime.getAsLong() - startedAtNanos);
         }
-        return nanos / 1000L;
+        long elapsedMicros = nanos / 1000L;
+        return Math.min(originMicros, Long.MAX_VALUE - elapsedMicros) + elapsedMicros;
     }
 }

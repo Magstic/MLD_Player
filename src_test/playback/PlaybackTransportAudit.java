@@ -40,6 +40,8 @@ public final class PlaybackTransportAudit {
         auditPcmOnlyWholeRepeatIncludesTail();
         auditMixedWholeRepeatBoundaryRestart();
         auditPauseResumeRestoresHeldNotes();
+        auditMidiSeek();
+        auditPcmSeek();
         auditSameTickStopAndReset();
         auditSessionResetTiming();
         auditNativeInfiniteDirectRepeat();
@@ -59,6 +61,13 @@ public final class PlaybackTransportAudit {
         clock.resume();
         nanos.addAndGet(1500000L);
         eqLong("clock resumed", 4000L, clock.positionMicros());
+        clock.pause();
+        clock.seek(9000L);
+        nanos.addAndGet(5000000L);
+        eqLong("clock stays at paused seek target", 9000L, clock.positionMicros());
+        clock.resume();
+        nanos.addAndGet(1000000L);
+        eqLong("clock continues from seek target", 10000L, clock.positionMicros());
     }
 
     private static void auditFiniteNativeLoopTimeline() throws Exception {
@@ -107,6 +116,9 @@ public final class PlaybackTransportAudit {
         if (!(finiteAfter < finiteBefore)) {
             fail("finite DD progress rewind", "progress did not jump back at parser rewind");
         }
+        long afterRewind = finiteProgram.timing.rawTickToMicros(20);
+        eqLong("finite DD slider addresses executed time", afterRewind,
+                finite.seekTargetMicros(finite.progress(afterRewind, false).seekFraction));
 
         NativeProgram infiniteProgram = infiniteLoopProgram(false);
         MidiPlan infiniteMidi = new MidiProjector().project(infiniteProgram);
@@ -117,6 +129,11 @@ public final class PlaybackTransportAudit {
         if (!(infiniteBefore > 0.8 && infiniteAfter < infiniteBefore)) {
             fail("infinite DD progress rewind", "progress did not reach the loop end then jump back");
         }
+        eqLong("infinite DD slider maps the repeated phase to the first traversal",
+                infinite.loopStartMicros, infinite.seekTargetMicros(
+                        infinite.progress(infinite.loopEndMicros, false).seekFraction));
+        eqLong("infinite DD right edge stays inside the seek range",
+                infinite.loopEndMicros - 1L, infinite.seekTargetMicros(1.0));
     }
 
     private static void auditWholeProgramRepeatTimeline() throws Exception {
@@ -370,6 +387,12 @@ public final class PlaybackTransportAudit {
                 receiver.count(ShortMessage.NOTE_ON, loopMidiNote));
         eq("live cycle executes relative control instead of replaying a template", 26,
                 receiver.lastControlValue(0, 7));
+        participant.seek(timeline.loopStartMicros + loopNotePhase);
+        participant.resume();
+        participant.sync(timeline.loopStartMicros + loopNotePhase);
+        eq("native seek restores first traversal level", 22, receiver.lastControlValue(0, 7));
+        participant.sync(timeline.loopEndMicros + loopNotePhase);
+        eq("native seek restarts continuing loop state", 24, receiver.lastControlValue(0, 7));
         participant.close();
     }
 
@@ -392,6 +415,66 @@ public final class PlaybackTransportAudit {
         eq("held note is restored after resume", 2,
                 receiver.count(ShortMessage.NOTE_ON, midiNote));
         participant.close();
+    }
+
+    private static void auditMidiSeek() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(system(0, 2, 0xE2, 10));
+        events.add(note(1, 4, 12, 2));
+        events.add(system(2, 10, 0xE2, 20));
+        events.add(note(3, 10, 5, 5));
+        NativeProgram program = compile(events, 18);
+        MidiPlan midi = new MidiProjector().project(program);
+        RecordingReceiver receiver = new RecordingReceiver();
+        TransportTimeline timeline = TransportTimeline.from(new PlaybackContent(midi, null, program), 0);
+        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(midi, program, timeline, receiver);
+        long first = program.timing.rawTickToMicros(4);
+        long target = program.timing.rawTickToMicros(10);
+        int oldNote = midiNoteAt(midi, 4);
+        int targetNote = midiNoteAt(midi, 10);
+        try {
+            participant.sync(first);
+            receiver.messages.clear();
+            participant.seek(target);
+            eq("seek releases the sounding note", 1, receiver.count(ShortMessage.NOTE_OFF, oldNote));
+            eq("seek leaves the target note pending", 0, receiver.count(ShortMessage.NOTE_ON, targetNote));
+
+            participant.resume();
+            eq("seek restores pre-target level", 20, receiver.lastControlValue(0, 7));
+            eq("seek does not retrigger a skipped note", 0, receiver.count(ShortMessage.NOTE_ON, oldNote));
+            participant.sync(target);
+            eq("target control executes on playback", 40, receiver.lastControlValue(0, 7));
+            eq("target note executes on playback", 1, receiver.count(ShortMessage.NOTE_ON, targetNote));
+
+            participant.seek(first);
+            participant.resume();
+            eq("backward seek restores earlier level", 20, receiver.lastControlValue(0, 7));
+            participant.sync(first);
+            eq("backward seek plays the earlier note", 1, receiver.count(ShortMessage.NOTE_ON, oldNote));
+        } finally {
+            participant.close();
+        }
+    }
+
+    private static void auditPcmSeek() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(audio(0, 0, 240, 0x4D));
+        NativeProgram program = compile(events, 20);
+        AudioPlaybackSource source = new AudioRenderer().preparePlayback(program);
+        long passMicros = source.getLinearDurationMicros();
+        AudioPcmTimeline pcm = source.forTransport(-1, passMicros);
+        long target = 5000L;
+        long targetFrame = target * pcm.getSampleRate() / 1000000L;
+        byte[] continuous = pcm.renderFrames(targetFrame, 32);
+        eqBool("continuous PCM has the earlier sample tail", true, hasNonZero(continuous));
+        eqBytes("seek suppresses the earlier sample tail", new byte[continuous.length],
+                pcm.renderFrames(targetFrame, 32, target));
+
+        long nextPass = passMicros * pcm.getSampleRate() / 1000000L;
+        byte[] next = pcm.renderFrames(nextPass, 32, target);
+        eqBool("PCM can start in a later pass", true, hasNonZero(next));
+        eqBytes("a sample at the exact seek target starts normally", next,
+                pcm.renderFrames(nextPass, 32, passMicros));
     }
 
     private static void auditLateNativeLoopRebuildsCurrentState() throws Exception {

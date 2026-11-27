@@ -322,6 +322,10 @@ Repeated starts of the same channel/slot remain independent voices until stop, r
 
 A negative start duration plays the entire decoded cache. A nonnegative duration limits the voice to `min(decodedFrames, max(1, durationMs * 32))` frames. At `0 ms`, a nonempty cache contributes its first frame because the mixer checks the end position after mixing that frame.
 
+## Playback Positioning
+
+Positioning resets the event cursor and replays events strictly before the target. State updates and sample loads can run during replay. Melodic note-on, note-off, and sampled voice starts are suppressed during replay. Events at the target are processed during normal playback.
+
 ## Sampled Level and Pan
 
 Global sampled controls:
