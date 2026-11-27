@@ -36,7 +36,9 @@ The coded payload follows the selector section.
 
 Subchunks in the selector section use a four-byte ID, BE16 payload length, and payload. The first `adpm` supplies the format. A first `adpm` shorter than three bytes leaves the format unavailable. Other subchunks are skipped after their bounds are checked, including those following `adpm`.
 
-Types `0x8000`, `0x8002`, and `0x8003` require four coded bits and flag `0` for mono or `1` for stereo. Selector flag `0x04` fixes a resource to route `0` in ordinary playback. Resources with the flag clear follow the live logical-channel route.
+Types `0x8000`, `0x8002`, and `0x8003` require four coded bits and flag `0` for mono or `1` for stereo. Type `0x8001` ignores the codec format flag. Selector flag `0x04` fixes a resource to route `0` in ordinary playback. Resources with the flag clear follow the live logical-channel route.
+
+The `0x8000` and `0x8002` format setters preserve the supplied rate in Hz. The cache converter takes a positive rate without a discrete rate list. An `adat` rate is an unsigned byte in kHz. The compact `0x8002` rate is an unsigned BE16 value in Hz.
 
 Live resource controls:
 
@@ -95,6 +97,13 @@ sign bit          = bit 1
 
 The predictor/adaptation state machine is shared with the 4-bit family.
 
+The quantizer scale mixes the fast scale `yu` with the integer part of the slow scale `yl`. The adaptation weight `al` is `min(ap >> 2, 64)`.
+
+```text
+slow = yl >> 6
+y    = slow + truncTowardZero((yu - slow) * al / 64)
+```
+
 Linear PCM export uses:
 
 ```text
@@ -105,7 +114,7 @@ PCM16-domain value = linear output << 2
 
 ### Mono and Stereo
 
-Mono contains one compressed stream. Its decoded output is duplicated to left and right.
+Mono contains one compressed stream.
 
 Stereo contains two contiguous compressed half-streams:
 
@@ -115,17 +124,47 @@ left  = payload[0 .. half)
 right = payload[half .. half + half)
 ```
 
-Each channel starts with independent predictor state. An odd final compressed byte is outside both halves.
+Each channel starts with independent predictor state. An odd final compressed byte is outside both halves. The output frame count uses the complete payload length before the split.
 
 ### Source-Rate Conversion
 
 The sampled working domain is `32000 Hz`, stereo.
 
-- `8000 Hz`: 4x conversion through three IIR sections
-- `16000 Hz`: 2x conversion through three IIR sections
-- `32000 Hz`: source-rate conversion bypass
+- `8000 Hz` inserts three zeros after each reconstructed source sample and runs three cascaded IIR sections.
+- `16000 Hz` inserts one zero after each reconstructed source sample and runs three cascaded IIR sections.
+- `32000 Hz` bypasses the IIR and uses the reconstructed samples directly as input state.
 
-The decoded cache includes codec normalization and the fixed post-codec processing chain.
+Each channel starts with zero filter history and zero input state. Each output phase emits the current state before that phase inserts a reconstructed sample or zero and advances the filter. The first output frame is zero at all three rates.
+
+```text
+factor        = 32000 / sourceRate
+outputFrames  = floor(8 * compressedLength / (codedBits * channels)) * factor
+writtenFrames = min(outputFrames, reconstructedSamplesPerChannel * factor + 1)
+```
+
+The current phase is emitted before the decoder detects that it has reached the end of the codewords. Any unwritten frames remain zero at the codec output.
+
+Each IIR section uses `y[n] = c0*x[n] + c1*x[n-1] + c2*x[n-2] + c3*y[n-1] + c4*y[n-2]`. Each section feeds the next section in the listed order. The coefficients are IEEE 754 binary64 bit patterns.
+
+| rate | section | `c0` | `c1` | `c2` | `c3` | `c4` |
+|---:|---:|---|---|---|---|---|
+| 8000 | 1 | `0x3fd8000000000000` | `0xbf70000000000000` | `0x3fd8000000000000` | `0x3ff6a40000000000` | `0xbfe6000000000000` |
+| 8000 | 2 | `0x3fa6000000000000` | `0x3fb0c00000000000` | `0x3fa6000000000000` | `0x3ff7080000000000` | `0xbfe1600000000000` |
+| 8000 | 3 | `0x3fd3a00000000000` | `0xbfc6000000000000` | `0x3fd3a00000000000` | `0x3ff7240000000000` | `0xbfec780000000000` |
+| 16000 | 1 | `0x3fca95a6c5d206c8` | `0x3fd760956c0d6f54` | `0x3fca95a6c5d206c8` | `0x3fec8b912dba4d6e` | `0xbfd21240746455eb` |
+| 16000 | 2 | `0x3fd6bd9018e75793` | `0x3fd284db9c7368ad` | `0x3fd6bd9018e75793` | `0x3fe2d65a14488c61` | `0xbfe2d65a14488c61` |
+| 16000 | 3 | `0x3fe437c5692b3cc5` | `0x3fcd09aed56b0100` | `0x3fe437c5692b3cc5` | `0x3fd8ab14ec204f2b` | `0xbfec0780fdc1615f` |
+
+### Codec Output and Cache
+
+The emitted value is truncated toward zero and clamped to signed PCM16. The fixed codec level and primary pan each apply a Q12 coefficient of `4095` with separate truncation toward zero. The secondary component has coefficient zero.
+
+```text
+q12(p)    = (p + (p < 0 ? 4095 : 0)) >> 12
+primary24 = q12(q12(pcm16 * 4095) * 4095) << 8
+```
+
+The wrapper duplicates the mono primary component or interleaves the two stereo primary components. It then sends the 32-kHz stereo output through phase 0 of the common cache FIR. That phase uses tap `3` with coefficient `8192`, contributes four frames of delay, and preserves the frame count.
 
 ## Machine-Dependent `0x8001`
 
@@ -213,7 +252,15 @@ Load without release appends coded bytes when the current slot type is `0x8001`.
 
 An append updates the encoded bytes and current format fields. An already-created decoded cache remains allocated.
 
-## Compact `0x8002`
+## MFiAudio `0x8002` AWC2
+
+For a payload of `N` bytes, the minimum is `81` bytes for mono and `162` bytes for stereo. The preflight requires `10 * ceil(channelBytes / 40) > 20`, with `channelBytes = N` for mono or `floor(N / 2)` for stereo.
+
+Mono reads the low nibble before the high nibble. Stereo reads the low nibble into channel 0 and the high nibble into channel 1. Both use the predictor and step update defined for `0x8000`, with independent state per channel.
+
+The codec supplies `2 * N` source frames to the cache converter. All mono frames contain decoded samples. Stereo emits `N` decoded frames, including one from an odd final byte, followed by `N` zero frames.
+
+### Compact `0x8002`
 
 Handler `0x400` body:
 
@@ -229,8 +276,6 @@ Native duration:
 durationMs = round((2 * codedPayloadLength) * 1000 / sampleRate)
 ```
 
-Stereo AWC2 uses low nibble for channel 0 and high nibble for channel 1 with independent codec state.
-
 Handler `0x400` sets shared pending state, logical channel `0`, and cached duration. It preserves the cached operation.
 
 Handler `0x401` compact controls:
@@ -242,13 +287,28 @@ Handler `0x401` compact controls:
 
 Handler `0x402` delegates code `7` to `0x400`, code `9/15` to start, code `10` to stop, code `11` to pan, and code `8` to route-state handler `0x407`.
 
-### Common PCM16 cache converter
+## Common 32-kHz Cache Converter
 
 `0x8000`, `0x8002`, and `0x8003` promote PCM16 by shifting left 8 bits and use the shared 32-kHz FIR. The FIR uses eight samples per channel, 512 phases, and zero-initialized history. Each filter input is the promoted sample shifted right 6 bits. The coefficient products accumulate in signed 32-bit arithmetic and the result is shifted right 8 bits.
 
-The phase accumulator starts at `1`. Consuming one input frame subtracts `1`. While phase is below `1`, the converter emits using phase index `trunc(phase * 512)`, then adds the double-precision ratio `sourceRate / 32000`.
+The phase accumulator starts at `1`. Each input frame shifts history toward index `0`, stores the newest sample at index `7`, then subtracts `1` from phase. While phase is below `1`, the converter emits using phase index `trunc(phase * 512)`, then adds the double-precision ratio `sourceRate / 32000`. The converter stops after consuming the source and emitting its pending phases.
 
-The converter accepts positive source rates. The playback cache is sized from the number of frames emitted by the phase accumulator. The legacy allocation `sourceFrames * floor(32000 / sourceRate)` can be smaller than that count.
+The coefficients below are ordered from oldest to newest history sample.
+
+| phase index | eight coefficients |
+|---:|---|
+| 0 | `0, 0, 0, 8192, 0, 0, 0, 0` |
+| 64 | `-17, 139, -642, 7952, 939, -210, 32, -1` |
+| 128 | `-22, 207, -987, 7260, 2132, -471, 78, -4` |
+| 192 | `-20, 216, -1075, 6201, 3492, -744, 132, -8` |
+| 256 | `-14, 184, -969, 4897, 4897, -969, 184, -14` |
+| 320 | `-8, 132, -744, 3492, 6201, -1075, 216, -20` |
+| 384 | `-4, 78, -471, 2132, 7260, -987, 207, -22` |
+| 448 | `-1, 32, -210, 939, 7952, -642, 139, -17` |
+
+`4000 Hz` uses all eight rows, `8000 Hz` uses every second row starting at phase 0, `16000 Hz` uses phases 0 and 256, and `32000 Hz` uses phase 0. For phase index `p`, table row `t` supplies history tap `3 - t` at index `p` and tap `4 + t` at index `512 - p`. [Full coefficient table](../src/audio/MfiPcmCache.java#L7)
+
+The playback cache is sized from the number of frames emitted by the phase accumulator. The legacy allocation `sourceFrames * floor(32000 / sourceRate)` can be smaller than that count.
 
 ## MFiAudio `0x8003`
 
@@ -276,7 +336,21 @@ Global sampled controls:
 
 Machine-dependent sampled logical-channel controls update active sampled voices through the same mixer state.
 
-The sampled gain chain contains resource level, start level, logical-channel level, and sampled-global level. Pan combines resource pan and logical-channel pan through the native tables.
+Sampled gain and pan coefficients are unsigned 16-bit values. Each right shift is applied before the next multiplication. [Coefficient tables](../src/audio/MfiAudioMixer.java#L13)
+
+```text
+gain = (level[resourceLevel] * level[startLevel]) >> 16
+gain = (gain * level[channelLevel]) >> 16
+gain = (gain * level[globalSampledLevel]) >> 16
+pan  = clamp(resourcePan + channelPan - 64, 0, 127)
+
+rightCoefficient = panTable[pan]
+leftCoefficient  = pan == 0 ? 0 : panTable[128 - pan]
+channelGain      = (gain * channelCoefficient) >> 16
+channelOutput    = (signed64(cachedSample) * channelGain) >> 15
+```
+
+Voice contributions accumulate into the selected stereo route with signed 32-bit wrap.
 
 ## Routes
 

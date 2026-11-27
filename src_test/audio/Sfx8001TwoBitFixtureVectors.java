@@ -69,7 +69,7 @@ final class Sfx8001TwoBitFixtureVectors {
                 1914,
                 7656,
                 15312,
-                "e6aef68bcffaace5b1913ed06c2114c3d144b4934b9b1f59c486f88fef213e04");
+                "9f3adf29e6ef6835221a7b324f256c73638b5ab824635d9e9e79893dd4d43712");
         verify(
                 "se_01.mld",
                 SE_01,
@@ -77,7 +77,7 @@ final class Sfx8001TwoBitFixtureVectors {
                 651,
                 2604,
                 5208,
-                "a83f479758235f7dd73460d9d52bf2ffc217975d346a8be77e85fe517e0a5da4");
+                "2278c70ee2c0c8206e7172c3f38fe3ac576594742f194e6f2f7f8fe31d8a6880");
     }
 
     private static void verify(

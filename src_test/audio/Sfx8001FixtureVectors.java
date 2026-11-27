@@ -3,7 +3,7 @@ package audio;
 import java.security.MessageDigest;
 import java.util.Base64;
 
-/** Real supplied PoN sampled-resource vectors, stored as compressed payload only. */
+/** Real supplied PoN sampled resources and hashes of their native decoded caches. */
 final class Sfx8001FixtureVectors {
     private Sfx8001FixtureVectors() {}
 
@@ -21,7 +21,7 @@ final class Sfx8001FixtureVectors {
                 + "Wi1P9RMRMhHCmLfuvfve7c39fYfVEUQ84kLkIy8iEfHy8xIhMSM/MiMiMxIlEvO45x/uL/7x/REe7x7h8d8RHv/+4fHv4fH/////"
                 + "//////////////8A",
                 6096,
-                "71385d5d57a27d3c5cdb96f5913759fe6a56fe63cf29d99d4a242b11695c6c88");
+                "af0b3bc0c53f252a3752af9ec80f3d5fc108949830d2fa61948a964ac5fe10fd");
         verify("PoN_18.mld",
                 "////////cUVENDMjIyIiIyIiIiIiISISIiEiIiEhIhIiIRIiEhIiIRIiISESIhESEiKBuPL+z/rvHsv8z8HL/fy9zXf9/x/T/x5f"
                 + "/u8fI+H/PyLy/yIiIf8yIRLkIiExHzIu0+QSXh3yEv8TL7WCmObv/ysf/r//HrPt7j3t/evC774R2v7czSHrr//t0uzOwtLr7Uy9"
@@ -57,7 +57,7 @@ final class Sfx8001FixtureVectors {
                 + "3f3UTcLM7fL+G8zdRCP/stzy3F/+u169PU/CPvEt9Cw9JO3fEuO+4vRTTMRd48Q//B4s8f7xM/E+IiKxPSPLzC0s3MLdPfHDIdz9"
                 + "Lv7+sewkTTIT2rLzytzCEu7//////////////////////////////////////////////w==",
                 19616,
-                "57949b06b13c2b4fd9d56300e1ceca328805710ac137ce727b55cd21311cc04d");
+                "3becbd256e1ca2ff56015df51d0944a6873996502da3bd25a2ab9bee8f8f1ba8");
         verify("PoN_19.mld",
                 "/1SIh4YSe67Fxk+ibRnh9VWCwjGx8n/i+ir878cubN01q5XSNCG2HEpyK+xTnr2iHX/77xRv2d4+7nz+5Kbu8jKRVOxbgS4s0/72"
                 + "PnrrHUE9PBH1x7yzT81eO+KGHj3i3ubRfdscLyFNFnQzqq7PK1vFzefzXTMYHRpvITWT4U1+7P1hxurLo9F/7Exbz2STPp4e9SNG"
@@ -66,7 +66,7 @@ final class Sfx8001FixtureVectors {
                 + "Ms/HW+lCUTHrUS/7YqnavHv8obcsFsmV/FFBf9EuHFRIKl3kuZ6WH3odOm7dYcJZ2f0y0Sa8xF3OhcJWoxk4uZEVnTHkzxfv/T1O"
                 + "UklL8sJutJyuovUbMT6lwp0icf+/I+4eIhIR//8=",
                 3232,
-                "19d3c6985ddf3c69c9663b9117c69e2bd47ec922d848406201527cce11022e18");
+                "a3f1b2da6547abe37950938bed7cf77ef2813293565a4781292623d3b121cad4");
     }
 
     private static void verify(String name, String base64, int frames, String expectedSha256) {

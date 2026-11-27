@@ -68,7 +68,7 @@ public final class AudioRendererAudit {
         };
         short[] expected = new short[] {
                 0, 0, 16, 8, 36, 28, 68, 76, -132,
-                468, -920, -1500, -1060, -1428, -620, -836, -332, -244
+                468, -920, -1500, -1056, -1428, -620, -836, -332, -244
         };
         eqShorts("G.726 predictor vector", expected,
                 MfiG726Decoder.decode4BitLittleEndian(encoded));
@@ -81,9 +81,9 @@ public final class AudioRendererAudit {
 
         eqShorts("MFiAudio 2-bit G.726 predictor vector", new short[] {
                 12, 12, 12, 12, -60, 16, 72, 24, 24, 80, -28, 32,
-                -112, 200, 348, 616, 328, -724, -356, 1112, -1772, -3024,
-                4348, -7424, 2908, -2816, -2100, -6196, -9548, -5424,
-                9352, -5040, 3956, 1652, -2804, -1056
+                -112, 200, 348, 616, 324, -724, -356, 1104, -1772, -3024,
+                4344, -7392, 2896, -2788, -2092, -6192, -9544, -5400,
+                9288, -5040, 3956, 1652, -2804, -1048
         }, MfiG726Decoder.decode2BitLittleEndian(new byte[] {
                 0x00, 0x12, 0x34, 0x56, 0x78,
                 (byte)0x9A, (byte)0xBC, (byte)0xDE, (byte)0xF0
@@ -255,12 +255,29 @@ public final class AudioRendererAudit {
                 Mfi8001Decoder.decode(leftEncoded, 16000, 4, 1).getFrameCount());
         eq("32k 4-bit frame count", 4,
                 Mfi8001Decoder.decode(leftEncoded, 32000, 4, 1).getFrameCount());
-        DecodedSampledResource oddStereo4 = Mfi8001Decoder.decode(
-                new byte[] {0x12, 0x34, 0x56, 0x78, (byte)0x9A}, 8000, 4, 2);
-        eq("4-bit odd stereo trailing byte ignored", 16, oddStereo4.getFrameCount());
-        DecodedSampledResource oddStereo2 = Mfi8001Decoder.decode(
-                new byte[] {0x12, 0x34, 0x56, 0x78, (byte)0x9A}, 16000, 2, 2);
-        eq("2-bit odd stereo trailing byte ignored", 16, oddStereo2.getFrameCount());
+        byte[] probe = {
+                0x12, 0x34, 0x56, 0x78, (byte)0x9A, (byte)0xBC, (byte)0xDE, (byte)0xF0, 0x1E
+        };
+        // Captured from the native decoded cache, including odd stereo and the 32-kHz bypass.
+        int[][] nativeFrames = {{128, 72, 64, 36}, {64, 36, 32, 18}, {32, 18, 16, 9}};
+        int[][] nativeHashes = {
+                {0x6AB0C9C5, 0x98786205, 0x350CDFC5, 0xB1C32865},
+                {0xEEE1C3C5, 0xC2B95D65, 0xA2104145, 0x4D714895},
+                {0x0030EE45, 0xA55A2595, 0x6D5C2005, 0xB369A30D}
+        };
+        for (int i = 0; i < rates.length; i++) {
+            int profile = 0;
+            for (int bits : new int[] {2, 4}) {
+                for (int channels : new int[] {1, 2}) {
+                    byte[] encoded = channels == 1 ? Arrays.copyOf(probe, 8) : probe;
+                    DecodedSampledResource decoded = Mfi8001Decoder.decode(encoded, rates[i], bits, channels);
+                    String name = "0x8001 native " + rates[i] + "/" + bits + "/" + channels;
+                    eq(name + " frames", nativeFrames[i][profile], decoded.getFrameCount());
+                    eq(name + " cache", nativeHashes[i][profile], nativeCacheHash(decoded, channels));
+                    profile++;
+                }
+            }
+        }
     }
 
     private static void assertPlanarStereoSplit(

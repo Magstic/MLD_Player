@@ -174,7 +174,8 @@ public final class MfiG726Decoder {
             yu = clip(y + profile.scaleAdaptation[code] + ((-y) >> 5), 544, 5120);
             yl += yu + ((-yl) >> 6);
             int al = ap >= 256 ? 64 : ap >> 2;
-            y = (yl + (yu - (yl >> 6)) * al) >> 6;
+            int slow = yl >> 6;
+            y = slow + ((yu - slow) * al) / 64;
 
             Float11 coefficient = new Float11();
             se = 0;

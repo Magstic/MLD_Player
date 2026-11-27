@@ -38,24 +38,19 @@ public final class Mfi8001Decoder {
         if (encodedBytes < 0 || !supports(sampleRate, codedBits, channels)) {
             throw new IllegalArgumentException("unsupported MFiAudio 0x8001 profile");
         }
-        long channelBytes = channels == 1 ? encodedBytes : (encodedBytes >> 1);
-        long sourceSamples = channelBytes * (8L / codedBits);
+        long sourceSamples = (8L * encodedBytes) / (codedBits * channels);
         return sourceSamples * (OUTPUT_RATE / sampleRate);
     }
 
     public static DecodedSampledResource decode(
             byte[] encoded, int sampleRate, int codedBits, int channels) {
         if (encoded == null) throw new IllegalArgumentException("encoded == null");
-        if (!supports(sampleRate, codedBits, channels)) {
-            throw new IllegalArgumentException("unsupported MFiAudio 0x8001 profile");
-        }
+        int frames = Math.toIntExact(decodedFrameCount(encoded.length, sampleRate, codedBits, channels));
+        int[] codecStereo = new int[Math.multiplyExact(frames, 2)];
 
-        int[] codecStereo;
         if (channels == 1) {
-            short[] source = decodeChannel(encoded, codedBits);
-            int[] primary = normalizeChannel(source, sampleRate);
-            codecStereo = new int[primary.length * 2];
-            for (int i = 0; i < primary.length; i++) {
+            int[] primary = normalizeChannel(decodeChannel(encoded, codedBits), sampleRate, frames);
+            for (int i = 0; i < frames; i++) {
                 codecStereo[i * 2] = primary[i];
                 codecStereo[i * 2 + 1] = primary[i];
             }
@@ -63,10 +58,8 @@ public final class Mfi8001Decoder {
             int half = encoded.length >> 1;
             byte[] leftEncoded = Arrays.copyOfRange(encoded, 0, half);
             byte[] rightEncoded = Arrays.copyOfRange(encoded, half, half + half);
-            int[] left = normalizeChannel(decodeChannel(leftEncoded, codedBits), sampleRate);
-            int[] right = normalizeChannel(decodeChannel(rightEncoded, codedBits), sampleRate);
-            int frames = Math.min(left.length, right.length);
-            codecStereo = new int[frames * 2];
+            int[] left = normalizeChannel(decodeChannel(leftEncoded, codedBits), sampleRate, frames);
+            int[] right = normalizeChannel(decodeChannel(rightEncoded, codedBits), sampleRate, frames);
             for (int i = 0; i < frames; i++) {
                 codecStereo[i * 2] = left[i];
                 codecStereo[i * 2 + 1] = right[i];
@@ -81,37 +74,39 @@ public final class Mfi8001Decoder {
         return MfiG726Decoder.decode4BitLittleEndian(encoded);
     }
 
-    private static int[] normalizeChannel(short[] reconstructed, int sampleRate) {
-        int[] filtered;
+    private static int[] normalizeChannel(short[] reconstructed, int sampleRate, int frames) {
+        int[] normalized = new int[frames];
         if (sampleRate == OUTPUT_RATE) {
-            filtered = new int[reconstructed.length];
-            for (int i = 0; i < reconstructed.length; i++) filtered[i] = reconstructed[i];
-        } else {
-            int factor = OUTPUT_RATE / sampleRate;
-            double[][] bank = sampleRate == 8000 ? FILTER_8K : FILTER_16K;
-            IirSection first = new IirSection(bank[0]);
-            IirSection second = new IirSection(bank[1]);
-            IirSection third = new IirSection(bank[2]);
-            filtered = new int[reconstructed.length * factor];
-            double current = 0.0;
-            int sourceIndex = 0;
-            for (int out = 0; out < filtered.length; out++) {
-                filtered[out] = clamp16(truncateTowardZero(current));
-                double input = (out % factor) == 0 && sourceIndex < reconstructed.length
-                        ? reconstructed[sourceIndex++] : 0.0;
-                current = third.process(second.process(first.process(input)));
+            // The bypass still emits the current state before consuming the next code.
+            int samples = Math.min(frames - 1, reconstructed.length);
+            for (int i = 0; i < samples; i++) {
+                normalized[i + 1] = normalizeSample(reconstructed[i]);
             }
+            return normalized;
         }
 
-        int[] normalized = new int[filtered.length];
-        for (int i = 0; i < filtered.length; i++) {
-            int sample16 = sampleRate == OUTPUT_RATE
-                    ? clamp16(filtered[i]) : filtered[i];
-            int levelled = q12TruncateTowardZero(sample16 * Q12_UNITY_MINUS_ONE);
-            int primary = q12TruncateTowardZero(levelled * Q12_UNITY_MINUS_ONE);
-            normalized[i] = primary << 8;
+        int factor = OUTPUT_RATE / sampleRate;
+        double[][] bank = sampleRate == 8000 ? FILTER_8K : FILTER_16K;
+        IirSection first = new IirSection(bank[0]);
+        IirSection second = new IirSection(bank[1]);
+        IirSection third = new IirSection(bank[2]);
+        // Exhaustion is detected after the phase has emitted. Unwritten frames stay zero.
+        int emitted = (int)Math.min(frames, (long)reconstructed.length * factor + 1);
+        double current = 0.0;
+        int sourceIndex = 0;
+        for (int out = 0; out < emitted; out++) {
+            normalized[out] = normalizeSample(clamp16(truncateTowardZero(current)));
+            double input = (out % factor) == 0 && sourceIndex < reconstructed.length
+                    ? reconstructed[sourceIndex++] : 0.0;
+            current = third.process(second.process(first.process(input)));
         }
         return normalized;
+    }
+
+    private static int normalizeSample(int sample16) {
+        int levelled = q12TruncateTowardZero(sample16 * Q12_UNITY_MINUS_ONE);
+        int primary = q12TruncateTowardZero(levelled * Q12_UNITY_MINUS_ONE);
+        return primary << 8;
     }
 
     private static int[] postCodecFir(int[] stereo) {
