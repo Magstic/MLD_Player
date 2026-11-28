@@ -31,6 +31,7 @@ if (conversion.hasRenderableSampledAudio()) {
 ```
 
 `renderSampledPcm16(int targetRate)` renders PCM at an explicit output rate.
+For a native infinite loop, PCM conversion renders the initial execution through the first complete parser cycle and includes its sampled voice tails.
 
 ## API boundary
 

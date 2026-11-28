@@ -23,6 +23,7 @@ import mld.decode.TrackDecoder;
 import mld.decode.TrackEvent;
 import mld.format.MldDocument;
 import mld.semantic.NativeCompiler;
+import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
 /** Deterministic shared-clock, loop, and PCM mapping audit without hardware output. */
@@ -34,7 +35,7 @@ public final class PlaybackTransportAudit {
         auditNativeLoopProgressRewinds();
         auditWholeProgramRepeatTimeline();
         auditPcmLoopFrameMapping();
-        auditEvolvingNativeLoopPcmFailsClosed();
+        auditEvolvingNativeLoopPcmUsesCycleTime();
         auditPreLoopVoiceTailIsNotRepeated();
         auditLoopVoiceTailCrossesPassBoundary();
         auditPcmOnlyWholeRepeatIncludesTail();
@@ -171,7 +172,7 @@ public final class PlaybackTransportAudit {
         eqBytes("PCM loop body repeats from native boundary", first, repeated);
     }
 
-    private static void auditEvolvingNativeLoopPcmFailsClosed() throws Exception {
+    private static void auditEvolvingNativeLoopPcmUsesCycleTime() {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
         events.add(system(0, 10, 0xDD, 0x00));
         events.add(audio(1, 10, 50, 0x4D));
@@ -179,14 +180,22 @@ public final class PlaybackTransportAudit {
         events.add(system(3, 20, 0xDD, 0x01));
         NativeProgram program = compile(events, 20);
         AudioRenderer renderer = new AudioRenderer();
-        eqBool("evolving native PCM template fails closed",
-                false, renderer.hasRenderableAudio(program));
-        try {
-            renderer.preparePlayback(program);
-            fail("evolving native PCM preparation", "expected fail-closed rejection");
-        } catch (IllegalArgumentException expected) {
-            // Rejection is the contract; diagnostic wording is not.
+        eqBool("evolving native PCM is playable", true, renderer.hasRenderableAudio(program));
+        AudioPlaybackSource source = renderer.preparePlayback(program);
+        AudioPcmTimeline pcm = source.forTransport(0, source.getLinearDurationMicros());
+        NativeLoopRuntime runtime = program.nativeLoop.openRuntime();
+        NativeLoopRuntime.Cycle first = runtime.nextCycle();
+        NativeLoopRuntime.Cycle second = runtime.nextCycle();
+        if (first.transportEndMicros - first.transportStartMicros
+                == second.transportEndMicros - second.transportStartMicros) {
+            fail("evolving native PCM clock", "the fixture did not change the tempo");
         }
+        for (NativeLoopRuntime.Cycle cycle : new NativeLoopRuntime.Cycle[] {first, second}) {
+            long startFrame = cycle.transportStartMicros * source.getSampleRate() / 1000000L;
+            eqBool("continued sampled start follows the cycle clock",
+                    true, hasNonZero(pcm.renderFrames(startFrame, 48)));
+        }
+        eqBool("native PCM has no natural end", true, pcm.isInfinite());
     }
 
 

@@ -35,6 +35,10 @@ public final class NativeLoopPlan {
         return initialEndRawTick;
     }
 
+    public long initialEndMicros() {
+        return initialEndMicros;
+    }
+
     public NativeLoopRuntime openRuntime() {
         return new NativeLoopRuntime(
                 document, initialEvents, repeatEvents, loop, initialEndRawTick, initialEndMicros);
@@ -44,8 +48,9 @@ public final class NativeLoopPlan {
     public boolean isPcmTemplatePeriodic(NativeProgram program) {
         if (program == null || program.nativeLoop != this) return false;
         NativeLoopRuntime runtime = openRuntime();
+        String initialState = runtime.stateFingerprint();
         NativeLoopRuntime.Cycle next = runtime.nextCycle();
-        if (!runtime.initialStateFingerprint().equals(next.stateFingerprint)) return false;
+        if (!initialState.equals(runtime.stateFingerprint())) return false;
 
         LoopModel.InfiniteRegion region = loop.infiniteRegion;
         long proofDuration = program.timing.rawIntervalToMicros(

@@ -31,7 +31,6 @@ public final class NativeLoopRuntime {
     private int nextRawTick;
     private long nextTransportMicros;
     private int order;
-    private final String initialStateFingerprint;
 
     NativeLoopRuntime(
             MldDocument document,
@@ -56,7 +55,6 @@ public final class NativeLoopRuntime {
         nextTransportMicros = initialEndMicros;
         nextRawTick = initialEndRawTick;
         audio.advance(initialEndRawTick);
-        initialStateFingerprint = stateFingerprint(initialEndRawTick);
         melody.drain();
         audio.drain();
         warnings.clear();
@@ -100,8 +98,7 @@ public final class NativeLoopRuntime {
                 transportStart,
                 nextTransportMicros,
                 localTiming,
-                cycleProgram,
-                stateFingerprint(cycleEnd));
+                cycleProgram);
         warnings.clear();
         nextRawTick = cycleEnd;
         return cycle;
@@ -133,14 +130,10 @@ public final class NativeLoopRuntime {
         return left + right;
     }
 
-    String initialStateFingerprint() {
-        return initialStateFingerprint;
-    }
-
-    private String stateFingerprint(int rawOrigin) {
+    String stateFingerprint() {
         return timing.timebase + ":" + timing.tempo + "|"
-                + melody.runtimeFingerprint(rawOrigin) + "|"
-                + audio.runtimeFingerprint(rawOrigin);
+                + melody.runtimeFingerprint(nextRawTick) + "|"
+                + audio.runtimeFingerprint(nextRawTick);
     }
 
     private static NativeProgram cycleProgram(
@@ -248,7 +241,6 @@ public final class NativeLoopRuntime {
         public final long transportEndMicros;
         public final TimingModel localTiming;
         public final NativeProgram program;
-        final String stateFingerprint;
 
         Cycle(
                 int rawStartTick,
@@ -256,15 +248,13 @@ public final class NativeLoopRuntime {
                 long transportStartMicros,
                 long transportEndMicros,
                 TimingModel localTiming,
-                NativeProgram program,
-                String stateFingerprint) {
+                NativeProgram program) {
             this.rawStartTick = rawStartTick;
             this.rawEndTick = rawEndTick;
             this.transportStartMicros = transportStartMicros;
             this.transportEndMicros = transportEndMicros;
             this.localTiming = localTiming;
             this.program = program;
-            this.stateFingerprint = stateFingerprint;
         }
 
         public long transportMicrosAtRawTick(int rawTick) {

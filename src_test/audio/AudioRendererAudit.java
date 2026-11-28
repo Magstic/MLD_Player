@@ -62,6 +62,7 @@ public final class AudioRendererAudit {
         auditAudioProfileMetadataDoesNotGateRenderer();
         auditMixedUnsupportedProgramFailsClosed();
         auditSampledInfiniteLoopClock();
+        auditEvolvingSampledLoop();
         auditFractionalLoopFramePhase();
         auditStrictRendererBoundary();
         System.out.println("AudioRendererAudit: PASS");
@@ -1492,9 +1493,45 @@ public final class AudioRendererAudit {
         if (!Arrays.equals(proof, repeated)) {
             fail("sampled infinite loop", "transport did not repeat the proven sampled pass");
         }
+    }
 
-        events.set(4, system(4, 7, 0xBD, 0x41));
-        assertPrepareRejected("evolving sampled level cannot use a periodic template", compile(events, 9));
+    private static void auditEvolvingSampledLoop() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(system(0, 0, 0xB0, 100));
+        byte[] encoded = repeatedEncoded(4096);
+        events.add(machineStart(1, 1, encoded.length, encoded));
+        events.add(system(2, 2, 0xDD, 0x00));
+        events.add(system(3, 7, 0xBD, 0x43));
+        events.add(system(4, 9, 0xDD, 0x01));
+        NativeProgram evolving = compile(events, 9);
+        if (evolving.nativeLoop.isPcmTemplatePeriodic(evolving)) {
+            fail("evolving PCM fixture", "relative volume produced a periodic template");
+        }
+
+        events.set(4, system(4, 9, 0xDD, 0x15)); // Five finite rewinds.
+        AudioRenderer renderer = new AudioRenderer();
+        StereoPcm linear = renderer.render(compile(events, 9));
+        short[] expected = linear.copyInterleavedPcm16();
+        AudioPlaybackSource source = renderer.preparePlayback(evolving);
+        AudioPcmTimeline timeline = source.forTransport(0, source.getLinearDurationMicros());
+        int continuedFrame = (int)((evolving.nativeLoop.initialEndMicros() + 10000L) * 32 / 1000);
+        int end = continuedFrame + 2 * 2240;
+        byte[] stepped = new byte[end * 4];
+        for (int start = 0; start < end; start += 509) {
+            byte[] window = timeline.renderFrames(start, Math.min(509, end - start));
+            System.arraycopy(window, 0, stepped, start * 4, window.length);
+        }
+        ByteBuffer actual = ByteBuffer.wrap(stepped).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < end * 2; i++) eq("evolving loop sample " + i, expected[i], actual.getShort());
+        byte[] firstRead = Arrays.copyOfRange(stepped, continuedFrame * 4, (continuedFrame + 128) * 4);
+        if (Arrays.equals(firstRead, new byte[512])
+                || !Arrays.equals(firstRead, timeline.renderFrames(continuedFrame, 128))) {
+            fail("evolving native PCM", "backward read did not restore the pre-loop voice tail");
+        }
+        byte[] seek = timeline.renderFrames(continuedFrame, 128, 20000L);
+        if (!Arrays.equals(seek, new byte[512])) {
+            fail("evolving native PCM seek", "a voice started before the seek was replayed");
+        }
     }
 
     private static void auditFractionalLoopFramePhase() {
@@ -1506,7 +1543,8 @@ public final class AudioRendererAudit {
                 78740L,
                 -1,
                 78740L,
-                1L);
+                1L,
+                null);
         long expected = (78740L * 1000L * 16000L) / 1000000L;
         eqLong("fractional frame pass 1000", expected,
                 timeline.instanceStartFrameForAudit(0L, 1000L, 78740L));

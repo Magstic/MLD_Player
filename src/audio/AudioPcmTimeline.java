@@ -2,7 +2,7 @@ package audio;
 
 import java.util.List;
 
-/** Immutable transport-configured PCM source with exact voice-instance loop overlap. */
+/** PCM source configured for one transport session. */
 public final class AudioPcmTimeline {
     private final int sampleRate;
     private final List<AudioPlaybackSource.Voice> voices;
@@ -16,6 +16,7 @@ public final class AudioPcmTimeline {
     private final long linearFrameCount;
     private final boolean infinite;
     private final long totalFrames;
+    private final NativeSampledLoop continuingSamples;
 
     AudioPcmTimeline(
             int sampleRate,
@@ -25,7 +26,8 @@ public final class AudioPcmTimeline {
             long loopEndMicros,
             int requestedWholeLoopCount,
             long wholePassMicros,
-            long linearFrameCount) {
+            long linearFrameCount,
+            NativeSampledLoop continuingSamples) {
         this.sampleRate = sampleRate;
         this.voices = voices;
         this.nativeInfiniteLoop = nativeInfiniteLoop;
@@ -38,6 +40,7 @@ public final class AudioPcmTimeline {
         this.linearFrameCount = Math.max(1L, linearFrameCount);
         this.infinite = nativeInfiniteLoop || requestedWholeLoopCount < 0;
         this.totalFrames = infinite ? Long.MAX_VALUE : finiteTotalFrames();
+        this.continuingSamples = continuingSamples;
     }
 
     public int getSampleRate() { return sampleRate; }
@@ -57,8 +60,12 @@ public final class AudioPcmTimeline {
         if (frames <= 0) return new byte[0];
         MfiAudioMixer.Buses buses = new MfiAudioMixer.Buses(frames);
         long chunkEnd = AudioPlaybackSource.safeAdd(transportStartFrame, frames);
-        for (AudioPlaybackSource.Voice voice : voices) {
-            mixVoiceInstances(buses, transportStartFrame, chunkEnd, voice, firstStartMicros);
+        if (continuingSamples != null) {
+            continuingSamples.mix(buses, transportStartFrame, chunkEnd, firstStartMicros);
+        } else {
+            for (AudioPlaybackSource.Voice voice : voices) {
+                mixVoiceInstances(buses, transportStartFrame, chunkEnd, voice, firstStartMicros);
+            }
         }
         return AudioPlaybackSource.interleavedBytes(buses, frames);
     }

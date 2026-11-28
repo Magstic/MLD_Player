@@ -20,6 +20,7 @@ public final class AudioPlaybackSource {
     private final List<Voice> voices;
     private final Set<Integer> replacedNoteOrders;
     private final long linearFrameCount;
+    private final NativeProgram continuingSampledProgram;
 
     AudioPlaybackSource(
             long semanticEndMicros,
@@ -27,12 +28,14 @@ public final class AudioPlaybackSource {
             long loopStartMicros,
             long loopEndMicros,
             List<Voice> voices,
-            Set<Integer> replacedNoteOrders) {
+            Set<Integer> replacedNoteOrders,
+            NativeProgram continuingSampledProgram) {
         this.loop = loop;
         this.loopStartMicros = Math.max(0L, loopStartMicros);
         this.loopEndMicros = Math.max(this.loopStartMicros + 1L, loopEndMicros);
         this.voices = Collections.unmodifiableList(new ArrayList<Voice>(voices));
         this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
+        this.continuingSampledProgram = continuingSampledProgram;
         long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
             end = Math.max(end, safeAdd(voice.startFrame, voice.frameCount));
@@ -83,7 +86,8 @@ public final class AudioPlaybackSource {
                 loopEndMicros,
                 requestedLoopCount,
                 Math.max(1L, wholePassMicros),
-                linearFrameCount);
+                linearFrameCount,
+                continuingSampledProgram == null ? null : new NativeSampledLoop(continuingSampledProgram));
     }
 
     public long transportDurationMicros(int requestedLoopCount, long wholePassMicros) {
@@ -124,7 +128,7 @@ public final class AudioPlaybackSource {
 
     static final class SampledVoice extends Voice {
         private final DecodedSampledResource resource;
-        private final GainSegment[] gainSegments;
+        private final List<GainSegment> gainSegments;
 
         SampledVoice(long startMicros, long startFrame, DecodedSampledResource resource,
                 int frameCount, List<GainSegment> gainSegments) {
@@ -137,26 +141,15 @@ public final class AudioPlaybackSource {
                 throw new IllegalArgumentException("invalid voice frame count");
             }
             this.resource = resource;
-            this.gainSegments = gainSegments.toArray(new GainSegment[gainSegments.size()]);
-            if (this.gainSegments[0].sourceFrame != 0) {
+            this.gainSegments = new ArrayList<GainSegment>(gainSegments);
+            if (this.gainSegments.get(0).sourceFrame != 0) {
                 throw new IllegalArgumentException("first gain segment must start at source frame 0");
             }
         }
 
         @Override
         void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
-            int segmentIndex = gainSegmentAt(gainSegments, sourceIndex);
-            GainSegment segment = gainSegments[segmentIndex];
-            for (int i = 0; i < count; i++) {
-                int sourceFrame = sourceIndex + i;
-                while (segmentIndex + 1 < gainSegments.length
-                        && gainSegments[segmentIndex + 1].sourceFrame <= sourceFrame) {
-                    segment = gainSegments[++segmentIndex];
-                }
-                int mixedLeft = MfiAudioMixer.applyVoiceGain(resource.leftAt(sourceFrame), segment.leftGain);
-                int mixedRight = MfiAudioMixer.applyVoiceGain(resource.rightAt(sourceFrame), segment.rightGain);
-                buses.add(targetIndex + i, segment.route, mixedLeft, mixedRight);
-            }
+            mixSampled(buses, resource, gainSegments, sourceIndex, targetIndex, count);
         }
     }
 
@@ -209,12 +202,28 @@ public final class AudioPlaybackSource {
         voice.mix(buses, sourceIndex, targetIndex, count);
     }
 
-    private static int gainSegmentAt(GainSegment[] segments, int sourceFrame) {
+    static void mixSampled(MfiAudioMixer.Buses buses, DecodedSampledResource resource,
+            List<GainSegment> gainSegments, int sourceIndex, int targetIndex, int count) {
+        int segmentIndex = gainSegmentAt(gainSegments, sourceIndex);
+        GainSegment segment = gainSegments.get(segmentIndex);
+        for (int i = 0; i < count; i++) {
+            int sourceFrame = sourceIndex + i;
+            while (segmentIndex + 1 < gainSegments.size()
+                    && gainSegments.get(segmentIndex + 1).sourceFrame <= sourceFrame) {
+                segment = gainSegments.get(++segmentIndex);
+            }
+            int left = MfiAudioMixer.applyVoiceGain(resource.leftAt(sourceFrame), segment.leftGain);
+            int right = MfiAudioMixer.applyVoiceGain(resource.rightAt(sourceFrame), segment.rightGain);
+            buses.add(targetIndex + i, segment.route, left, right);
+        }
+    }
+
+    private static int gainSegmentAt(List<GainSegment> segments, int sourceFrame) {
         int low = 0;
-        int high = segments.length - 1;
+        int high = segments.size() - 1;
         while (low < high) {
             int mid = (low + high + 1) >>> 1;
-            if (segments[mid].sourceFrame <= sourceFrame) low = mid;
+            if (segments.get(mid).sourceFrame <= sourceFrame) low = mid;
             else high = mid - 1;
         }
         return low;
