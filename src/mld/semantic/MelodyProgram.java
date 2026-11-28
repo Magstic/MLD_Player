@@ -16,7 +16,6 @@ public final class MelodyProgram {
     public final List<NativeControl> controls;
     public final List<UnmappedControl> unmappedControls;
     public final List<MachineSynthCommand> machineSynthCommands;
-    public final List<SynthWaveform> synthWaveforms;
     private final int[] finalVoiceMap;
 
     MelodyProgram(
@@ -27,7 +26,6 @@ public final class MelodyProgram {
             List<NativeControl> c,
             List<UnmappedControl> u,
             List<MachineSynthCommand> machineSynthCommands,
-            List<SynthWaveform> synthWaveforms,
             int[] v) {
         ordinaryModel = m;
         notes = immutable(n);
@@ -36,7 +34,6 @@ public final class MelodyProgram {
         controls = immutable(c);
         unmappedControls = immutable(u);
         this.machineSynthCommands = immutable(machineSynthCommands);
-        this.synthWaveforms = immutable(synthWaveforms);
         finalVoiceMap = Arrays.copyOf(v, v.length);
     }
 
@@ -79,25 +76,6 @@ public final class MelodyProgram {
 
     public int[] copyFinalVoiceMap() {
         return Arrays.copyOf(finalVoiceMap, finalVoiceMap.length);
-    }
-
-    /** A complete FT upload in native signed 8-bit oscillator values. */
-    public static final class SynthWaveform {
-        public final int waveId;
-        public final int loopStart;
-        public final int loopEnd;
-        private final byte[] samples;
-
-        SynthWaveform(int waveId, int loopStart, int loopEnd, byte[] samples) {
-            this.waveId = waveId;
-            this.loopStart = loopStart;
-            this.loopEnd = loopEnd;
-            this.samples = Arrays.copyOf(samples, samples.length);
-        }
-
-        public byte[] copySamples() {
-            return Arrays.copyOf(samples, samples.length);
-        }
     }
 
     private static <T>List<T> immutable(List<T> s) {

@@ -1,11 +1,14 @@
 package audio;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.zip.CRC32;
 
 import mld.compile.MldCompiler;
 import mld.decode.DecodedTrack;
@@ -40,6 +43,7 @@ public final class AudioRendererAudit {
         auditAdatSelectorSubchunks();
         auditAdatSharedSlotCache();
         auditCrossCodecFirstDecode();
+        auditFtSynthesis();
         auditMfi4DirectAdatPlayback();
         auditActiveAdatTwoBitMatrix();
         auditActiveAdatResourceStop();
@@ -61,6 +65,100 @@ public final class AudioRendererAudit {
         auditFractionalLoopFramePhase();
         auditStrictRendererBoundary();
         System.out.println("AudioRendererAudit: PASS");
+    }
+
+    private static void auditFtSynthesis() throws IOException {
+        AudioRenderer renderer = new AudioRenderer();
+        MldCompiler compiler = new MldCompiler();
+        NativeProgram uploaded = compiler.compile(ftFixture(false, false, false)).getNativeProgram();
+        AudioPlaybackSource source = renderer.preparePlayback(uploaded);
+        eq("FT sample rate", 32000, source.getSampleRate());
+        if (!source.rendersNote(uploaded.melody.notes.get(0).order)) {
+            fail("FT custom playback", "native PCM must own the bound note");
+        }
+        assertFtPcmPrefix("FT upload, oscillator, gate and release", source.renderLinear(), 4096, 0x6C2A5ABBL);
+        assertSilent("FT zero waveform", renderer.render(
+                compiler.compile(ftFixture(true, false, false)).getNativeProgram()));
+        NativeProgram auxiliary = compiler.compile(ftFixture(false, true, false)).getNativeProgram();
+        assertFtPcmPrefix("FT delayed auxiliary voice with pan and tuning",
+                renderer.render(auxiliary), 3968, 0xF0DB7ED2L);
+        NativeProgram dual = compiler.compile(ftFixture(false, false, true)).getNativeProgram();
+        assertFtPcmPrefix("FT complete patch block with two oscillators", renderer.render(dual), 4096, 0x4FBDFA97L);
+        byte[] factoryTrack = {
+            0, (byte)0xFF, (byte)0xFF, 0, 14, 0x71, (byte)0x92, 0x40, (byte)0x80,
+            0, 10, 0, 0, 0, 63, 0x1F, 2, 0, 0,
+            0, 15, 20, 0, (byte)0xFF, (byte)0xDF, 0
+        };
+        NativeProgram factory = compiler.compile(ftTrackFile(factoryTrack)).getNativeProgram();
+        assertFtPcmPrefix("Bundled FT factory auxiliary voice", renderer.render(factory), 4096, 0xD6E92368L);
+    }
+
+    private static byte[] ftFixture(boolean silent, boolean auxiliary, boolean bulk) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream track = new DataOutputStream(bytes);
+        if (auxiliary) {
+            ftEvent(track, 0x92, 0x40, 0x80, 0, 10, 0, 0, 0, 63, 0x1F, 2, 0, 0);
+        } else {
+            track.write(new byte[] {0, (byte)0xFF, (byte)0xCB, 125});
+        }
+        ftEvent(track, 0x10, 0, 1, 0, 0, 16, 0, 0, 0, 0, 0, 12);
+        int[] firstFragment = {0x10, 0, 2, 0, 8, 0, 64, 100, 64, 0, 192, 156, 192};
+        int[] lastFragment = {0x10, 0, 3, 0, 8, 0, 64, 100, 64, 0, 192, 156, 192};
+        if (silent) {
+            Arrays.fill(firstFragment, 5, firstFragment.length, 0);
+            Arrays.fill(lastFragment, 5, lastFragment.length, 0);
+        }
+        ftEvent(track, firstFragment);
+        ftEvent(track, lastFragment);
+        ftEvent(track, 0x11, 0, 0, 0);
+        if (bulk) {
+            ftEvent(track, 0x11, 1, 0, 0);
+            ftEvent(track, 0x11, 1, 0x10, 0, 1, 0, 0, 0, 0, 60);
+            ftEvent(track, 0x11, 1, 0x11, 0, 62, 55);
+            ftEvent(track, 0x11, 0, 2, 0,
+                    1, 0, 0, 0, 0, 60, 60, 44, 1, 127, 0x3F, 0xFF,
+                    0x3F, 0xFF, 0, 0, 0x3F, 0xFF, 126, 0x20, 0, 0x20, 0, 0x20, 0, 64,
+                    1, 0x3F, 0xFF, 0x3F, 0xFF, 0x20, 0, 60, 0x20, 0,
+                    0, 0x20, 0, 0x20, 0, 0x20, 0, 0);
+        } else {
+            ftEvent(track, 0x11, 0, 0x10, 0, 1, 0, 0, 0, 0, 60);
+            ftEvent(track, 0x11, 0, 0x11, 0, 60, 44);
+            ftEvent(track, 0x11, 0, 0x21, 0, 127);
+            ftEvent(track, 0x11, 0, 0x40, 0, 0x3F, 0xFF, 0, 0, 0x3F, 0xFF, 126);
+            ftEvent(track, 0x11, 0, 0x52, 0, 0x3F, 0xFF);
+            ftEvent(track, 0x11, 0, 0x53, 0, 0x3F, 0xFF);
+            ftEvent(track, 0x11, 0, 0x51, 0, 1);
+            ftEvent(track, 0x11, 0, 0x30, 0, 0x3F, 0xFF);
+        }
+        ftEvent(track, 0x12, 0, 0, 4, 0x80, 0, 0, 0);
+        track.write(new byte[] {0, 15, (byte)(auxiliary ? 20 : 16), 0, (byte)0xFF, (byte)0xDF, 0});
+        return ftTrackFile(bytes.toByteArray());
+    }
+
+    private static byte[] ftTrackFile(byte[] track) {
+        int size = track.length;
+        return ByteBuffer.allocate(21 + size)
+                .putInt(0x6D656C6F).putInt(13 + size).putShort((short)0)
+                .put(new byte[] {1, 1, 1}).putInt(0x74726163).putInt(size)
+                .put(track).array();
+    }
+
+    private static void ftEvent(DataOutputStream track, int... body) throws IOException {
+        track.write(new byte[] {0, (byte)0xFF, (byte)0xFF});
+        track.writeShort(1 + body.length);
+        track.writeByte(0x71);
+        for (int value : body) track.writeByte(value);
+    }
+
+    private static void assertFtPcmPrefix(String name, StereoPcm pcm, int frames, long expectedCrc) {
+        short[] samples = pcm.copyInterleavedPcm16();
+        if (samples.length < 2 * frames) fail(name, "PCM ends before the reference");
+        CRC32 crc = new CRC32();
+        for (int i = 0; i < 2 * frames; i++) {
+            crc.update(samples[i] & 255);
+            crc.update((samples[i] >> 8) & 255);
+        }
+        eq(name, (int)expectedCrc, (int)crc.getValue());
     }
 
     private static void auditVerifiedDecoderVector() {
@@ -671,7 +769,7 @@ public final class AudioRendererAudit {
                 action.rendererSupport);
 
         AudioRenderer renderer = new AudioRenderer();
-        eq("native sample rate", 32000, renderer.nativeSampleRate(program));
+        eq("native sample rate", 32000, renderer.preparePlayback(program).getSampleRate());
         StereoPcm rendered = renderer.render(program);
         eq("stereo rate", 32000, rendered.getSampleRate());
         eq("stereo frames", 16, rendered.getFrameCount());
@@ -1443,11 +1541,8 @@ public final class AudioRendererAudit {
         same("nonzero raw control byte keeps 0x8001 support",
                 AudioProgram.RendererSupport.VERIFIED_8001_4BIT,
                 program.audio.actions.get(0).rendererSupport);
-        try {
-            new AudioRenderer().nativeSampleRate(program);
+        if (new AudioRenderer().hasRenderableAudio(program)) {
             fail("pending load without start", "expected no sampled-audio voice");
-        } catch (IllegalArgumentException expected) {
-            // expected
         }
 
         List<TrackEvent> forcedOp3Load = new ArrayList<TrackEvent>();

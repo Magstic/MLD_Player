@@ -8,6 +8,7 @@ import javax.sound.midi.InvalidMidiDataException;
 import javax.sound.midi.Sequence;
 
 import audio.AudioRenderer;
+import audio.AudioPlaybackSource;
 import audio.StereoPcm;
 import midi.MidiPlan;
 import midi.MidiSequenceEncoder;
@@ -31,7 +32,7 @@ public final class MldConversion {
         nativeProgram = compilation.getNativeProgram();
         midiPlan = compilation.getMidiPlan();
         hasMidi = !midiPlan.notes.isEmpty();
-        hasRenderableSampledAudio = new AudioRenderer().hasRenderableAudio(nativeProgram);
+        hasRenderableSampledAudio = new AudioRenderer().hasRenderableSampledAudio(nativeProgram);
 
         List<String> allWarnings = new ArrayList<String>();
         allWarnings.addAll(nativeProgram.warnings);
@@ -69,10 +70,7 @@ public final class MldConversion {
 
     /** Renders verified sampled audio at the player's native renderer rate. */
     public MldPcm16 renderSampledPcm16() {
-        if (!hasRenderableSampledAudio) {
-            throw new IllegalStateException("MLD contains no renderable sampled audio");
-        }
-        return fromStereo(new AudioRenderer().render(nativeProgram));
+        return renderSampledPcm16(AudioPlaybackSource.NATIVE_SAMPLE_RATE);
     }
 
     /** Renders verified sampled audio and explicitly converts it to the requested host rate. */
@@ -80,7 +78,7 @@ public final class MldConversion {
         if (!hasRenderableSampledAudio) {
             throw new IllegalStateException("MLD contains no renderable sampled audio");
         }
-        return fromStereo(new AudioRenderer().render(nativeProgram, targetRate));
+        return fromStereo(new AudioRenderer().renderSampled(nativeProgram, targetRate));
     }
 
     private static MldPcm16 fromStereo(StereoPcm pcm) {

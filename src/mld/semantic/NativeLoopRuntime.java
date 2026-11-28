@@ -194,7 +194,6 @@ public final class NativeLoopRuntime {
                 controls,
                 Collections.<MelodyProgram.UnmappedControl>emptyList(),
                 machineCommands,
-                source.synthWaveforms,
                 source.copyFinalVoiceMap());
         LoopModel noLoop = new LoopModel(
                 Collections.<LoopModel.Activation>emptyList(),

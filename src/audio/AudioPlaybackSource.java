@@ -1,46 +1,39 @@
 package audio;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import mld.semantic.LoopModel;
+import mld.semantic.NativeProgram;
 
-/** Immutable exact sampled-audio voice schedule used by offline and transport rendering. */
+/** Immutable PCM voice schedule used by offline and transport rendering. */
 public final class AudioPlaybackSource {
     public static final int NATIVE_SAMPLE_RATE = 32000;
 
-    private final int sampleRate;
-    private final long semanticEndFrame;
     private final LoopModel loop;
     private final long loopStartMicros;
     private final long loopEndMicros;
-    private final long loopStartFrame;
-    private final long loopEndFrame;
     private final List<Voice> voices;
+    private final Set<Integer> replacedNoteOrders;
     private final long linearFrameCount;
 
     AudioPlaybackSource(
-            int sampleRate,
             long semanticEndMicros,
             LoopModel loop,
             long loopStartMicros,
             long loopEndMicros,
-            List<Voice> voices) {
-        if (sampleRate != NATIVE_SAMPLE_RATE) {
-            throw new IllegalArgumentException("legacy sampled mix rate must be 32000 Hz");
-        }
-        this.sampleRate = sampleRate;
-        this.semanticEndFrame = microsToFrameCeil(semanticEndMicros, sampleRate);
+            List<Voice> voices,
+            Set<Integer> replacedNoteOrders) {
         this.loop = loop;
         this.loopStartMicros = Math.max(0L, loopStartMicros);
         this.loopEndMicros = Math.max(this.loopStartMicros + 1L, loopEndMicros);
-        this.loopStartFrame = microsToFrameFloor(this.loopStartMicros, sampleRate);
-        this.loopEndFrame = Math.max(
-                this.loopStartFrame + 1L,
-                microsToFrameFloor(this.loopEndMicros, sampleRate));
         this.voices = Collections.unmodifiableList(new ArrayList<Voice>(voices));
-        long end = Math.max(1L, semanticEndFrame);
+        this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
+        long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
             end = Math.max(end, safeAdd(voice.startFrame, voice.frameCount));
         }
@@ -48,11 +41,15 @@ public final class AudioPlaybackSource {
     }
 
     public int getSampleRate() {
-        return sampleRate;
+        return NATIVE_SAMPLE_RATE;
+    }
+
+    public boolean rendersNote(int order) {
+        return replacedNoteOrders.contains(order);
     }
 
     public long getLinearDurationMicros() {
-        return frameToMicrosCeil(linearFrameCount, sampleRate);
+        return frameToMicrosCeil(linearFrameCount, NATIVE_SAMPLE_RATE);
     }
 
     boolean hasVoices() {
@@ -74,12 +71,12 @@ public final class AudioPlaybackSource {
             interleaved[frame * 2] = (short)pcm;
             interleaved[frame * 2 + 1] = (short)(pcm >>> 16);
         }
-        return new StereoPcm(sampleRate, interleaved);
+        return new StereoPcm(NATIVE_SAMPLE_RATE, interleaved);
     }
 
     public AudioPcmTimeline forTransport(int requestedLoopCount, long wholePassMicros) {
         return new AudioPcmTimeline(
-                sampleRate,
+                NATIVE_SAMPLE_RATE,
                 voices,
                 loop != null && loop.hasInfiniteLoop(),
                 loopStartMicros,
@@ -93,22 +90,45 @@ public final class AudioPlaybackSource {
         AudioPcmTimeline timeline = forTransport(requestedLoopCount, wholePassMicros);
         return timeline.isInfinite()
                 ? Long.MAX_VALUE
-                : frameToMicrosCeil(timeline.getTotalFrames(), sampleRate);
+                : frameToMicrosCeil(timeline.getTotalFrames(), NATIVE_SAMPLE_RATE);
     }
 
-    static final class Voice {
+    static long playbackMicrosAt(NativeProgram program, int rawTick) {
+        LoopModel.InfiniteRegion loop = program.loop.infiniteRegion;
+        if (loop == null || rawTick < loop.parserCycleStartRawTick) {
+            return program.timing.rawTickToMicros(rawTick);
+        }
+        int start = loop.parserCycleStartRawTick;
+        return program.timing.rawTickToMicros(start) + program.timing.rawIntervalToMicros(start, rawTick);
+    }
+
+    abstract static class Voice {
         final long startMicros;
         final long startFrame;
-        final DecodedSampledResource resource;
         final int frameCount;
-        final GainSegment[] gainSegments;
+        private final int frameAlignment;
 
-        Voice(
-                long startMicros,
-                long startFrame,
-                DecodedSampledResource resource,
-                int frameCount,
-                List<GainSegment> gainSegments) {
+        Voice(long startMicros, long startFrame, int frameCount, int frameAlignment) {
+            this.startMicros = Math.max(0L, startMicros);
+            this.startFrame = Math.max(0L, startFrame);
+            this.frameCount = frameCount;
+            this.frameAlignment = frameAlignment;
+        }
+
+        long alignFrame(long frame) {
+            return frame - frame % frameAlignment;
+        }
+
+        abstract void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count);
+    }
+
+    static final class SampledVoice extends Voice {
+        private final DecodedSampledResource resource;
+        private final GainSegment[] gainSegments;
+
+        SampledVoice(long startMicros, long startFrame, DecodedSampledResource resource,
+                int frameCount, List<GainSegment> gainSegments) {
+            super(startMicros, startFrame, frameCount, 1);
             if (resource == null) throw new IllegalArgumentException("resource == null");
             if (gainSegments == null || gainSegments.isEmpty()) {
                 throw new IllegalArgumentException("gainSegments is empty");
@@ -116,13 +136,43 @@ public final class AudioPlaybackSource {
             if (frameCount < 0 || frameCount > resource.getFrameCount()) {
                 throw new IllegalArgumentException("invalid voice frame count");
             }
-            this.startMicros = Math.max(0L, startMicros);
-            this.startFrame = Math.max(0L, startFrame);
             this.resource = resource;
-            this.frameCount = frameCount;
             this.gainSegments = gainSegments.toArray(new GainSegment[gainSegments.size()]);
             if (this.gainSegments[0].sourceFrame != 0) {
                 throw new IllegalArgumentException("first gain segment must start at source frame 0");
+            }
+        }
+
+        @Override
+        void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
+            int segmentIndex = gainSegmentAt(gainSegments, sourceIndex);
+            GainSegment segment = gainSegments[segmentIndex];
+            for (int i = 0; i < count; i++) {
+                int sourceFrame = sourceIndex + i;
+                while (segmentIndex + 1 < gainSegments.length
+                        && gainSegments[segmentIndex + 1].sourceFrame <= sourceFrame) {
+                    segment = gainSegments[++segmentIndex];
+                }
+                int mixedLeft = MfiAudioMixer.applyVoiceGain(resource.leftAt(sourceFrame), segment.leftGain);
+                int mixedRight = MfiAudioMixer.applyVoiceGain(resource.rightAt(sourceFrame), segment.rightGain);
+                buses.add(targetIndex + i, segment.route, mixedLeft, mixedRight);
+            }
+        }
+    }
+
+    static final class SynthVoice extends Voice {
+        private final int[] samples;
+
+        SynthVoice(long startMicros, long startFrame, int frameAlignment, int[] samples, int sampleCount) {
+            super(startMicros, startFrame, sampleCount / 2, frameAlignment);
+            this.samples = Arrays.copyOf(samples, sampleCount);
+        }
+
+        @Override
+        void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
+            int sourceOffset = sourceIndex * 2;
+            for (int i = 0; i < count; i++, sourceOffset += 2) {
+                buses.add(targetIndex + i, 0, samples[sourceOffset], samples[sourceOffset + 1]);
             }
         }
     }
@@ -156,20 +206,7 @@ public final class AudioPlaybackSource {
         int sourceIndex = (int)(overlapStart - instanceStartFrame);
         int targetIndex = (int)(overlapStart - chunkStartFrame);
         int count = (int)(overlapEnd - overlapStart);
-        int segmentIndex = gainSegmentAt(voice.gainSegments, sourceIndex);
-        GainSegment segment = voice.gainSegments[segmentIndex];
-        for (int i = 0; i < count; i++) {
-            int sourceFrame = sourceIndex + i;
-            while (segmentIndex + 1 < voice.gainSegments.length
-                    && voice.gainSegments[segmentIndex + 1].sourceFrame <= sourceFrame) {
-                segment = voice.gainSegments[++segmentIndex];
-            }
-            int mixedLeft = MfiAudioMixer.applyVoiceGain(
-                    voice.resource.leftAt(sourceFrame), segment.leftGain);
-            int mixedRight = MfiAudioMixer.applyVoiceGain(
-                    voice.resource.rightAt(sourceFrame), segment.rightGain);
-            buses.add(targetIndex + i, segment.route, mixedLeft, mixedRight);
-        }
+        voice.mix(buses, sourceIndex, targetIndex, count);
     }
 
     private static int gainSegmentAt(GainSegment[] segments, int sourceFrame) {

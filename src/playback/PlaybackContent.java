@@ -26,7 +26,16 @@ public final class PlaybackContent {
     }
 
     public boolean hasMidi() {
-        return midi != null;
+        if (midi == null) return false;
+        if (audio == null || midi.notes.isEmpty()) return true;
+        for (MidiPlan.CompiledNote note : midi.notes) {
+            if (!isRenderedByPcm(note.startOrder)) return true;
+        }
+        return false;
+    }
+
+    boolean isRenderedByPcm(int noteOrder) {
+        return audio != null && audio.rendersNote(noteOrder);
     }
 
     public boolean hasPcm() {

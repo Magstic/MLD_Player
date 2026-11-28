@@ -114,7 +114,7 @@ public final class AudioPcmTimeline {
 
     private long instanceStartFrame(AudioPlaybackSource.Voice voice, long pass, long passMicros) {
         if (pass <= 0L) return voice.startFrame;
-        return instanceStartFrameForAudit(voice.startMicros, pass, passMicros);
+        return voice.alignFrame(instanceStartFrameForAudit(voice.startMicros, pass, passMicros));
     }
 
     private long finiteTotalFrames() {

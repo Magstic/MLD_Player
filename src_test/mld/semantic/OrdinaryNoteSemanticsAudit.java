@@ -41,6 +41,7 @@ public final class OrdinaryNoteSemanticsAudit {
         auditSoundingGateStateSurvivesSuppression();
         auditMachineSustain();
         auditMachinePatchAndWaveCommands();
+        auditFtAuxiliaryCommands();
         System.out.println("OrdinaryNoteSemanticsAudit: PASS");
     }
 
@@ -94,34 +95,69 @@ public final class OrdinaryNoteSemanticsAudit {
         eq("FT waveform loop start", 1, commands.get(2).waveform.loopStart);
         eq("FT waveform loop end", 7, commands.get(2).waveform.loopEnd);
         eq("FT waveform fragment number", 0, commands.get(3).waveform.part);
-        if (!Arrays.equals(new byte[] {31, -32, 0}, commands.get(3).waveform.copySamples())) {
-            fail("FT waveform fragment", "wrong signed sample scaling");
-        }
         if (commands.get(4).ftEffect != MachineSynthCommand.FtEffect.NONE
                 || commands.get(5).ftEffect != MachineSynthCommand.FtEffect.NONE) {
             fail("FT waveform command validation", "wrong lane or truncated payload dispatched");
         }
-        MelodyProgram.SynthWaveform waveform = result.program.melody.synthWaveforms.get(0);
-        eq("assembled FT waveform ID", 7, waveform.waveId);
-        if (!Arrays.equals(new byte[] {31, -32, 0, 1, 2, 3, 4, 5}, waveform.copySamples())) {
+        MachineSynthCommand first = commands.get(3);
+        MachineSynthCommand last = commands.get(6);
+        byte[] received = new byte[8];
+        first.waveform.copySamplesTo(received, first.waveformUpdate.offset, first.waveformUpdate.count);
+        last.waveform.copySamplesTo(received, last.waveformUpdate.offset, last.waveformUpdate.count);
+        eq("FT final fragment waveform ID", 7, last.waveform.waveId);
+        eq("FT final fragment is clipped to the remaining samples", 5, last.waveformUpdate.count);
+        if (!Arrays.equals(new byte[] {31, -32, 0, 1, 2, 3, 4, 5}, received)) {
             fail("assembled FT waveform", "fragments or decoded sample count were wrong");
         }
         events.add(machine(10, 8, 0x71, 0x10, 7, 5, 0, 2, 0, 0));
         events.add(machine(11, 9, 0x71, 0x10, 7, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1));
         events.add(machine(12, 10, 0x71, 0x10, 7, 2, 0, 2, 4, 8));
-        eq("FT sequence gap invalidates the waveform until clear", 0,
-                compile(events, 10).program.melody.synthWaveforms.size());
+        List<MachineSynthCommand> invalidated = compile(events, 10).program.melody.machineSynthCommands;
+        if (!invalidated.get(7).waveformUpdate.invalidated || invalidated.get(8).waveformUpdate != null
+                || invalidated.get(9).waveformUpdate != null) {
+            fail("FT sequence gap", "waveform must remain invalid until clear");
+        }
         events.add(machine(13, 11, 0x71, 0x10, 0, 0));
         events.add(machine(14, 12, 0x71, 0x10, 7, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1));
         events.add(machine(15, 13, 0x71, 0x10, 7, 2, 0, 2, 4, 8));
-        eq("FT clear allows the invalid waveform ID to be reused", 1,
-                compile(events, 13).program.melody.synthWaveforms.size());
+        eq("FT clear allows the invalid waveform ID to be reused", 2,
+                compile(events, 13).program.melody.machineSynthCommands.get(12).waveformUpdate.count);
     }
 
     private static MachineDependentEvent machine(int index, int tick, int... bytes) {
         byte[] payload = new byte[bytes.length];
         for (int i = 0; i < bytes.length; i++) payload[i] = (byte) bytes[i];
         return new MachineDependentEvent(0, index, 0, tick, 0xFF, payload);
+    }
+
+    private static void auditFtAuxiliaryCommands() {
+        List<TrackEvent> events = Arrays.<TrackEvent>asList(
+                machine(0, 0, 0x71, 0x92, 0x40, 0xC2, 0, 10, 0x81, 2, 3, 0x7F, 0x1F, 0x42, 5, 0x43),
+                machine(1, 1, 0x71, 0x92, 0x41, 0x81, 72, 0xC0),
+                machine(2, 2, 0x71, 0x12, 7, 0, 4, 0x80, 1, 52, 4));
+        List<MachineSynthCommand> commands = compile(events, 2).program.melody.machineSynthCommands;
+        MachineSynthCommand.FtAuxiliaryVoice voice = commands.get(0).auxiliaryVoice;
+        eq("FT auxiliary slot", 2, voice.slot);
+        eq("FT source lane is packed in the body", 1, voice.sourceChannel);
+        eq("FT source lane is independent of subtype", 1, commands.get(0).logicalChannel);
+        eq("FT auxiliary delay", 10, voice.delayTicks);
+        eq("FT auxiliary level numerator", 127, voice.levelNumerator);
+        eq("FT auxiliary pan offset", 62, voice.panOffset);
+        eq("FT auxiliary tuning offset", -133, voice.tuningOffset);
+        eq("FT auxiliary modulation offset", -6, voice.modulationOffset);
+        if (!voice.enabled || !voice.releaseExisting) {
+            fail("FT auxiliary flags", "enabled, release, or patch override was lost");
+        }
+        eq("FT auxiliary override kind", 120, voice.patchKind);
+        eq("FT auxiliary override program", 3, voice.patchProgram);
+        MachineSynthCommand.FtVelocityControl velocity = commands.get(1).velocityControl;
+        eq("FT velocity lane is packed in the body", 2, velocity.channel);
+        eq("FT velocity reference note", 72, velocity.referenceNote);
+        eq("FT velocity signed slope", -64, velocity.slope64);
+        MachineSynthCommand.FtPatchBinding binding = commands.get(2).patchBinding;
+        eq("FT binding selects a patch slot", 7, binding.patchSlot);
+        eq("FT binding selects the drum patch family", 20, binding.kind);
+        eq("FT binding selects the native drum note", 39, binding.note);
     }
 
     private static void auditNoteLayouts() throws Exception {

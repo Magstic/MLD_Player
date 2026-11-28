@@ -12,12 +12,13 @@ import mld.decode.MachineDescriptorMatcher;
 public final class MachineSynthCommand {
     public enum FtEffect {
         NONE, WAVE_CLEAR, WAVE_DEFINE, WAVE_APPEND, PATCH_PARAMETERS,
-        BIND_WAVE, UNBIND_WAVE, AUXILIARY_VOICE, CHANNEL_CONTROL
+        BIND_PATCH, UNBIND_PATCH, AUXILIARY_VOICE, VELOCITY_CONTROL
     }
 
     public final int sourceTrack;
     public final int eventIndex;
     public final int rawTick;
+    public final int order;
     public final int handlerId;
     public final int subtype;
     public final int logicalChannel;
@@ -25,14 +26,21 @@ public final class MachineSynthCommand {
     public final List<PatchRegistration> normalPatches;
     public final FtEffect ftEffect;
     public final WaveformTransfer waveform;
-    private final byte[] payload;
+    public final WaveformUpdate waveformUpdate;
+    public final FtPatchCommand patchCommand;
+    public final FtPatchBinding patchBinding;
+    public final FtAuxiliaryVoice auxiliaryVoice;
+    public final FtVelocityControl velocityControl;
 
-    private MachineSynthCommand(int track, int event, int tick, int handler, int subtype,
+    private MachineSynthCommand(int track, int event, int tick, int order, int handler, int subtype,
             int channel, int sustain, List<PatchRegistration> patches,
-            FtEffect ftEffect, WaveformTransfer waveform, byte[] payload) {
+            FtEffect ftEffect, WaveformTransfer waveform, WaveformUpdate waveformUpdate,
+            FtPatchCommand patchCommand, FtPatchBinding patchBinding,
+            FtAuxiliaryVoice auxiliaryVoice, FtVelocityControl velocityControl) {
         sourceTrack = track;
         eventIndex = event;
         rawTick = tick;
+        this.order = order;
         handlerId = handler;
         this.subtype = subtype;
         logicalChannel = channel;
@@ -40,16 +48,21 @@ public final class MachineSynthCommand {
         normalPatches = patches;
         this.ftEffect = ftEffect;
         this.waveform = waveform;
-        this.payload = payload;
-    }
-
-    public byte[] copyPayload() {
-        return Arrays.copyOf(payload, payload.length);
+        this.waveformUpdate = waveformUpdate;
+        this.patchCommand = patchCommand;
+        this.patchBinding = patchBinding;
+        this.auxiliaryVoice = auxiliaryVoice;
+        this.velocityControl = velocityControl;
     }
 
     MachineSynthCommand atRawTick(int tick) {
-        return new MachineSynthCommand(sourceTrack, eventIndex, tick, handlerId, subtype,
-                logicalChannel, sustainValue, normalPatches, ftEffect, waveform, payload);
+        return onTimeline(tick, order, waveformUpdate);
+    }
+
+    MachineSynthCommand onTimeline(int tick, int order, WaveformUpdate wave) {
+        return new MachineSynthCommand(sourceTrack, eventIndex, tick, order, handlerId, subtype,
+                logicalChannel, sustainValue, normalPatches, ftEffect, waveform, wave,
+                patchCommand, patchBinding, auxiliaryVoice, velocityControl);
     }
 
     static MachineSynthCommand decode(MachineDependentEvent event,
@@ -59,17 +72,22 @@ public final class MachineSynthCommand {
             int body = match.bodyOffset;
             if (match.handlerId != 0x402 || payload.length - body < 2
                     || (payload[body] & 63) != 12) return null;
-            return new MachineSynthCommand(event.trackIndex, event.eventIndex, event.rawTick,
+            return new MachineSynthCommand(event.trackIndex, event.eventIndex, event.rawTick, -1,
                     match.handlerId, -1, u8(payload, body) >> 6, u8(payload, body + 1) >= 64 ? 127 : 0,
                     Collections.<PatchRegistration>emptyList(), FtEffect.NONE, null,
-                    Arrays.copyOfRange(payload, body, payload.length));
+                    null, null, null, null, null);
         }
         byte[] forwarded = Arrays.copyOfRange(payload, request.payloadOffset, payload.length);
         List<PatchRegistration> patches = normalPatches(forwarded, request.subtype);
-        FtEffect ft = ftEffect(forwarded);
-        return new MachineSynthCommand(event.trackIndex, event.eventIndex, event.rawTick,
-                match.handlerId, request.subtype, ftChannel(forwarded, request.subtype, ft), -1,
-                Collections.unmodifiableList(patches), ft, waveform(forwarded, ft), forwarded);
+        FtPatchCommand parameters = FtPatchCommand.decode(forwarded);
+        FtEffect ft = parameters != null ? FtEffect.PATCH_PARAMETERS : ftEffect(forwarded);
+        FtAuxiliaryVoice auxiliary = ft == FtEffect.AUXILIARY_VOICE ? new FtAuxiliaryVoice(forwarded) : null;
+        FtVelocityControl velocity = ft == FtEffect.VELOCITY_CONTROL ? new FtVelocityControl(forwarded) : null;
+        int channel = auxiliary != null ? auxiliary.sourceChannel : velocity != null ? velocity.channel : -1;
+        return new MachineSynthCommand(event.trackIndex, event.eventIndex, event.rawTick, -1,
+                match.handlerId, request.subtype, channel, -1,
+                Collections.unmodifiableList(patches), ft, waveform(forwarded, ft),
+                null, parameters, patchBinding(forwarded, ft), auxiliary, velocity);
     }
 
     private static List<PatchRegistration> normalPatches(byte[] p, int subtype) {
@@ -154,9 +172,6 @@ public final class MachineSynthCommand {
                     }
                 }
                 return FtEffect.NONE;
-            case 0x11:
-                return p.length >= 4 && u8(p, 1) < 16 && isFtParameterCommand(u8(p, 2))
-                        ? FtEffect.PATCH_PARAMETERS : FtEffect.NONE;
             case 0x12:
                 if (p.length < 8 || p[1] < 0 || p[2] != 0 || u8(p, 3) < 4
                         || (p[4] & 127) != 0 || u8(p, 5) > 1
@@ -165,30 +180,28 @@ public final class MachineSynthCommand {
                 boolean valid = p[5] == 0 ? bank <= 3 || bank == 54 || bank == 55
                         : bank == 2 || bank == 3 || bank == 52 || bank == 53;
                 if (!valid) return FtEffect.NONE;
-                return p[4] < 0 ? FtEffect.BIND_WAVE : FtEffect.UNBIND_WAVE;
+                return p[4] < 0 ? FtEffect.BIND_PATCH : FtEffect.UNBIND_PATCH;
             case 0x40:
                 return p.length >= 12 && (p[1] & 0x3C) == 0 && (p[4] & 0x78) == 0
                         && (p[5] | p[6] | p[8] | p[9] | p[11]) >= 0
                         && (p[10] & 0xC0) == 0 ? FtEffect.AUXILIARY_VOICE : FtEffect.NONE;
             case 0x41:
                 return p.length >= 4 && (p[1] & 0x3E) == 0 && p[2] >= 0
-                        ? FtEffect.CHANNEL_CONTROL : FtEffect.NONE;
+                        ? FtEffect.VELOCITY_CONTROL : FtEffect.NONE;
             default:
                 return FtEffect.NONE;
         }
     }
 
-    private static boolean isFtParameterCommand(int command) {
-        return command <= 2 || command == 0x10 || command == 0x11
-                || command == 0x20 || command == 0x21 || command == 0x30 || command == 0x40
-                || (command >= 0x50 && command <= 0x55)
-                || (command >= 0x60 && command <= 0x64);
-    }
-
-    private static int ftChannel(byte[] p, int subtype, FtEffect effect) {
-        if (effect == FtEffect.AUXILIARY_VOICE) return 4 * subtype + (u8(p, 7) >> 6);
-        if (effect == FtEffect.CHANNEL_CONTROL) return 4 * subtype + (u8(p, 1) >> 6);
-        return -1;
+    private static FtPatchBinding patchBinding(byte[] p, FtEffect effect) {
+        if (effect != FtEffect.BIND_PATCH && effect != FtEffect.UNBIND_PATCH) return null;
+        int bank = u8(p, 6);
+        int value = u8(p, 7);
+        boolean percussion = p[5] == 1;
+        int kind = percussion ? (bank >= 52 ? 20 : 120)
+                : bank >= 54 ? 17 : bank <= 1 ? 125 : 121;
+        return new FtPatchBinding(u8(p, 1), kind,
+                percussion ? 0 : pageProgram(bank, value), percussion ? value + 35 : -1);
     }
 
     private static WaveformTransfer waveform(byte[] p, FtEffect effect) {
@@ -202,7 +215,7 @@ public final class MachineSynthCommand {
             int length = (u8(p, 3) << 8) | u8(p, 4);
             byte[] samples = new byte[length];
             for (int i = 0; i < length; i++) samples[i] = (byte) (p[i + 5] / 4);
-            return new WaveformTransfer(u8(p, 1), 0, -1, -1, u8(p, 2) - 2, samples);
+            return new WaveformTransfer(u8(p, 1), length, -1, -1, u8(p, 2) - 2, samples);
         }
         return null;
     }
@@ -213,6 +226,81 @@ public final class MachineSynthCommand {
 
     private static int be24(byte[] p, int offset) {
         return (u8(p, offset) << 16) | (u8(p, offset + 1) << 8) | u8(p, offset + 2);
+    }
+
+    private static int signedMagnitude(int magnitude, boolean negative) {
+        return negative ? -magnitude : magnitude;
+    }
+
+    public static final class FtPatchBinding {
+        public final int patchSlot;
+        public final int kind;
+        public final int program;
+        public final int note;
+
+        private FtPatchBinding(int patchSlot, int kind, int program, int note) {
+            this.patchSlot = patchSlot;
+            this.kind = kind;
+            this.program = program;
+            this.note = note;
+        }
+    }
+
+    public static final class FtAuxiliaryVoice {
+        public final int slot;
+        public final int sourceChannel;
+        public final boolean enabled;
+        public final boolean releaseExisting;
+        public final int delayTicks;
+        public final int patchKind;
+        public final int patchProgram;
+        public final int levelNumerator;
+        public final int panOffset;
+        public final int tuningOffset;
+        public final int modulationOffset;
+
+        private FtAuxiliaryVoice(byte[] p) {
+            slot = p[1] & 3;
+            sourceChannel = u8(p, 7) >> 6;
+            enabled = p[1] < 0;
+            releaseExisting = (p[1] & 0x40) != 0;
+            delayTicks = (u8(p, 2) << 8) | u8(p, 3);
+            int bank = p[5] & 63;
+            patchKind = p[4] < 0 ? overrideKind(p[4] & 7, bank) : -1;
+            patchProgram = pageProgram(bank, p[6] & 63);
+            levelNumerator = 2 * (p[7] & 63) + 1;
+            panOffset = signedMagnitude(2 * (p[8] & 63), (p[8] & 0x40) != 0);
+            tuningOffset = signedMagnitude(((p[9] & 63) << 6) | (p[10] & 63), (p[9] & 0x40) != 0);
+            modulationOffset = signedMagnitude(2 * (p[11] & 63), (p[11] & 0x40) != 0);
+        }
+
+        private static int overrideKind(int mode, int bank) {
+            if (mode == 0) {
+                if (bank == 0) return 125;
+                if (bank >= 2 && bank < 52) return 121;
+                if (bank == 54) return 17;
+            }
+            if (mode == 1) {
+                if (bank >= 2 && bank < 52) return 120;
+                if (bank == 52) return 20;
+                if (bank == 54) return 16;
+            }
+            return 255;
+        }
+    }
+
+    public static final class FtVelocityControl {
+        public final int channel;
+        public final boolean enabled;
+        public final int referenceNote;
+        public final int slope64;
+
+        private FtVelocityControl(byte[] p) {
+            channel = u8(p, 1) >> 6;
+            enabled = (p[1] & 1) != 0;
+            referenceNote = u8(p, 2);
+            slope64 = enabled ? signedMagnitude(p[3] & 127, p[3] < 0) : 0;
+        }
     }
 
     public static final class PatchRegistration {
@@ -255,14 +343,21 @@ public final class MachineSynthCommand {
             this.samples = samples;
         }
 
-        public byte[] copySamples() {
-            return Arrays.copyOf(samples, samples.length);
-        }
-
-        int appendSamplesTo(byte[] output, int offset) {
-            int count = Math.min(samples.length, output.length - offset);
+        public void copySamplesTo(byte[] output, int offset, int count) {
             System.arraycopy(samples, 0, output, offset, count);
-            return count;
+        }
+    }
+
+    /** Effect of a waveform packet after applying the native upload sequence rules. */
+    public static final class WaveformUpdate {
+        public final boolean invalidated;
+        public final int offset;
+        public final int count;
+
+        WaveformUpdate(boolean invalidated, int offset, int count) {
+            this.invalidated = invalidated;
+            this.offset = offset;
+            this.count = count;
         }
     }
 }

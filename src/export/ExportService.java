@@ -22,7 +22,7 @@ import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
 import mld.semantic.NativeProgram;
 
-/** Simple user-facing MLD export orchestration: AUTO, MIDI, or sampled-audio WAV. */
+/** User-facing MIDI and PCM export. */
 public final class ExportService {
     public static final String OUTPUT_DIRECTORY_NAME = "MFiExport";
 
@@ -91,22 +91,21 @@ public final class ExportService {
             Path outputDir,
             String stem,
             ExportMode mode) throws IOException, InvalidMidiDataException {
+        boolean writeWav = mode != ExportMode.MIDI && audioRenderer.hasRenderableAudio(program);
         boolean hasMidi = hasExportableMidi(midi);
-        boolean hasAudio = audioRenderer.hasRenderableAudio(program);
-        boolean writeMidi = mode == ExportMode.MIDI || (mode == ExportMode.AUTO && hasMidi);
-        boolean writeWav = mode == ExportMode.WAV || (mode == ExportMode.AUTO && hasAudio);
+        boolean writeMidi = mode != ExportMode.WAV && hasMidi;
 
         if (mode == ExportMode.MIDI && !hasMidi) {
             throw new IllegalArgumentException("no renderable melody");
         }
-        if (mode == ExportMode.WAV && !hasAudio) {
-            throw new IllegalArgumentException("no renderable sampled audio");
+        if (mode == ExportMode.WAV && !writeWav) {
+            throw new IllegalArgumentException("no renderable PCM audio");
         }
-        if (mode == ExportMode.AUTO && !hasMidi && !hasAudio) {
-            throw new IllegalArgumentException("no renderable melody or sampled audio");
+        if (mode == ExportMode.AUTO && !writeMidi && !writeWav) {
+            throw new IllegalArgumentException("no renderable melody or PCM audio");
         }
 
-        boolean splitLoopMidi = writeMidi && hasMidi && hasExportableLoop(midi);
+        boolean splitLoopMidi = writeMidi && hasExportableLoop(midi);
         Path artifactDir = splitLoopMidi ? outputDir.resolve(stem) : outputDir;
         boolean artifactDirCreated = splitLoopMidi && !Files.exists(artifactDir);
 
@@ -119,7 +118,7 @@ public final class ExportService {
             if (splitLoopMidi) {
                 Files.createDirectories(artifactDir);
             }
-            if (writeMidi && hasMidi) {
+            if (writeMidi) {
                 midiPath = artifactDir.resolve(stem + ".mid");
                 created.add(midiPath);
                 writeMidi(midi, midiPath, "Full");
@@ -139,7 +138,7 @@ public final class ExportService {
                     writeMidi(loop, loopMidiPath, "Loop");
                 }
             }
-            if (writeWav && hasAudio) {
+            if (writeWav) {
                 wavPath = artifactDir.resolve(stem + (hasMidi ? ".sfx.wav" : ".wav"));
                 created.add(wavPath);
                 StereoPcm pcm = audioRenderer.render(program);

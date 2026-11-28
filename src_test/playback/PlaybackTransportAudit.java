@@ -39,6 +39,7 @@ public final class PlaybackTransportAudit {
         auditLoopVoiceTailCrossesPassBoundary();
         auditPcmOnlyWholeRepeatIncludesTail();
         auditMixedWholeRepeatBoundaryRestart();
+        auditFtNoteOwnershipAcrossNativeLoop();
         auditPauseResumeRestoresHeldNotes();
         auditMidiSeek();
         auditPcmSeek();
@@ -260,7 +261,7 @@ public final class PlaybackTransportAudit {
 
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                midi, midiProgram, timeline, receiver);
+                content, timeline, receiver);
         long eventMicros = midiProgram.timing.rawTickToMicros(1);
         participant.sync(eventMicros);
         int firstPassMessages = receiver.messages.size();
@@ -271,6 +272,40 @@ public final class PlaybackTransportAudit {
         eq("mixed direct MIDI restarts at transport pass boundary",
                 firstPassMessages * 2, receiver.messages.size());
         participant.close();
+    }
+
+    private static void auditFtNoteOwnershipAcrossNativeLoop() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(new MachineDependentEvent(0, 0, 0, 0, 0xFF,
+                new byte[] {0x71, (byte)0x92, 0x41, 1, 60, 0}));
+        events.add(system(1, 2, 0xDD, 0x00));
+        events.add(note(2, 3, 2, 15));
+        events.add(new NoteEvent(0, 3, 0, 4, 0x54, 1, 20, 2, 48, 0, 0));
+        events.add(system(4, 8, 0xDD, 0x01));
+        NativeProgram program = compile(events, 8);
+        MidiPlan midi = new MidiProjector().project(program);
+        AudioRenderer renderer = new AudioRenderer();
+        eqBool("FT fixture has a periodic PCM schedule", true, renderer.hasRenderableAudio(program));
+        PlaybackContent content = new PlaybackContent(midi, renderer.preparePlayback(program), program);
+        eqBool("ordinary note keeps the MIDI participant", true, content.hasMidi());
+        TransportTimeline timeline = TransportTimeline.from(content, 0);
+        RecordingReceiver receiver = new RecordingReceiver();
+        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, receiver);
+        try {
+            long cycleEnd = program.timing.rawTickToMicros(program.nativeLoop.initialEndRawTick());
+            participant.sync(cycleEnd - 1);
+            int ordinaryNote = midiNoteAt(midi, 4);
+            int ftNote = midiNoteAt(midi, 3);
+            int ordinaryStarts = receiver.count(ShortMessage.NOTE_ON, ordinaryNote);
+            if (ordinaryStarts == 0) fail("FT fixture MIDI", "ordinary note did not play in the initial passes");
+            participant.sync(cycleEnd + timeline.loopBodyMicros - 1);
+            eq("ordinary note continues into the next cycle", ordinaryStarts + 1,
+                    receiver.count(ShortMessage.NOTE_ON, ordinaryNote));
+            eq("FT note-on stays in PCM", 0, receiver.count(ShortMessage.NOTE_ON, ftNote));
+            eq("FT note-off stays in PCM", 0, receiver.count(ShortMessage.NOTE_OFF, ftNote));
+        } finally {
+            participant.close();
+        }
     }
 
     private static void auditSameTickStopAndReset() {
@@ -291,7 +326,7 @@ public final class PlaybackTransportAudit {
                                 new PlaybackContent(midi, null, program), 0);
                         RecordingReceiver receiver = new RecordingReceiver();
                         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                                midi, program, timeline, receiver);
+                                new PlaybackContent(midi, null, program), timeline, receiver);
                         try {
                             long cycleMicros = program.timing.rawTickToMicros(2);
                             for (int pass = 0; pass < (looping ? 4 : 1); pass++) {
@@ -318,8 +353,9 @@ public final class PlaybackTransportAudit {
         NativeProgram program = compile(events, 6);
         MidiPlan midi = new MidiProjector().project(program);
         RecordingReceiver receiver = new RecordingReceiver();
+        PlaybackContent content = new PlaybackContent(midi, null, program);
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                midi, program, TransportTimeline.from(new PlaybackContent(midi, null, program), 0), receiver);
+                content, TransportTimeline.from(content, 0), receiver);
         try {
             participant.sync(program.timing.rawTickToMicros(1));
             eq("level remains unchanged before reset", 20, receiver.lastControlValue(0, 7));
@@ -355,7 +391,7 @@ public final class PlaybackTransportAudit {
 
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                midi, program, timeline, receiver);
+                new PlaybackContent(midi, null, program), timeline, receiver);
         long loopNotePhase = program.timing.rawTickToMicros(15)
                 - program.timing.rawTickToMicros(10);
 
@@ -406,7 +442,7 @@ public final class PlaybackTransportAudit {
                 new PlaybackContent(midi, null, program), 0);
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                midi, program, timeline, receiver);
+                new PlaybackContent(midi, null, program), timeline, receiver);
 
         participant.sync(program.timing.rawTickToMicros(1));
         eq("held note starts", 1, receiver.count(ShortMessage.NOTE_ON, midiNote));
@@ -427,7 +463,7 @@ public final class PlaybackTransportAudit {
         MidiPlan midi = new MidiProjector().project(program);
         RecordingReceiver receiver = new RecordingReceiver();
         TransportTimeline timeline = TransportTimeline.from(new PlaybackContent(midi, null, program), 0);
-        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(midi, program, timeline, receiver);
+        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(new PlaybackContent(midi, null, program), timeline, receiver);
         long first = program.timing.rawTickToMicros(4);
         long target = program.timing.rawTickToMicros(10);
         int oldNote = midiNoteAt(midi, 4);
@@ -488,7 +524,7 @@ public final class PlaybackTransportAudit {
                 new PlaybackContent(midi, null, program), 0);
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                midi, program, timeline, receiver);
+                new PlaybackContent(midi, null, program), timeline, receiver);
 
         participant.sync(60000000L);
         if (receiver.messages.size() > 256) {

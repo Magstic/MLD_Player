@@ -1,16 +1,18 @@
 package audio;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import mld.semantic.AudioProgram;
 import mld.semantic.LoopModel;
 import mld.semantic.NativeProgram;
 
-/** Decoder/mixer coordinator for verified legacy MFiAudio sampled paths. */
+/** Prepares sampled and synthesized voices for the native PCM mixer. */
 public final class AudioRenderer {
     private static final int NATIVE_VOICE_COUNT = 16;
     private static final int DEFAULT_RESOURCE_LEVEL = 127;
@@ -21,35 +23,34 @@ public final class AudioRenderer {
     private static final int DEFAULT_ROUTE = 0;
 
     public boolean hasRenderableAudio(NativeProgram program) {
-        return program != null
-                && !hasBlockingUnsupportedSampledPath(program)
-                && hasPeriodicNativePcmTemplate(program)
-                && hasResolvedStart(program);
+        return hasVerifiedPcmTemplate(program)
+                && (hasResolvedStart(program) || FtSynthRenderer.hasFtSound(program));
+    }
+
+    public boolean hasRenderableSampledAudio(NativeProgram program) {
+        return hasVerifiedPcmTemplate(program) && hasResolvedStart(program);
+    }
+
+    private static boolean hasVerifiedPcmTemplate(NativeProgram program) {
+        return program != null && !hasBlockingUnsupportedSampledPath(program) && hasPeriodicNativePcmTemplate(program);
     }
 
     public StereoPcm render(NativeProgram program) {
         return preparePlayback(program).renderLinear();
     }
 
-    /** Explicit host output-rate conversion after exact native 32-kHz legacy rendering. */
-    public StereoPcm render(NativeProgram program, int targetRate) {
+    /** Renders sampled resources at the requested host output rate. */
+    public StereoPcm renderSampled(NativeProgram program, int targetRate) {
         if (targetRate <= 0) throw new IllegalArgumentException("targetRate <= 0");
-        StereoPcm nativePcm = render(program);
+        requireVerifiedProgram(program);
+        StereoPcm nativePcm = prepareNativePlayback(program, false).renderLinear();
         if (targetRate == nativePcm.getSampleRate()) return nativePcm;
         return resampleFinalPcm(nativePcm, targetRate);
     }
 
     public AudioPlaybackSource preparePlayback(NativeProgram program) {
         requireVerifiedProgram(program);
-        return prepareNativePlayback(program);
-    }
-
-    public int nativeSampleRate(NativeProgram program) {
-        requireVerifiedProgram(program);
-        if (!hasResolvedStart(program)) {
-            throw new IllegalArgumentException("Native program contains no sampled-audio voice");
-        }
-        return AudioPlaybackSource.NATIVE_SAMPLE_RATE;
+        return prepareNativePlayback(program, true);
     }
 
     /** Estimates linear duration from semantic start/stop actions without decoding sample payloads. */
@@ -75,7 +76,7 @@ public final class AudioRenderer {
         List<VoiceLifetime> voices = new ArrayList<VoiceLifetime>();
         for (AudioProgram.AudioAction action : program.audio.executionActions) {
             long actionFrame = AudioPlaybackSource.microsToFrameFloor(
-                    pcmMicrosAt(program, action.rawTick),
+                    AudioPlaybackSource.playbackMicrosAt(program, action.rawTick),
                     AudioPlaybackSource.NATIVE_SAMPLE_RATE);
             if (stopVoicesForAction(voices, action, actionFrame)) continue;
             if (action.kind != AudioProgram.ActionKind.RESOURCE_START
@@ -95,7 +96,7 @@ public final class AudioRenderer {
             voices.add(started);
         }
 
-        long semanticEndMicros = pcmMicrosAt(program, program.semanticEndRawTick);
+        long semanticEndMicros = AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick);
         long end = Math.max(1L, AudioPlaybackSource.microsToFrameCeil(
                 semanticEndMicros, AudioPlaybackSource.NATIVE_SAMPLE_RATE));
         for (VoiceLifetime voice : voices) {
@@ -125,7 +126,7 @@ public final class AudioRenderer {
     }
 
 
-    private AudioPlaybackSource prepareNativePlayback(NativeProgram program) {
+    private AudioPlaybackSource prepareNativePlayback(NativeProgram program, boolean includeSynth) {
         Map<Integer, Integer> channelLevels = new HashMap<Integer, Integer>();
         Map<Integer, Integer> channelPans = new HashMap<Integer, Integer>();
         Map<Integer, Integer> channelRoutes = new HashMap<Integer, Integer>();
@@ -171,7 +172,7 @@ public final class AudioRenderer {
                 channelRoutes.put(
                         Integer.valueOf(action.logicalChannel), Integer.valueOf(action.value));
                 long routeFrame = AudioPlaybackSource.microsToFrameFloor(
-                        pcmMicrosAt(program, action.rawTick),
+                        AudioPlaybackSource.playbackMicrosAt(program, action.rawTick),
                         AudioPlaybackSource.NATIVE_SAMPLE_RATE);
                 for (MutableVoice voice : voiceBuilders) {
                     long sourceFrame = routeFrame - voice.startFrame;
@@ -184,7 +185,7 @@ public final class AudioRenderer {
             }
             if (action.kind == AudioProgram.ActionKind.SLOT_ROUTE) {
                 long loadFrame = AudioPlaybackSource.microsToFrameFloor(
-                        pcmMicrosAt(program, action.rawTick), AudioPlaybackSource.NATIVE_SAMPLE_RATE);
+                        AudioPlaybackSource.playbackMicrosAt(program, action.rawTick), AudioPlaybackSource.NATIVE_SAMPLE_RATE);
                 for (MutableVoice voice : voiceBuilders) {
                     long sourceFrame = loadFrame - voice.startFrame;
                     if (!voice.isLegacyNec() && voice.slot == action.slot
@@ -200,7 +201,7 @@ public final class AudioRenderer {
                     || action.kind == AudioProgram.ActionKind.SLOT_RELEASE
                     || action.kind == AudioProgram.ActionKind.SLOT_STOP) {
                 long actionFrame = AudioPlaybackSource.microsToFrameFloor(
-                        pcmMicrosAt(program, action.rawTick),
+                        AudioPlaybackSource.playbackMicrosAt(program, action.rawTick),
                         AudioPlaybackSource.NATIVE_SAMPLE_RATE);
                 stopVoicesForAction(voiceBuilders, action, actionFrame);
                 continue;
@@ -234,7 +235,7 @@ public final class AudioRenderer {
             int rightGain = MfiAudioMixer.rightVoiceGain(
                     resourceLevel, startLevel, channelLevel, globalSampledLevel,
                     resourcePan, channelPan);
-            long startMicros = pcmMicrosAt(program, action.rawTick);
+            long startMicros = AudioPlaybackSource.playbackMicrosAt(program, action.rawTick);
             long startFrame = AudioPlaybackSource.microsToFrameFloor(
                     startMicros, AudioPlaybackSource.NATIVE_SAMPLE_RATE);
             MutableVoice started = new MutableVoice(
@@ -257,29 +258,22 @@ public final class AudioRenderer {
 
         List<AudioPlaybackSource.Voice> voices = new ArrayList<AudioPlaybackSource.Voice>();
         for (MutableVoice builder : voiceBuilders) voices.add(builder.freeze());
+        Set<Integer> replacedNoteOrders = includeSynth
+                ? FtSynthRenderer.render(program, voices) : Collections.emptySet();
 
-        long semanticEndMicros = pcmMicrosAt(program, program.semanticEndRawTick);
+        long semanticEndMicros = AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick);
         LoopModel.InfiniteRegion infiniteLoop = program.loop.infiniteRegion;
         long loopStartMicros = infiniteLoop == null
-                ? 0L : pcmMicrosAt(program, infiniteLoop.parserCycleStartRawTick);
+                ? 0L : AudioPlaybackSource.playbackMicrosAt(program, infiniteLoop.parserCycleStartRawTick);
         long loopEndMicros = infiniteLoop == null
-                ? semanticEndMicros : pcmMicrosAt(program, infiniteLoop.parserCycleEndRawTick);
+                ? semanticEndMicros : AudioPlaybackSource.playbackMicrosAt(program, infiniteLoop.parserCycleEndRawTick);
         return new AudioPlaybackSource(
-                AudioPlaybackSource.NATIVE_SAMPLE_RATE,
                 semanticEndMicros,
                 program.loop,
                 loopStartMicros,
                 loopEndMicros,
-                voices);
-    }
-
-    private static long pcmMicrosAt(NativeProgram program, int rawTick) {
-        LoopModel.InfiniteRegion loop = program.loop.infiniteRegion;
-        if (loop == null || rawTick < loop.parserCycleStartRawTick) {
-            return program.timing.rawTickToMicros(rawTick);
-        }
-        int start = loop.parserCycleStartRawTick;
-        return program.timing.rawTickToMicros(start) + program.timing.rawIntervalToMicros(start, rawTick);
+                voices,
+                replacedNoteOrders);
     }
 
     private static DecodedSampledResource decodeSampled(
@@ -306,7 +300,7 @@ public final class AudioRenderer {
             int resourcePan,
             Map<Integer, Integer> channelLevels,
             Map<Integer, Integer> channelPans) {
-        long controlMicros = pcmMicrosAt(program, action.rawTick);
+        long controlMicros = AudioPlaybackSource.playbackMicrosAt(program, action.rawTick);
         long controlFrame = AudioPlaybackSource.microsToFrameFloor(
                 controlMicros, AudioPlaybackSource.NATIVE_SAMPLE_RATE);
         for (MutableVoice voice : voices) {
@@ -468,7 +462,7 @@ public final class AudioRenderer {
         }
 
         AudioPlaybackSource.Voice freeze() {
-            return new AudioPlaybackSource.Voice(
+            return new AudioPlaybackSource.SampledVoice(
                     startMicros, startFrame, resource, (int)frameCount, gainSegments);
         }
     }

@@ -872,13 +872,39 @@ FT type-3 leading commands:
 |---:|---|
 | `10` | clear, define or append a waveform |
 | `11` | patch parameter command |
-| `12` | bind or unbind an uploaded waveform to a patch |
+| `12` | bind or unbind a custom patch slot to a native melodic program or percussion note |
 | `40` | configure an auxiliary voice from a source channel |
-| `41` | set FT-specific channel parameters |
+| `41` | set note-dependent velocity correction for a melodic channel |
 
 The FT `10` body begins with a 7-bit waveform ID and a packet code. Code `0` clears the waveform table. Code `1` carries the sample count, loop start and loop end as three BE24 values. The sample count is `2..65531`. An out-of-range start becomes zero and the end is capped at the last sample. The start must precede the end. Codes `2..255` carry a BE16 fragment length and signed 8-bit samples. The backend numbers fragments from zero and divides each sample by four, truncating toward zero.
 
 After the first fragment, part numbers must be consecutive. Starting fragments for another waveform interrupts the previous upload. An attempt to continue an interrupted upload or a gap in part numbering invalidates that waveform. Excess samples are discarded at the declared sample count.
+
+A waveform starts with zero-filled samples. Accepted fragments update the waveform at the current write position. A patch can reference an allocated waveform before the final fragment arrives.
+
+The FT `11` body contains a patch slot, a parameter command, a reserved byte, and the command operands. Command `10` selects the first oscillator from an uploaded waveform or a preset region. Command `20` selects the first oscillator of another patch slot as the second oscillator. A later `12` binds an initialized patch slot. A melodic binding retains the incoming key. A percussion binding selects the specified percussion key and renders it at key 60.
+
+| Parameter command | Action |
+|---:|---|
+| `00` | reset the custom patch |
+| `01` | restore the source preset parameters |
+| `02` | apply the complete parameter block after validation |
+| `11` | set oscillator root and tuning |
+| `21` | set oscillator mix |
+| `30` | set patch level |
+| `40` | set amplitude envelope |
+| `50..55` | set filter envelope, mode, cutoff, resonance, envelope depth, and key tracking |
+| `60..64` | set LFO shape, pitch depth, rate, delay, and amplitude depth |
+
+The complete parameter block contains the operands for `10`, `11`, `20`, `21`, `30`, `40`, `50..55`, and `60..64` in that order. Presets select a region by note range and supply the oscillator tables and synthesis parameters for that region.
+
+For FT `40`, offsets count from the forwarded command byte. Byte `1` low2 selects one of four auxiliary slots. Bit `6` releases the previous voice and clears its queued actions. Bit `7` enables the slot. Bytes `2..3` give the BE16 delay. Byte `4` bit `7` enables the patch override with the mode in low3, the bank in byte `5` low6 and the program in byte `6` low6.
+
+Byte `7` high2 selects the source channel and low6 gives the gain multiplier numerator `2 * low6 + 1`. Byte `8` and byte `11` give pan and modulation offsets of twice the low6 magnitude, with bit `6` marking a negative value. Bytes `9..10` give a tuning offset with two low6 magnitude fields, high field first. Byte `9` bit `6` marks a negative tuning offset. The engine copies source channel state to logical lane `16 + slot` and schedules the auxiliary note and controller changes in 128-frame blocks. The delay is `floor(delay * microsecondsPerQuarter / timebase / 4000)` blocks at 32 kHz.
+
+FT `41` uses byte `1` high2 for the channel and bit `0` for enable. Byte `2` is the reference note. Byte `3` is a signed-magnitude slope in units of `1/64`. For melodic notes the backend clamps and rounds `velocity + (referenceNote - note) * slope` to `0..127`. A disabled command applies zero slope.
+
+The FT voice engine combines two oscillator contributions before filtering and applying the amplitude envelope and stereo gains. The second oscillator can select a noise output. A sampled oscillator uses a 12-bit fractional phase and four interpolation taps. The phase is advanced before the loop check, and a phase at or beyond the loop end wraps by the loop length. Filter modes 0, 1 and 2 select low-pass, high-pass and band-pass output. Normal and forced release use separate envelope stages. The 128-frame synthesis clock starts at phase 120. Each render call accumulates 128 frames into the configured output buses.
 
 Monolithic `lib002/lib004` map these synth-bridge handler IDs to no-op handlers.
 

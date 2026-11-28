@@ -49,7 +49,7 @@ final class TransportTimeline {
     }
 
     static TransportTimeline from(PlaybackContent content, int requestedLoopCount) {
-        long midiDuration = content.midi == null ? 0L : midiContentMicros(content.midi);
+        long midiDuration = content.hasMidi() ? midiContentMicros(content.midi) : 0L;
         long audioDuration = content.audio == null ? 0L : content.audio.getLinearDurationMicros();
         long baseDuration = Math.max(1L, Math.max(midiDuration, audioDuration));
 

@@ -29,8 +29,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     private final int mode;
     private final List<Event> linearEvents;
     private final List<Event> nativeInitialEvents;
-    private final MidiPlan plan;
-    private final NativeProgram program;
+    private final PlaybackContent content;
     private NativeLoopRuntime nativeRuntime;
     private MidiLiveProjector liveProjector;
     private final int[][] activeNotes = new int[16][128];
@@ -53,27 +52,25 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             int mode,
             List<Event> linearEvents,
             List<Event> nativeInitialEvents,
-            MidiPlan plan,
-            NativeProgram program) {
+            PlaybackContent content) {
         this.receiver = receiver;
         this.timeline = timeline;
         this.mode = mode;
         this.linearEvents = linearEvents;
         this.nativeInitialEvents = nativeInitialEvents;
-        this.plan = plan;
-        this.program = program;
+        this.content = content;
         if (mode == MODE_NATIVE_LOOP) resetNativeRuntime();
     }
 
     static MidiPlaybackParticipant open(
-            MidiPlan plan,
-            NativeProgram program,
+            PlaybackContent content,
             TransportTimeline timeline,
             Receiver receiver) {
-        if (plan == null || program == null || timeline == null || receiver == null) {
+        if (content == null || !content.hasMidi() || timeline == null || receiver == null) {
             throw new IllegalArgumentException(
                     "MIDI playback requires plan, native program, transport, and receiver.");
         }
+        NativeProgram program = content.program;
         if (timeline.nativeLoop) {
             if (program.loop == null || program.loop.infiniteRegion == null
                     || program.nativeLoop == null) {
@@ -85,21 +82,16 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                     timeline,
                     MODE_NATIVE_LOOP,
                     Collections.<Event>emptyList(),
-                    buildNativeInitialEvents(
-                            plan,
-                            program.timing,
-                            program.nativeLoop.initialEndRawTick()),
-                    plan,
-                    program);
+                    buildEvents(content, program.nativeLoop.initialEndRawTick()),
+                    content);
         }
         return new MidiPlaybackParticipant(
                 receiver,
                 timeline,
                 MODE_LINEAR,
-                buildLinearEvents(plan, program.timing),
+                buildEvents(content, Long.MAX_VALUE),
                 Collections.<Event>emptyList(),
-                plan,
-                program);
+                content);
     }
 
     void sync(long transportMicros) {
@@ -179,8 +171,8 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         nativeInitialIndex = 0;
         nativeCycleIndex = 0;
         nativeCycleEvents = Collections.emptyList();
-        nativeRuntime = program.nativeLoop.openRuntime();
-        liveProjector = new MidiLiveProjector(plan, program);
+        nativeRuntime = content.program.nativeLoop.openRuntime();
+        liveProjector = new MidiLiveProjector(content.midi, content.program, content::isRenderedByPcm);
     }
 
     void stop() {
@@ -386,8 +378,9 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         closed = true;
     }
 
-    private static List<Event> buildNativeInitialEvents(
-            MidiPlan plan, TimingModel timing, int endRawTick) {
+    private static List<Event> buildEvents(PlaybackContent content, long endRawTick) {
+        MidiPlan plan = content.midi;
+        TimingModel timing = content.program.timing;
         List<Event> events = new ArrayList<Event>();
         for (MidiPlan.MappedControlEvent control : plan.mappedControls) {
             if (control.rawTick < endRawTick) {
@@ -395,25 +388,13 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             }
         }
         for (MidiPlan.CompiledNote note : plan.notes) {
+            if (content.isRenderedByPcm(note.startOrder)) continue;
             if (note.rawStartTick < endRawTick) {
                 events.add(noteOnEvent(timing.rawTickToMicros(note.rawStartTick), note));
             }
             if (note.rawEndTick <= endRawTick) {
                 events.add(noteOffEvent(timing.rawTickToMicros(note.rawEndTick), note));
             }
-        }
-        sort(events);
-        return Collections.unmodifiableList(events);
-    }
-
-    private static List<Event> buildLinearEvents(MidiPlan plan, TimingModel timing) {
-        List<Event> events = new ArrayList<Event>();
-        for (MidiPlan.MappedControlEvent control : plan.mappedControls) {
-            events.add(controlEvent(timing.rawTickToMicros(control.rawTick), control));
-        }
-        for (MidiPlan.CompiledNote note : plan.notes) {
-            events.add(noteOnEvent(timing.rawTickToMicros(note.rawStartTick), note));
-            events.add(noteOffEvent(timing.rawTickToMicros(note.rawEndTick), note));
         }
         sort(events);
         return Collections.unmodifiableList(events);

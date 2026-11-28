@@ -3,11 +3,15 @@ package midi;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.IntPredicate;
 
 import javax.sound.midi.ShortMessage;
 
 import mld.semantic.MelodyProgram;
+import mld.semantic.LoopModel;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
@@ -16,8 +20,9 @@ public final class MidiLiveProjector {
     private final int[] outputChannels = new int[16];
     private final List<String> warnings = new ArrayList<String>();
     private final MidiProjectionState state;
+    private final Set<Long> replacedCycleNotes = new HashSet<Long>();
 
-    public MidiLiveProjector(MidiPlan basePlan, NativeProgram baseProgram) {
+    public MidiLiveProjector(MidiPlan basePlan, NativeProgram baseProgram, IntPredicate renderedByPcm) {
         if (basePlan == null || baseProgram == null) {
             throw new IllegalArgumentException("Base MIDI and native programs are required.");
         }
@@ -31,6 +36,20 @@ public final class MidiLiveProjector {
         state = new MidiProjectionState(new MidiTimingMapper(baseProgram.timing), warnings);
         state.project(baseProgram);
         state.discardProjectedOutput();
+        LoopModel.InfiniteRegion region = baseProgram.loop.infiniteRegion;
+        if (region != null) {
+            int start = region.parserCycleStartRawTick;
+            int length = region.parserCycleEndRawTick - start;
+            for (MelodyProgram.NativeNote note : baseProgram.melody.notes) {
+                if (note.rawStartTick < start || note.rawStartTick >= start + length
+                        || !renderedByPcm.test(note.order)) continue;
+                int key = clamp(0, 127, (note.channel.percussion ? 35 : 45) + note.pitchOffset);
+                replacedCycleNotes.add(noteAtPhase(note.rawStartTick - start, note.logicalChannel, key, true));
+                int end = note.rawEndTick - start;
+                if (end > length) end = 1 + (end - 1) % length;
+                replacedCycleNotes.add(noteAtPhase(end, note.logicalChannel, key, false));
+            }
+        }
     }
 
     public List<Event> project(NativeLoopRuntime.Cycle cycle) {
@@ -55,6 +74,7 @@ public final class MidiLiveProjector {
             if (logical < 0 || logical >= 16) continue;
             int base = action.channel.percussion ? 35 : 45;
             int note = clamp(0, 127, base + action.pitchOffset);
+            if (replacedCycleNotes.contains(noteAtPhase(action.rawTick, logical, note, action.noteOn))) continue;
             result.add(new Event(
                     cycle.transportMicrosAtRawTick(cycle.rawStartTick + action.rawTick),
                     action.noteOn ? 2 : 0,
@@ -66,6 +86,10 @@ public final class MidiLiveProjector {
         }
         Collections.sort(result, EVENT_ORDER);
         return Collections.unmodifiableList(result);
+    }
+
+    private static long noteAtPhase(int tick, int channel, int key, boolean noteOn) {
+        return ((long)tick << 12) | ((long)channel << 8) | (key << 1) | (noteOn ? 1 : 0);
     }
 
     private int outputChannel(int logicalChannel, int projectedChannel) {

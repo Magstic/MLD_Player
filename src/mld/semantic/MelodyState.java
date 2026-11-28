@@ -111,7 +111,8 @@ final class MelodyState {
     }
 
     void processMachine(MachineSynthCommand command) {
-        machineSynthCommands.add(command);
+        MachineSynthCommand.WaveformUpdate wave = ftWaveforms.apply(command);
+        machineSynthCommands.add(command.onTimeline(command.rawTick, nextOrder++, wave));
         if (command.sustainValue >= 0) {
             controls.add(new MelodyProgram.NativeControl(
                     command.sourceTrack, 0xFF, "machine_synth_sustain", command.rawTick,
@@ -123,10 +124,9 @@ final class MelodyState {
             if (patch.register) machinePatchRegistry.add(patch.key());
             else machinePatchRegistry.remove(patch.key());
         }
-        ftWaveforms.apply(command);
-        if (!command.normalPatches.isEmpty() || command.ftEffect != MachineSynthCommand.FtEffect.NONE) {
+        if (!command.normalPatches.isEmpty() && command.ftEffect == MachineSynthCommand.FtEffect.NONE) {
             warn("machine_synth_backend",
-                    "Machine-dependent synthesizer patches and auxiliary voices require the native synth backend.");
+                    "Normal machine-dependent synthesizer patches require a corresponding synth backend.");
         }
     }
 
@@ -258,7 +258,6 @@ final class MelodyState {
                 controls,
                 unmappedControls,
                 machineSynthCommands,
-                ftWaveforms.completedWaveforms(),
                 voiceMap);
     }
 

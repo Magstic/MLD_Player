@@ -32,8 +32,7 @@ public final class PlaybackSession {
                 midiConnection = MidiOutputConnection.open(midiOutput, masterVolume);
                 midiConnection.checkHealth();
                 midi = MidiPlaybackParticipant.open(
-                        content.midi,
-                        content.program,
+                        content,
                         timeline,
                         midiConnection.receiver());
             }
