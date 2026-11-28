@@ -55,7 +55,7 @@ final class MelodyState {
         warningKeys = k;
     }
 
-    int processNote(NoteEvent e) {
+    int processNote(NoteEvent e, AudioSemanticState audio) {
         int lane = laneIndex(e.trackIndex, e.voice);
         int logical = resolveVoiceMap(lane);
         if (logical < 0 || logical >= MAX_LOGICAL_CHANNELS) {
@@ -103,7 +103,8 @@ final class MelodyState {
                         order,
                         channel,
                         sounding,
-                        machinePatchFallback));
+                        machinePatchFallback,
+                        audio.synthRoute(logical)));
         if (sounding) {
             noteActions.add(activeNotes.get(key).toAction(true, e.rawTick, order));
         }
@@ -309,7 +310,8 @@ final class MelodyState {
                     .append(note.rawEndTick - rawOrigin).append(',')
                     .append(note.velocity).append(',')
                     .append(note.sounding ? 1 : 0).append(',')
-                    .append(note.machinePatchFallback ? 1 : 0).append(',');
+                    .append(note.machinePatchFallback ? 1 : 0).append(',')
+                    .append(note.synthRoute).append(',');
             appendSnapshot(out, note.channel).append(';');
         }
         return out.toString();
@@ -611,9 +613,10 @@ final class MelodyState {
         final MelodyProgram.ChannelSnapshot channel;
         final boolean sounding;
         final boolean machinePatchFallback;
+        final int synthRoute;
 
         ActiveNote(int a, int b, int c, int d, int e, int f, int g, int h, int i,
-                MelodyProgram.ChannelSnapshot j, boolean k, boolean machinePatchFallback) {
+                MelodyProgram.ChannelSnapshot j, boolean k, boolean machinePatchFallback, int synthRoute) {
             sourceTrack = a;
             sourceVoice = b;
             logicalChannel = c;
@@ -626,11 +629,12 @@ final class MelodyState {
             channel = j;
             sounding = k;
             this.machinePatchFallback = machinePatchFallback;
+            this.synthRoute = synthRoute;
         }
 
         ActiveNote refreshGate(int end) {
             return new ActiveNote(sourceTrack, sourceVoice, logicalChannel, nativeNote, pitchOffset,
-                    velocity, rawStartTick, end, order, channel, sounding, machinePatchFallback);
+                    velocity, rawStartTick, end, order, channel, sounding, machinePatchFallback, synthRoute);
         }
 
         MelodyProgram.NativeNote toNativeNote(int end, int endOrder) {
@@ -649,7 +653,8 @@ final class MelodyState {
                     rawTick,
                     actionOrder,
                     channel,
-                    machinePatchFallback);
+                    machinePatchFallback,
+                    synthRoute);
         }
     }
 }

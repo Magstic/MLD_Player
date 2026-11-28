@@ -162,7 +162,7 @@ The layered parser consumes its payload and stores no dedicated metadata object.
 - header-level startup channel-config state
 - only the first accepted header `thrd` chunk is applied
 - payload length is at least `1`
-- byte `0` is the global config byte
+- byte `0` is a global value forwarded to the header metadata receiver
 - record count is `floor((payload_length - 1) / 2)`
 - one trailing byte is consumed with no record action
 - per record:
@@ -177,6 +177,7 @@ The layered parser consumes its payload and stores no dedicated metadata object.
 - out-of-range selectors produce no startup config action
 - `config_table_count` and `config_table_base` come from sound-backend construction state
 - layered helper dispatch also encodes accepted selector as `selector + 2`
+- the standard backend provides eight entries for auxiliary routes `2..9`
 - monolithic helper writes the selected config-slot pointer directly
 
 ### `ainf`
@@ -522,9 +523,9 @@ Short-form payload layouts:
   - synth target resolves the local lane through the current voice assignment
   - synth config dispatch requires resolved channel `< 16`
   - synth selector `< config_table_count`: select `config_table_base + selector`
-  - layered synth dispatch encodes the accepted selector as `selector + 2`
+  - layered synth dispatch selects output route `selector + 2` for subsequent note-ons
   - monolithic synth dispatch writes the selected config-slot pointer
-  - synth selector `31` clears an out-of-range target config slot
+  - synth selector `31` restores route `0` when the selector is outside the table
   - audio target uses `trackIndex * 4 + localLane`
   - in ordinary playback, audio selectors `0..7` select sampled routes `2..9`
   - audio selectors `8..30` leave the ordinary sampled route unchanged
@@ -532,11 +533,10 @@ Short-form payload layouts:
 
 Config and route relationship:
 
-- `thrd` records seed synth/audio config-slot families
-- live synth-target `0x7F 90` resolves through the external config table
-- live audio-target `0x7F 90` updates sampled route state
-- `thrd` out-of-range selectors produce no config action
-- live synth selector `31` adds the out-of-range clear case
+- `thrd` seeds the synth and sampled routes before track playback
+- live selectors `0..7` select auxiliary routes `2..9` in the standard backend
+- live selectors `8..30` leave the current route unchanged in the standard backend
+- track-zero `0xBF` restores the default routes without reapplying `thrd`
 
 Extended validity:
 

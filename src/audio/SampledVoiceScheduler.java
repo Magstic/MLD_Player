@@ -55,6 +55,9 @@ final class SampledVoiceScheduler {
 
     void apply(AudioProgram.AudioAction action, long micros) {
         long frame = AudioPlaybackSource.microsToFrameFloor(micros, AudioPlaybackSource.NATIVE_SAMPLE_RATE);
+        if (action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE_RESET) {
+            channelRoutes.clear();
+        }
         if (action.kind == AudioProgram.ActionKind.RESOURCE_LEVEL && action.value >= 0) {
             resourceLevel = action.value;
             updateLiveVoices(frame, -1);
@@ -211,11 +214,12 @@ final class SampledVoiceScheduler {
         boolean resourceStop = action.kind == AudioProgram.ActionKind.RESOURCE_STOP;
         boolean slotRelease = action.kind == AudioProgram.ActionKind.SLOT_RELEASE;
         boolean slotStop = action.kind == AudioProgram.ActionKind.SLOT_STOP;
-        if (!resourceStop && !slotRelease && !slotStop) return false;
+        boolean reset = action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE_RESET;
+        if (!resourceStop && !slotRelease && !slotStop && !reset) return false;
 
         boolean legacyStop = action.audioType == AudioProgram.AudioType.NEC_LEGACY_ADPCM;
         for (VoiceLifetime voice : voices) {
-            if (slotRelease && !voice.isLegacyNec() && voice.slot == action.slot) {
+            if (reset || (slotRelease && !voice.isLegacyNec() && voice.slot == action.slot)) {
                 voice.stopAt(stopFrame);
             } else if ((slotStop || resourceStop)
                     && voice.isLegacyNec() == legacyStop

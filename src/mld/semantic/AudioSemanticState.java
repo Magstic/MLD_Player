@@ -43,8 +43,8 @@ final class AudioSemanticState {
             new LinkedHashMap<Integer, SharedSlotCache>();
     // The adat loader and direct machine 0x002 share the registration marker.
     private final boolean[] registeredResourceSlots = new boolean[64];
-    private final Map<String, MutableConfigBinding> configs =
-            new LinkedHashMap<String, MutableConfigBinding>();
+    private final Map<String, AudioProgram.ConfigBinding> configs =
+            new LinkedHashMap<String, AudioProgram.ConfigBinding>();
     private final int[] routeFlags = filled(16, -1);
     private final int[] routeClasses = filled(16, -1);
     private final MachineDescriptorMatcher descriptorMatcher = new MachineDescriptorMatcher();
@@ -65,15 +65,13 @@ final class AudioSemanticState {
         this.initialConfigs = directAdat ? Collections.<AudioProgram.InitialChannelConfig>emptyList()
                 : AudioState.buildInitialChannelConfigs(document, warnings, warningKeys);
         for (AudioProgram.InitialChannelConfig config : initialConfigs) {
-            configs.put(
-                    configKey(config.target, config.logicalChannel),
-                    new MutableConfigBinding(
-                            config.target,
-                            config.logicalChannel,
-                            config.rawSubvalue,
-                            false,
-                            -1,
-                            -1));
+            int route = AudioState.configRoute(config.rawSubvalue, false);
+            if (route < 0) continue;
+            AudioProgram.AudioAction action = channelRoute(
+                    AudioProgram.SourceKind.HEADER, config.target, config.logicalChannel,
+                    -1, -1, -1, 0, route);
+            actions.add(action);
+            applyConfig(action, config.target, config.rawSubvalue);
         }
         if (directAdat) startDirectAdat(document);
     }
@@ -134,17 +132,12 @@ final class AudioSemanticState {
             }
             return;
         }
+        if (state.command == 0x90) {
+            applyConfig(action, state.target, state.rawSubvalue);
+            return;
+        }
         apply(action);
         addResourceExecutionAction(action);
-        if (action.kind == AudioProgram.ActionKind.CONFIG_SELECT) {
-            diagnostics.add(new Diagnostic(
-                    "AUDIO_CONFIG_TABLE_UNRESOLVED",
-                    Diagnostic.Severity.INFO,
-                    event.trackIndex,
-                    event.eventIndex,
-                    event.rawTick,
-                    "Live 0x7F90 selector state is preserved; backend config-table contents are not present in the MLD file."));
-        }
     }
 
     private boolean startResourceSlot(AudioProgram.AudioAction action) {
@@ -195,6 +188,16 @@ final class AudioSemanticState {
         }
         if (event.command == 0xBF) {
             masterVolume = INITIAL_MASTER_VOLUME;
+            configs.clear();
+            for (MutableChannelState channel : channels.values()) {
+                if (channel.routeKnown) channel.route = 0;
+            }
+            if (legacyNec == null) {
+                AudioProgram.AudioAction reset = systemControlAction(
+                        event, order, AudioProgram.ActionKind.CHANNEL_ROUTE_RESET, 0);
+                actions.add(reset);
+                executionActions.add(reset);
+            }
             return;
         }
         if (event.value < 0 || event.value >= 0x80) {
@@ -279,17 +282,6 @@ final class AudioSemanticState {
             slotSnapshots.add(state.snapshot());
         }
 
-        List<AudioProgram.ConfigBinding> configSnapshots = new ArrayList<AudioProgram.ConfigBinding>();
-        for (MutableConfigBinding state : configs.values()) {
-            configSnapshots.add(new AudioProgram.ConfigBinding(
-                    state.target,
-                    state.logicalChannel,
-                    state.selector,
-                    state.clearWhenOutOfRange,
-                    state.sourceTrack,
-                    state.rawTick));
-        }
-
         return new AudioProgram(
                 catalog,
                 initialConfigs,
@@ -298,7 +290,7 @@ final class AudioSemanticState {
                 executionActions,
                 channelSnapshots,
                 slotSnapshots,
-                configSnapshots,
+                new ArrayList<AudioProgram.ConfigBinding>(configs.values()),
                 new AudioProgram.RouteState(routeFlags, routeClasses),
                 resourceLevel,
                 resourcePan,
@@ -370,11 +362,9 @@ final class AudioSemanticState {
                     .append(state.durationMs).append(';');
         }
         out.append('|');
-        for (Map.Entry<String, MutableConfigBinding> entry : configs.entrySet()) {
-            MutableConfigBinding state = entry.getValue();
+        for (Map.Entry<String, AudioProgram.ConfigBinding> entry : configs.entrySet()) {
             out.append(entry.getKey()).append(':')
-                    .append(state.selector).append(',')
-                    .append(state.clearWhenOutOfRange ? 1 : 0).append(';');
+                    .append(entry.getValue().route).append(';');
         }
         out.append('|');
         for (int value : routeFlags) out.append(value).append(',');
@@ -391,7 +381,6 @@ final class AudioSemanticState {
         AudioProgram.ActionKind kind;
         int value = -1;
         int slot = -1;
-        AudioProgram.BranchEffect layeredEffect = AudioProgram.BranchEffect.BACKEND_ACTION;
         switch (state.command) {
             case 0x00:
                 return resourceStart(catalogEntry(state.linkedCatalogIndex), AudioProgram.SourceKind.RESOURCE_7F,
@@ -410,17 +399,9 @@ final class AudioSemanticState {
                 value = state.value2x;
                 break;
             case 0x90:
-                if ("audio".equals(state.target)) {
-                    kind = AudioProgram.ActionKind.CHANNEL_ROUTE;
-                    value = state.clearWhenOutOfRange ? 0 : state.rawSubvalue + 2;
-                    if (!state.channelDispatchEligible) {
-                        layeredEffect = AudioProgram.BranchEffect.NO_ACTION;
-                    }
-                } else {
-                    kind = AudioProgram.ActionKind.CONFIG_SELECT;
-                    value = state.rawSubvalue;
-                }
-                break;
+                int route = state.channelDispatchEligible ? AudioState.configRoute(state.rawSubvalue, true) : -1;
+                return channelRoute(AudioProgram.SourceKind.RESOURCE_7F, state.target, state.logicalChannel,
+                        order, event.trackIndex, event.eventIndex, event.rawTick, route);
             default:
                 return null;
         }
@@ -449,12 +430,24 @@ final class AudioSemanticState {
                 value,
                 false,
                 false,
-                state.channelDispatchEligible
-                        || (kind != AudioProgram.ActionKind.CONFIG_SELECT
-                        && kind != AudioProgram.ActionKind.CHANNEL_ROUTE),
+                true,
                 AudioProgram.RendererSupport.CONTROL_ONLY,
-                layeredEffect,
-                monolithicResourceEffect(kind),
+                AudioProgram.BranchEffect.BACKEND_ACTION,
+                AudioProgram.BranchEffect.NO_ACTION,
+                null);
+    }
+
+    private static AudioProgram.AudioAction channelRoute(AudioProgram.SourceKind source, String target,
+            int channel, int order, int track, int eventIndex, int rawTick, int route) {
+        boolean applies = route >= 0;
+        return new AudioProgram.AudioAction(
+                order, source, "audio".equals(target) ? AudioProgram.ActionKind.CHANNEL_ROUTE
+                        : AudioProgram.ActionKind.SYNTH_ROUTE,
+                track, eventIndex, rawTick, -1, -1, channel, -1, -1, -1,
+                AudioProgram.AudioType.NONE, -1, -1, -1, -1, -1, -1, -1, -1L,
+                route, false, false, applies, AudioProgram.RendererSupport.CONTROL_ONLY,
+                applies ? AudioProgram.BranchEffect.BACKEND_ACTION : AudioProgram.BranchEffect.NO_ACTION,
+                applies ? AudioProgram.BranchEffect.STATE_ONLY : AudioProgram.BranchEffect.NO_ACTION,
                 null);
     }
 
@@ -514,20 +507,10 @@ final class AudioSemanticState {
         }
     }
 
-    private static AudioProgram.BranchEffect monolithicResourceEffect(AudioProgram.ActionKind kind) {
-        if (kind == AudioProgram.ActionKind.CONFIG_SELECT
-                || kind == AudioProgram.ActionKind.CHANNEL_ROUTE) {
-            return AudioProgram.BranchEffect.STATE_ONLY;
-        }
-        return AudioProgram.BranchEffect.NO_ACTION;
-    }
-
     private void addResourceExecutionAction(AudioProgram.AudioAction action) {
-        if (action.layeredEffect == AudioProgram.BranchEffect.NO_ACTION) return;
         if (action.kind == AudioProgram.ActionKind.RESOURCE_STOP
                 || ((action.kind == AudioProgram.ActionKind.CHANNEL_LEVEL
-                        || action.kind == AudioProgram.ActionKind.CHANNEL_PAN
-                        || action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE)
+                        || action.kind == AudioProgram.ActionKind.CHANNEL_PAN)
                         && action.logicalChannel >= 0)) {
             executionActions.add(action);
         }
@@ -662,18 +645,6 @@ final class AudioSemanticState {
             state.panPhaseGated = action.phaseGated;
             return;
         }
-        if (action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE && action.logicalChannel >= 0) {
-            if (action.layeredEffect == AudioProgram.BranchEffect.BACKEND_ACTION) {
-                MutableChannelState state = channel(action.logicalChannel);
-                state.routeKnown = true;
-                state.route = action.value;
-            }
-            return;
-        }
-        if (action.kind == AudioProgram.ActionKind.CONFIG_SELECT && action.logicalChannel >= 0) {
-            applyConfig(action);
-            return;
-        }
         if (action.kind == AudioProgram.ActionKind.SLOT_LOAD
                 || action.kind == AudioProgram.ActionKind.SLOT_LOAD_AND_START) {
             applySlotLoad(action);
@@ -684,33 +655,28 @@ final class AudioSemanticState {
         }
     }
 
-    private void applyConfig(AudioProgram.AudioAction action) {
-        String target = "audio";
-        AudioProgram.ResourceEventState resource = findResourceEvent(action.sourceTrack, action.rawTick, action.order);
-        if (resource != null && resource.target != null) {
-            target = resource.target;
-        }
-        boolean conditionalClear = resource != null && resource.clearWhenOutOfRange;
+    private void applyConfig(AudioProgram.AudioAction action, String target, int selector) {
+        if (action.layeredEffect == AudioProgram.BranchEffect.NO_ACTION) return;
         configs.put(
                 configKey(target, action.logicalChannel),
-                new MutableConfigBinding(
+                new AudioProgram.ConfigBinding(
                         target,
                         action.logicalChannel,
+                        selector,
                         action.value,
-                        conditionalClear,
                         action.sourceTrack,
                         action.rawTick));
+        if (action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE) {
+            MutableChannelState state = channel(action.logicalChannel);
+            state.routeKnown = true;
+            state.route = action.value;
+        }
+        executionActions.add(action);
     }
 
-    private AudioProgram.ResourceEventState findResourceEvent(int sourceTrack, int rawTick, int order) {
-        // Resource events preserve stream order, and one state record is emitted per resource action.
-        for (int i = resourceEvents.size() - 1; i >= 0; i--) {
-            AudioProgram.ResourceEventState state = resourceEvents.get(i);
-            if (state.sourceTrack == sourceTrack && state.rawTick == rawTick) {
-                return state;
-            }
-        }
-        return null;
+    int synthRoute(int logicalChannel) {
+        AudioProgram.ConfigBinding binding = configs.get(configKey("synth", logicalChannel));
+        return binding == null ? 0 : binding.route;
     }
 
     private AudioProgram.ResourceCatalogEntry catalogEntry(int catalogIndex) {
@@ -1089,27 +1055,4 @@ final class AudioSemanticState {
         long durationMs;
     }
 
-    private static final class MutableConfigBinding {
-        final String target;
-        final int logicalChannel;
-        final int selector;
-        final boolean clearWhenOutOfRange;
-        final int sourceTrack;
-        final int rawTick;
-
-        MutableConfigBinding(
-                String target,
-                int logicalChannel,
-                int selector,
-                boolean clearWhenOutOfRange,
-                int sourceTrack,
-                int rawTick) {
-            this.target = target;
-            this.logicalChannel = logicalChannel;
-            this.selector = selector;
-            this.clearWhenOutOfRange = clearWhenOutOfRange;
-            this.sourceTrack = sourceTrack;
-            this.rawTick = rawTick;
-        }
-    }
 }

@@ -67,7 +67,8 @@ public final class AudioProgram {
         CHANNEL_LEVEL,
         CHANNEL_PAN,
         CHANNEL_ROUTE,
-        CONFIG_SELECT,
+        SYNTH_ROUTE,
+        CHANNEL_ROUTE_RESET,
         SLOT_LOAD,
         SLOT_RELEASE,
         SLOT_START,
@@ -344,12 +345,12 @@ public final class AudioProgram {
         }
     }
 
-    /** Final selector binding for thrd/live-7F90 config state. */
+    /** Final applied channel binding from thrd and live 7F90. */
     public static final class ConfigBinding {
         public final String target;
         public final int logicalChannel;
         public final int selector;
-        public final boolean clearWhenOutOfRange;
+        public final int route;
         public final int sourceTrack;
         public final int rawTick;
 
@@ -357,13 +358,13 @@ public final class AudioProgram {
                 String target,
                 int logicalChannel,
                 int selector,
-                boolean clearWhenOutOfRange,
+                int route,
                 int sourceTrack,
                 int rawTick) {
             this.target = target;
             this.logicalChannel = logicalChannel;
             this.selector = selector;
-            this.clearWhenOutOfRange = clearWhenOutOfRange;
+            this.route = route;
             this.sourceTrack = sourceTrack;
             this.rawTick = rawTick;
         }

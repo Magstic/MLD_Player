@@ -51,6 +51,7 @@ public final class AudioRendererAudit {
         auditActiveAdatLiveChannelControls();
         auditSharedLogicalSampledChannelOwners();
         auditSampledRoutes();
+        auditChannelConfigRouting();
         auditAuxiliary3dPlayback();
         auditAuxiliary3dNativeLoops();
         auditFixedAndOutOfRangeRoutes();
@@ -94,6 +95,8 @@ public final class AudioRendererAudit {
         };
         NativeProgram factory = compiler.compile(ftTrackFile(factoryTrack)).getNativeProgram();
         assertFtPcmPrefix("Bundled FT factory auxiliary voice", renderer.render(factory), 4096, 0xD6E92368L);
+        NativeProgram routed = compiler.compile(withThrd(ftTrackFile(factoryTrack), 0, 0, 1)).getNativeProgram();
+        assertFtPcmPrefix("FT auxiliary part keeps the main stereo bus", renderer.render(routed), 4096, 0xD6E92368L);
     }
 
     private static byte[] ftFixture(boolean silent, boolean auxiliary, boolean bulk) throws IOException {
@@ -144,6 +147,19 @@ public final class AudioRendererAudit {
                 .putInt(0x6D656C6F).putInt(13 + size).putShort((short)0)
                 .put(new byte[] {1, 1, 1}).putInt(0x74726163).putInt(size)
                 .put(track).array();
+    }
+
+    private static byte[] withThrd(byte[] bytes, int... payload) {
+        int headerLength = Math.max(3, ByteBuffer.wrap(bytes).getShort(8) & 0xFFFF);
+        int end = 10 + headerLength;
+        int chunkLength = 6 + payload.length;
+        ByteBuffer file = ByteBuffer.allocate(bytes.length + chunkLength);
+        file.put(bytes, 0, end);
+        file.putInt(4, file.capacity() - 8);
+        file.putShort(8, (short)(headerLength + chunkLength));
+        file.putInt(0x74687264).putShort((short)payload.length);
+        for (int value : payload) file.put((byte)value);
+        return file.put(bytes, end, bytes.length - end).array();
     }
 
     private static void ftEvent(DataOutputStream track, int... body) throws IOException {
@@ -1205,6 +1221,94 @@ public final class AudioRendererAudit {
             short sample = (short)((streamed[i * 2] & 0xFF) | (streamed[i * 2 + 1] << 8));
             eq("transport route downmix sample " + i, data[transportStart * 2 + i], sample);
         }
+    }
+
+    private static void auditChannelConfigRouting() throws IOException {
+        MldCompiler compiler = new MldCompiler();
+        AudioRenderer renderer = new AudioRenderer();
+        byte[] adat = adatPayload(0x81, 0x03, 8, 4, 1, repeatedEncoded(4096));
+        byte[] sampledTrack = {
+            0, 0x7F, (byte)0x81, 0,
+            0, 0x7F, 0, 0,
+            40, 0x7F, (byte)0x90, 0x3F,
+            40, (byte)0xFF, (byte)0xDF, 0
+        };
+        byte[] sampledFile = adatFixture('5', 1, adat, null, sampledTrack);
+        NativeProgram sampled = compiler.compile(withThrd(sampledFile, 0xC3, 0, 0x21, 0, 0x27)).getNativeProgram();
+        AudioProgram.AudioAction initial = sampled.audio.executionActions.get(0);
+        eq("first audio thrd selector resolves to its bus", 3, initial.value);
+        StereoPcm samplePcm = renderer.render(sampled);
+        int clearFrame = controlFrame(sampled, 40);
+        assertMonoSignal("thrd routes the first decoded sample to the mono bus",
+                samplePcm.copyInterleavedPcm16(), 0, clearFrame);
+        assertLeftSilentAfter("live selector 31 restores stereo on the active sample", samplePcm, clearFrame);
+
+        byte[] resetTrack = {
+            0, 0x7F, 0, 0,
+            40, (byte)0xFF, (byte)0xBF, 0,
+            5, 0x7F, 0, 0,
+            40, (byte)0xFF, (byte)0xDF, 0
+        };
+        NativeProgram reset = compiler.compile(withThrd(
+                adatFixture('5', 1, adat, null, resetTrack), 0, 0, 0x21)).getNativeProgram();
+        StereoPcm resetPcm = renderer.render(reset);
+        assertSignalInRange("the sampled voice is audible before BF", resetPcm, clearFrame - 128, clearFrame);
+        int restartFrame = controlFrame(reset, 45);
+        assertSilentRange("BF stops the current sampled voice", resetPcm, clearFrame, restartFrame);
+        assertSignalInRange("a new voice uses the cached resource after BF", resetPcm, restartFrame, restartFrame + 128);
+        if (!reset.audio.configBindings.isEmpty()) fail("BF route reset", "startup config reapplied");
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream ft = new DataOutputStream(bytes);
+        ftEvent(ft, 0x92, 0x41, 1, 72, 64);
+        ft.write(new byte[] {
+            0, (byte)0xFF, (byte)0xE3, 0,
+            0, 15, 30,
+            0, 0x7F, (byte)0x90, 2,
+            4, 0x7F, (byte)0x90, 8,
+            0, 16, 15,
+            4, 0x7F, (byte)0x90, 31,
+            72, 15, 22,
+            30, (byte)0xFF, (byte)0xDF, 0
+        });
+        byte[] ftFile = ftTrackFile(bytes.toByteArray());
+        NativeProgram synth = compiler.compile(withThrd(ftFile, 0, 0, 1)).getNativeProgram();
+        int count = 0;
+        for (AudioProgram.AudioAction action : synth.audio.executionActions) {
+            if (action.kind == AudioProgram.ActionKind.SYNTH_ROUTE) count++;
+        }
+        eq("the startup selection, live selection, and clear execute", 3, count);
+        int[] routes = {3, 4, 0};
+        int noteIndex = 0;
+        for (mld.semantic.MelodyProgram.NoteAction note : synth.melody.noteActions) {
+            if (note.noteOn) eq("note-on captures route in stream order", routes[noteIndex++], note.synthRoute);
+        }
+        eq("routed note-on count", routes.length, noteIndex);
+        StereoPcm synthPcm = renderer.render(synth);
+        assertMonoSignal("an active FT note keeps the route selected at note-on",
+                synthPcm.copyInterleavedPcm16(), 3200, 6400);
+        int second = controlFrame(synth, 80);
+        assertSignalInRange("a subsequent FT note still sounds", synthPcm, second, second + 1024);
+        short[] stereo = synthPcm.copyInterleavedPcm16();
+        boolean hasStereo = false;
+        for (int frame = second; frame < second + 1024; frame++) {
+            hasStereo |= stereo[frame * 2] != stereo[frame * 2 + 1];
+        }
+        if (!hasStereo) fail("a later FT note uses the cleared stereo route", "both channels match");
+
+        NativeProgram ignored = compiler.compile(withThrd(ftFile, 0, 0, 31, 0, 1)).getNativeProgram();
+        eqShorts("invalid first thrd selector neither clears nor admits the duplicate",
+                renderer.render(compiler.compile(ftFile).getNativeProgram()).copyInterleavedPcm16(),
+                renderer.render(ignored).copyInterleavedPcm16());
+    }
+
+    private static void assertMonoSignal(String name, short[] pcm, int from, int until) {
+        boolean audible = false;
+        for (int frame = from; frame < until; frame++) {
+            eq(name, pcm[frame * 2], pcm[frame * 2 + 1]);
+            audible |= pcm[frame * 2] != 0;
+        }
+        if (!audible) fail(name, "no audible frames");
     }
 
     private static void auditVoiceStartStateAndTiming() {

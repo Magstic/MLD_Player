@@ -108,7 +108,7 @@ public final class NativeLoopRuntime {
         melody.flushExpired(event.rawTick);
         audio.advance(event.rawTick);
         if (event instanceof NoteEvent) {
-            melody.processNote((NoteEvent) event);
+            melody.processNote((NoteEvent) event, audio);
             order++;
         } else if (event instanceof ResourceEvent) {
             audio.handleResource((ResourceEvent) event, order, melody.voiceMap(), timing);
@@ -155,7 +155,8 @@ public final class NativeLoopRuntime {
                     action.rawTick - rawStart,
                     action.order,
                     action.channel,
-                    action.machinePatchFallback));
+                    action.machinePatchFallback,
+                    action.synthRoute));
         }
         List<MelodyProgram.NativeControl> controls = new ArrayList<MelodyProgram.NativeControl>();
         for (MelodyProgram.NativeControl control : source.controls) {

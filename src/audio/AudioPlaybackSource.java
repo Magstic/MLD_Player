@@ -160,17 +160,19 @@ public final class AudioPlaybackSource {
 
     static final class SynthVoice extends Voice {
         private final int[] samples;
+        private final int route;
 
-        SynthVoice(long startMicros, long startFrame, int frameAlignment, int[] samples, int sampleCount) {
+        SynthVoice(long startMicros, long startFrame, int frameAlignment, int[] samples, int sampleCount, int route) {
             super(startMicros, startFrame, sampleCount / 2, frameAlignment);
             this.samples = Arrays.copyOf(samples, sampleCount);
+            this.route = route;
         }
 
         @Override
         void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
             int sourceOffset = sourceIndex * 2;
             for (int i = 0; i < count; i++, sourceOffset += 2) {
-                buses.add(targetIndex + i, 0, samples[sourceOffset], samples[sourceOffset + 1]);
+                buses.add(targetIndex + i, route, samples[sourceOffset], samples[sourceOffset + 1]);
             }
         }
     }

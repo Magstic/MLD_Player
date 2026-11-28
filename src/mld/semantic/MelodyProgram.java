@@ -49,6 +49,7 @@ public final class MelodyProgram {
         public final int order;
         public final ChannelSnapshot channel;
         public final boolean machinePatchFallback;
+        public final int synthRoute;
 
         NoteAction(
                 boolean noteOn,
@@ -60,7 +61,8 @@ public final class MelodyProgram {
                 int rawTick,
                 int order,
                 ChannelSnapshot channel,
-                boolean machinePatchFallback) {
+                boolean machinePatchFallback,
+                int synthRoute) {
             this.noteOn = noteOn;
             this.sourceTrack = sourceTrack;
             this.sourceVoice = sourceVoice;
@@ -71,6 +73,7 @@ public final class MelodyProgram {
             this.order = order;
             this.channel = channel;
             this.machinePatchFallback = machinePatchFallback;
+            this.synthRoute = synthRoute;
         }
     }
 

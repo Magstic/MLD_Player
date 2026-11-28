@@ -222,6 +222,11 @@ final class AudioState {
         return entries;
     }
 
+    static int configRoute(int selector, boolean live) {
+        if (selector >= 0 && selector < 8) return selector + 2;
+        return live && selector == 31 ? 0 : -1;
+    }
+
     static void handleEvent(
             ResourceEvent resourceEvent,
             List<AudioProgram.ResourceCatalogEntry> resourceCatalog,
@@ -301,7 +306,7 @@ final class AudioState {
                     int localLane = lane + (4 * resourceEvent.trackIndex);
                     if (audioTarget) {
                         logicalChannel = localLane;
-                        channelDispatchEligible = rawSubvalue < 8 || clearWhenOutOfRange;
+                        channelDispatchEligible = configRoute(rawSubvalue, true) >= 0;
                     } else {
                         logicalChannel = resolveVoiceMap(voiceMap, localLane);
                         channelDispatchEligible = logicalChannel >= 0 && logicalChannel < 16;

@@ -381,6 +381,8 @@ Layered families dispatch `0x7F 01/80/81` to audio backend vtable slots `+0x34/+
 
 Selector `31` carries a clear condition when the external config-table count is `31` or lower. A table containing index `31` selects that entry.
 
+The standard eight-entry table maps both targets to routes `2..9`. Synth note-on actions keep the route selected in native event order. The sampled PCM mixer applies live changes to the active routed voices.
+
 All resource-state entries produce zero MIDI messages.
 
 ## Machine-Dependent State Mapping

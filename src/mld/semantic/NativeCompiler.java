@@ -43,7 +43,7 @@ public final class NativeCompiler {
             semanticEnd = Math.max(semanticEnd, event.rawTick);
             if (event instanceof NoteEvent) {
                 semanticEnd = Math.max(
-                        semanticEnd, melody.processNote((NoteEvent) event));
+                        semanticEnd, melody.processNote((NoteEvent) event, audio));
                 order++;
             } else if (event instanceof ResourceEvent) {
                 audio.handleResource((ResourceEvent) event, order, melody.voiceMap(), timingRuntime);

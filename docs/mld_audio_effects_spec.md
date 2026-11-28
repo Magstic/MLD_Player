@@ -356,7 +356,9 @@ Voice contributions accumulate into the selected stereo route with signed 32-bit
 
 ## Routes
 
-For the audio target, `0x7F 90` selectors `0..7` select routes `2..9` in ordinary playback. Selectors `8..30` leave the route unchanged. Selector `31` restores route `0`.
+The standard backend has eight auxiliary route entries. For both synth and audio, `thrd` applies selectors `0..7` at startup. They select routes `2..9`. Live `0x7F 90` selectors `8..30` leave the route unchanged. Live selector `31` restores route `0`.
+
+A synthesizer voice captures its route at note-on. FT auxiliary voices use route `0`. A track-zero `0xBF` stops the active sampled voices and restores the default channel routes.
 
 Handler `0x407` consumes 16 route bytes. For each lane:
 

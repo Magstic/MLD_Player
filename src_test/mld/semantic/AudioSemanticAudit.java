@@ -108,7 +108,8 @@ public final class AudioSemanticAudit {
                 sampledResource.copyEncodedPayload());
 
         AudioProgram.ConfigBinding config = config(audio, "audio", 0);
-        eq("initial config selector remains", 1, config.selector);
+        eq("final config selector", 31, config.selector);
+        eq("final config output route", 0, config.route);
         AudioProgram.ChannelState routed = channel(audio, 0);
         isTrue("audio route known", routed.routeKnown);
         eq("selector31 clears route", 0, routed.route);
@@ -169,7 +170,8 @@ public final class AudioSemanticAudit {
         reset.add(system(2, 2, 0xBD, 0x40));
         NativeProgram resetProgram = compile(emptyDocument(), reset, 2);
         eq("BF restores B0 cache before relative BD", 100, resetProgram.audio.resourceLevel);
-        eq("BF does not invent sampled-global action", 2, resetProgram.audio.actions.size());
+        eq("BF adds one sampled route reset", 3, resetProgram.audio.actions.size());
+        same("BF action kind", AudioProgram.ActionKind.CHANNEL_ROUTE_RESET, resetProgram.audio.actions.get(1).kind);
     }
 
     private static void auditMachineAudioProfiles() {

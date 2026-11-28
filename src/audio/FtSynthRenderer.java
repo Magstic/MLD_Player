@@ -323,7 +323,8 @@ final class FtSynthRenderer {
         FtSynthVoice synth = new FtSynthVoice(patch, synthKey, lane.tuning(aux), lane.modulation);
         applyGain(synth, lane, lane.velocity(note.velocity, key, percussion));
         if (active.size() == MAX_VOICES) rendered.add(active.remove(0).freeze());
-        active.add(new Voice(frame, micros, channel, key, note.velocity, percussion, tone, lane.modulation, synth));
+        int route = aux == null ? note.synthRoute : 0;
+        active.add(new Voice(frame, micros, channel, key, note.velocity, percussion, tone, lane.modulation, synth, route));
         if (aux == null) replacedNoteOrders.add(note.order);
         return false;
     }
@@ -569,6 +570,7 @@ final class FtSynthRenderer {
         final boolean percussion;
         final int tone;
         final FtSynthVoice synth;
+        final int route;
         int modulation;
         boolean held;
         boolean released;
@@ -576,7 +578,7 @@ final class FtSynthRenderer {
         int length;
 
         Voice(long frame, long micros, int channel, int key, int velocity, boolean percussion,
-                int tone, int modulation, FtSynthVoice synth) {
+                int tone, int modulation, FtSynthVoice synth, int route) {
             this.frame = frame;
             this.micros = micros;
             this.channel = channel;
@@ -586,6 +588,7 @@ final class FtSynthRenderer {
             this.tone = tone;
             this.modulation = modulation;
             this.synth = synth;
+            this.route = route;
         }
 
         void release(boolean forced) {
@@ -605,7 +608,7 @@ final class FtSynthRenderer {
         }
 
         AudioPlaybackSource.Voice freeze() {
-            return new AudioPlaybackSource.SynthVoice(micros, frame, BLOCK, buffer, length);
+            return new AudioPlaybackSource.SynthVoice(micros, frame, BLOCK, buffer, length, route);
         }
     }
 }
