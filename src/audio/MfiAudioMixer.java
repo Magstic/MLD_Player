@@ -98,12 +98,26 @@ public final class MfiAudioMixer {
         private static final float AUX_GAIN = 0x1.6a09e6p-1f;
         private final int[] left;
         private final int[] right;
-        private final int[][] auxiliary = new int[8][];
+        private final int[][] auxiliary = new int[Auxiliary3dTimeline.SOURCE_COUNT][];
         private boolean hasAuxiliary;
+        private Auxiliary3dTimeline.Gains[][] spatial;
+        private int spatialFrameOffset;
 
         Buses(int frames) {
             left = new int[frames];
             right = new int[frames];
+        }
+
+        void positionAuxiliary(Auxiliary3dTimeline timeline, long firstFrame, long seekMicros) {
+            if (!hasAuxiliary) return;
+            int blockSize = Auxiliary3dTimeline.BLOCK_FRAMES;
+            spatialFrameOffset = (int)(firstFrame % blockSize);
+            int blocks = (int)((spatialFrameOffset + (long)left.length - 1L) / blockSize) + 1;
+            spatial = new Auxiliary3dTimeline.Gains[blocks][auxiliary.length];
+            long firstBlock = firstFrame / blockSize;
+            for (int i = 0; i < blocks; i++) {
+                timeline.gainsAt(firstBlock + i, seekMicros, spatial[i]);
+            }
         }
 
         void add(int frame, int route, int mixedLeft, int mixedRight) {
@@ -126,29 +140,47 @@ public final class MfiAudioMixer {
             int rightBus = right[frame] << 2;
             if (!hasAuxiliary) return pack(leftBus, rightBus);
 
+            Auxiliary3dTimeline.Gains[] positions = spatial == null ? null
+                    : spatial[(spatialFrameOffset + frame) / Auxiliary3dTimeline.BLOCK_FRAMES];
             double l = leftBus;
             float r = rightBus;
             // The native loop is unrolled by four buses. Match its binary32 spills.
             for (int bus = 0; bus < auxiliary.length; bus += 4) {
-                double a = contribution(bus, frame);
-                double b = contribution(bus + 1, frame);
-                double c = contribution(bus + 2, frame);
-                double d = contribution(bus + 3, frame);
+                double a = contribution(bus, frame, positions);
+                double b = contribution(bus + 1, frame, positions);
+                double c = contribution(bus + 2, frame, positions);
+                double d = contribution(bus + 3, frame, positions);
                 float leftAfterB = (float)((l + a) + b);
                 double rightAfterB = ((double)r + (float)a) + b;
                 l = (double)(float)(leftAfterB + c) + d;
                 r = (float)((double)(float)(rightAfterB + c) + (float)d);
             }
-            return pack((int)(long)l, (int)(long)r);
+            int mixed = pack((int)(long)l, (int)(long)r);
+            if (positions == null) return mixed;
+            double mixedLeft = (short)mixed;
+            double mixedRight = (short)(mixed >>> 16);
+            for (int bus = 0; bus < positions.length; bus++) {
+                Auxiliary3dTimeline.Gains position = positions[bus];
+                if (position == null || auxiliary[bus] == null) continue;
+                int mono = clamp((auxiliary[bus][frame] << 2) >> 8, -32767, 32767);
+                mixedLeft += mono * position.left;
+                mixedRight += mono * position.right;
+            }
+            return packSamples((int)mixedLeft, (int)mixedRight);
         }
 
-        private strictfp double contribution(int bus, int frame) {
-            return auxiliary[bus] == null ? 0.0 : (auxiliary[bus][frame] << 2) * (double)AUX_GAIN;
+        private strictfp double contribution(int bus, int frame, Auxiliary3dTimeline.Gains[] positions) {
+            return auxiliary[bus] == null || (positions != null && positions[bus] != null)
+                    ? 0.0 : (auxiliary[bus][frame] << 2) * (double)AUX_GAIN;
         }
 
         private static int pack(int leftBus, int rightBus) {
-            int l = clamp(leftBus >> 8, -32767, 32767);
-            int r = clamp(rightBus >> 8, -32767, 32767);
+            return packSamples(leftBus >> 8, rightBus >> 8);
+        }
+
+        private static int packSamples(int left, int right) {
+            int l = clamp(left, -32767, 32767);
+            int r = clamp(right, -32767, 32767);
             return (l & 0xFFFF) | (r << 16);
         }
     }

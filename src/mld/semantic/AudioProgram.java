@@ -519,7 +519,7 @@ public final class AudioProgram {
         public final int valueLow6;
         public final int value2x;
         public final int rawSubvalue;
-        public final int auxiliary3dLow5;
+        public final int auxiliary3dSourceIndex;
         public final int auxiliary3dDistanceRaw;
         public final int auxiliary3dAngleA;
         public final int auxiliary3dAngleB;
@@ -550,7 +550,7 @@ public final class AudioProgram {
                 boolean channelDispatchEligible,
                 boolean clearWhenOutOfRange,
                 boolean auxiliary3dDispatchCandidate,
-                int auxiliary3dLow5,
+                int auxiliary3dSourceIndex,
                 int auxiliary3dDistanceRaw,
                 int auxiliary3dAngleA,
                 int auxiliary3dAngleB,
@@ -574,7 +574,7 @@ public final class AudioProgram {
             this.channelDispatchEligible = channelDispatchEligible;
             this.clearWhenOutOfRange = clearWhenOutOfRange;
             this.auxiliary3dDispatchCandidate = auxiliary3dDispatchCandidate;
-            this.auxiliary3dLow5 = auxiliary3dLow5;
+            this.auxiliary3dSourceIndex = auxiliary3dSourceIndex;
             this.auxiliary3dDistanceRaw = auxiliary3dDistanceRaw;
             this.auxiliary3dAngleA = auxiliary3dAngleA;
             this.auxiliary3dAngleB = auxiliary3dAngleB;

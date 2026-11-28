@@ -380,7 +380,7 @@ Route `0` exports left and right buses shifted left 2 bits. Each route `2..9` ex
 
 First six body bytes:
 
-- byte `0` low5: helper argument
+- byte `0` low5: zero-based 3D source index
 - byte `1`: raw distance
 - byte `2`: angle-A input
 - byte `3`: angle-B input
@@ -403,6 +403,14 @@ scaledDistance = min(255, truncTowardZero(distanceScale * byte1 / 128))
 The standard layered `3DDISTANCE` default is `128`.
 
 Duration uses the active event-order tempo/timebase state.
+
+The 3D callback dispatches when the source index is below the configured source count. Its route is `sourceIndex + 2`.
+
+The positional output maps radius `scaledDistance * 0.05` and the two angles to Cartesian coordinates. The target is `r × (sin(A) cos(B), sin(B), cos(A) cos(B))`.
+
+The output updates positions every 4096 frames. The move advances on the block after dispatch and uses `truncTowardZero((durationMs * sampleRate) / 4096000) + 1` steps with a signed 32-bit product. A replacement move starts at the prior target. The final step sets the target exactly and clears velocity.
+
+The PCM renderer uses eight mono auxiliary buses, the default distance scale, and stereo position and distance gains. It clamps attenuation distance to `[0.6, 12.75]`. Other buses use the ordinary downmix. Position moves with a nonpositive step count after integer wrap are omitted. Device Doppler and speaker virtualization are outside the PCM projection.
 
 `0x7F F1..FF` consume their BE16-length bodies and perform no runtime action in the five examined families.
 

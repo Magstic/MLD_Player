@@ -244,7 +244,7 @@ final class AudioState {
         boolean channelDispatchEligible = false;
         boolean clearWhenOutOfRange = false;
         boolean auxiliary3dDispatchCandidate = false;
-        int auxiliary3dLow5 = -1;
+        int auxiliary3dSourceIndex = -1;
         int auxiliary3dDistanceRaw = -1;
         int auxiliary3dAngleA = -1;
         int auxiliary3dAngleB = -1;
@@ -312,7 +312,7 @@ final class AudioState {
                 target = "3d";
                 if (resourceEvent.trackIndex == 0 && resourceEvent.bodyLength() >= 6) {
                     auxiliary3dDispatchCandidate = true;
-                    auxiliary3dLow5 = resourceEvent.bodyByte(0) & 0x1F;
+                    auxiliary3dSourceIndex = resourceEvent.bodyByte(0) & 0x1F;
                     auxiliary3dDistanceRaw = resourceEvent.bodyByte(1);
                     auxiliary3dAngleA = decodeAuxiliary3dAngleA(resourceEvent.bodyByte(2));
                     auxiliary3dAngleB = decodeAuxiliary3dAngleB(resourceEvent.bodyByte(3));
@@ -344,7 +344,7 @@ final class AudioState {
                 channelDispatchEligible,
                 clearWhenOutOfRange,
                 auxiliary3dDispatchCandidate,
-                auxiliary3dLow5,
+                auxiliary3dSourceIndex,
                 auxiliary3dDistanceRaw,
                 auxiliary3dAngleA,
                 auxiliary3dAngleB,

@@ -55,7 +55,7 @@ public final class ResourceLongFormSemanticsAudit {
         eqText("7FF0 target", "3d", state.target);
         eq("7FF0 lane is not decoded", -1, state.lane);
         isTrue("7FF0 MLD dispatch candidate", state.auxiliary3dDispatchCandidate);
-        eq("7FF0 low5 helper argument", 5, state.auxiliary3dLow5);
+        eq("7FF0 auxiliary source index", 5, state.auxiliary3dSourceIndex);
         eq("7FF0 raw distance", 64, state.auxiliary3dDistanceRaw);
         eq("7FF0 angle A", 183, state.auxiliary3dAngleA);
         eq("7FF0 angle B", 0, state.auxiliary3dAngleB);
@@ -70,7 +70,7 @@ public final class ResourceLongFormSemanticsAudit {
         NativeProgram program = compile(events, 1);
         isFalse("7FF0 track1 dispatch gate", program.audio.resourceEvents.get(0).auxiliary3dDispatchCandidate);
         isFalse("7FF0 short payload dispatch gate", program.audio.resourceEvents.get(1).auxiliary3dDispatchCandidate);
-        eq("7FF0 gated track has no semantic low5", -1, program.audio.resourceEvents.get(0).auxiliary3dLow5);
+        eq("7FF0 gated track has no auxiliary source", -1, program.audio.resourceEvents.get(0).auxiliary3dSourceIndex);
         eq("7FF0 gated short payload has no duration", -1, program.audio.resourceEvents.get(1).auxiliary3dDurationRaw);
     }
 

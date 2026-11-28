@@ -70,7 +70,25 @@ public final class NativeLoopPlan {
         for (AudioProgram.AudioAction action : next.program.audio.executionActions) {
             nextActions.add(actionSignature(action, next.localTiming.rawTickToMicros(action.rawTick)));
         }
-        return proofActions.equals(nextActions);
+        return proofActions.equals(nextActions)
+                && auxiliary3dSignature(program.audio.resourceEvents, program.timing,
+                        region.parserCycleStartRawTick, region.parserCycleEndRawTick, 0)
+                        .equals(auxiliary3dSignature(next.program.audio.resourceEvents, next.localTiming,
+                                next.rawStartTick, next.rawEndTick, next.rawStartTick));
+    }
+
+    private static List<String> auxiliary3dSignature(
+            List<AudioProgram.ResourceEventState> events, TimingModel timing, int start, int end,
+            int timingOffset) {
+        List<String> signature = new ArrayList<String>();
+        for (AudioProgram.ResourceEventState event : events) {
+            if (!event.auxiliary3dDispatchCandidate || event.rawTick < start || event.rawTick >= end) continue;
+            long micros = timing.rawIntervalToMicros(start - timingOffset, event.rawTick - timingOffset);
+            signature.add(micros + "|" + event.auxiliary3dSourceIndex + "|" + event.auxiliary3dDistanceRaw
+                    + "|" + event.auxiliary3dAngleA + "|" + event.auxiliary3dAngleB
+                    + "|" + event.auxiliary3dDurationMs);
+        }
+        return signature;
     }
 
     private static String actionSignature(AudioProgram.AudioAction action, long phaseMicros) {

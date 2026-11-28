@@ -123,6 +123,12 @@ public final class AudioRenderer {
         for (AudioProgram.AudioAction action : program.audio.executionActions) {
             sampled.apply(action, AudioPlaybackSource.playbackMicrosAt(program, action.rawTick));
         }
+        Auxiliary3dTimeline spatial = new Auxiliary3dTimeline();
+        for (AudioProgram.ResourceEventState event : program.audio.resourceEvents) {
+            if (event.auxiliary3dDispatchCandidate) {
+                spatial.add(event, AudioPlaybackSource.playbackMicrosAt(program, event.rawTick));
+            }
+        }
         List<AudioPlaybackSource.Voice> voices = sampled.freeze();
         Set<Integer> replacedNoteOrders = includeSynth
                 ? FtSynthRenderer.render(program, voices) : Collections.emptySet();
@@ -140,6 +146,7 @@ public final class AudioRenderer {
                 loopEndMicros,
                 voices,
                 replacedNoteOrders,
+                spatial.isEmpty() ? null : spatial,
                 continueSamples ? program : null);
     }
 

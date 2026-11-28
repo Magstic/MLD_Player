@@ -20,6 +20,7 @@ public final class AudioPlaybackSource {
     private final List<Voice> voices;
     private final Set<Integer> replacedNoteOrders;
     private final long linearFrameCount;
+    private final Auxiliary3dTimeline spatial;
     private final NativeProgram continuingSampledProgram;
 
     AudioPlaybackSource(
@@ -29,12 +30,14 @@ public final class AudioPlaybackSource {
             long loopEndMicros,
             List<Voice> voices,
             Set<Integer> replacedNoteOrders,
+            Auxiliary3dTimeline spatial,
             NativeProgram continuingSampledProgram) {
         this.loop = loop;
         this.loopStartMicros = Math.max(0L, loopStartMicros);
         this.loopEndMicros = Math.max(this.loopStartMicros + 1L, loopEndMicros);
         this.voices = Collections.unmodifiableList(new ArrayList<Voice>(voices));
         this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
+        this.spatial = spatial;
         this.continuingSampledProgram = continuingSampledProgram;
         long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
@@ -68,6 +71,7 @@ public final class AudioPlaybackSource {
         for (Voice voice : voices) {
             mixVoice(buses, 0L, frames, voice, voice.startFrame);
         }
+        if (spatial != null) buses.positionAuxiliary(spatial, 0L, 0L);
         short[] interleaved = new short[frames * 2];
         for (int frame = 0; frame < frames; frame++) {
             int pcm = buses.pcmFrame(frame);
@@ -87,6 +91,7 @@ public final class AudioPlaybackSource {
                 requestedLoopCount,
                 Math.max(1L, wholePassMicros),
                 linearFrameCount,
+                spatial,
                 continuingSampledProgram == null ? null : new NativeSampledLoop(continuingSampledProgram));
     }
 

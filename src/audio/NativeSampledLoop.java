@@ -13,7 +13,10 @@ final class NativeSampledLoop {
     private NativeLoopRuntime runtime;
     private NativeLoopRuntime.Cycle cycle;
     private List<AudioProgram.AudioAction> actions;
+    private List<AudioProgram.ResourceEventState> resourceEvents;
+    private Auxiliary3dTimeline spatial;
     private int actionIndex;
+    private int resourceEventIndex;
     private long previousWindowStart;
     private long nextCycleMicros;
 
@@ -25,10 +28,12 @@ final class NativeSampledLoop {
     synchronized void mix(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
         if (start < previousWindowStart) reset();
         previousWindowStart = start;
+        collectSpatialEvents(end);
         while (true) {
             if (actionIndex == actions.size()) {
                 if (frameAt(nextCycleMicros) >= end) break;
                 advanceCycle();
+                collectSpatialEvents(end);
                 continue;
             }
             AudioProgram.AudioAction action = actions.get(actionIndex);
@@ -46,6 +51,23 @@ final class NativeSampledLoop {
         }
         scheduler.discardBefore(start);
         scheduler.mix(buses, start, end, firstVoiceMicros);
+        if (!spatial.isEmpty()) {
+            spatial.discardBefore(start);
+            buses.positionAuxiliary(spatial, start, firstVoiceMicros);
+        }
+    }
+
+    private void collectSpatialEvents(long end) {
+        while (resourceEventIndex < resourceEvents.size()) {
+            AudioProgram.ResourceEventState event = resourceEvents.get(resourceEventIndex);
+            if (event.auxiliary3dDispatchCandidate) {
+                long micros = cycle == null ? actionMicros(event.rawTick)
+                        : cycle.transportMicrosAtRawTick(event.rawTick);
+                if (frameAt(micros) >= end) break;
+                spatial.add(event, micros);
+            }
+            resourceEventIndex++;
+        }
     }
 
     private void reset() {
@@ -53,7 +75,10 @@ final class NativeSampledLoop {
         runtime = null;
         cycle = null;
         actions = program.audio.executionActions;
+        resourceEvents = program.audio.resourceEvents;
+        spatial = new Auxiliary3dTimeline();
         actionIndex = 0;
+        resourceEventIndex = 0;
         previousWindowStart = 0L;
         nextCycleMicros = program.nativeLoop.initialEndMicros();
     }
@@ -69,7 +94,9 @@ final class NativeSampledLoop {
         }
         cycle = next;
         actions = cycle.program.audio.executionActions;
+        resourceEvents = cycle.program.audio.resourceEvents;
         actionIndex = 0;
+        resourceEventIndex = 0;
         nextCycleMicros = cycle.transportEndMicros;
     }
 

@@ -51,6 +51,8 @@ public final class AudioRendererAudit {
         auditActiveAdatLiveChannelControls();
         auditSharedLogicalSampledChannelOwners();
         auditSampledRoutes();
+        auditAuxiliary3dPlayback();
+        auditAuxiliary3dNativeLoops();
         auditFixedAndOutOfRangeRoutes();
         auditMachineDurationLimit();
         auditZeroDurationSampledStart();
@@ -1227,6 +1229,95 @@ public final class AudioRendererAudit {
                 Arrays.copyOfRange(pcm, 1300, 1308));
     }
 
+    private static void auditAuxiliary3dPlayback() throws IOException {
+        byte[] adat = adatPayload(0x81, 0x03, 8, 4, 1, repeatedEncoded(8192));
+        byte[] track = {
+            0, 0x7F, (byte)0x90, 0x21,
+            0, 0x7F, 0, 0,
+            0, 0x7F, (byte)0xF0, 0, 6, (byte)0xE1, 64, (byte)158, (byte)128, 0, 100,
+            20, 0x7F, (byte)0xF0, 0, 6, 1, 64, 98, (byte)128, 0, 100,
+            120, (byte)0xFF, (byte)0xDF, 0
+        };
+        AudioRenderer renderer = new AudioRenderer();
+        MldCompiler compiler = new MldCompiler();
+        NativeProgram moving = compiler.compile(adatFixture('5', 1, adat, null, track)).getNativeProgram();
+        AudioPlaybackSource source = renderer.preparePlayback(moving);
+        short[] pcm = source.renderLinear().copyInterleavedPcm16();
+        int block = Auxiliary3dTimeline.BLOCK_FRAMES;
+
+        track[13] = 8;
+        track[24] = 8;
+        NativeProgram outOfRange = compiler.compile(adatFixture('5', 1, adat, null, track)).getNativeProgram();
+        short[] ordinary = renderer.render(outOfRange).copyInterleavedPcm16();
+        eqShorts("3D motion first affects the following native output block",
+                Arrays.copyOf(ordinary, block * 2), Arrays.copyOf(pcm, block * 2));
+        eq("3D rightward target keeps the first left block silent", 0, blockPeak(pcm, block, 0));
+        if (blockPeak(pcm, block, 1) < 100 || blockPeak(ordinary, block, 0) < 100) {
+            fail("3D routed signal", "expected both an audible route and a rightward position");
+        }
+        eq("3D retarget starts at the previous right-hand target", 0, blockPeak(pcm, block * 2, 0));
+        eq("3D far left target", 0, blockPeak(pcm, block * 9, 1));
+        int farLeft = blockPeak(pcm, block * 9, 0);
+        if (farLeft < 100 || farLeft * 3 >= blockPeak(ordinary, block * 9, 0)) {
+            fail("3D distance attenuation", "expected an audible attenuated far-left block");
+        }
+
+        track[3] = 0x20;
+        track[13] = 1;
+        track[24] = 1;
+        NativeProgram otherSource = compiler.compile(adatFixture('5', 1, adat, null, track)).getNativeProgram();
+        eqShorts("3D moves only its selected auxiliary bus",
+                ordinary, renderer.render(otherSource).copyInterleavedPcm16());
+
+        AudioPcmTimeline transport = source.forTransport(0, source.getLinearDurationMicros());
+        for (int at = block - 17; at < block * 10; at += 509) {
+            ByteBuffer window = ByteBuffer.wrap(transport.renderFrames(at, 509)).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < 1018; i++) {
+                eq("3D transport preserves PCM across block windows", pcm[at * 2 + i], window.getShort());
+            }
+        }
+    }
+
+    private static int blockPeak(short[] pcm, int frame, int channel) {
+        int end = (frame + Auxiliary3dTimeline.BLOCK_FRAMES) * 2;
+        int peak = 0;
+        for (int i = frame * 2 + channel; i < end; i += 2) {
+            peak = Math.max(peak, Math.abs((int)pcm[i]));
+        }
+        return peak;
+    }
+
+    private static void auditAuxiliary3dNativeLoops() {
+        byte[] encoded = repeatedEncoded(8192);
+        MldDocument adat = activeAdatDocument(8, 4, 1, encoded);
+        AudioRenderer renderer = new AudioRenderer();
+        for (boolean evolving : new boolean[] {false, true}) {
+            List<TrackEvent> events = new ArrayList<TrackEvent>();
+            events.add(resource(0, 0, 0x90, 0x21));
+            events.add(resource(1, 0, 0x00, 0x00));
+            events.add(system(2, 10, 0xDD, 0x00));
+            events.add(resource(3, 14, 0xF0, 1, 64, 158, 128, 0, 40));
+            if (evolving) events.add(system(4, 15, 0xBC, 0x3E));
+            events.add(resource(5, 33, 0xF0, 1, 64, 98, 128, 0, 40));
+            events.add(system(6, 42, 0xDD, 0x01));
+            NativeProgram infinite = compile(adat, events, 42);
+            eq("3D loop timing path", evolving ? 0 : 1,
+                    infinite.nativeLoop.isPcmTemplatePeriodic(infinite) ? 1 : 0);
+            AudioPlaybackSource source = renderer.preparePlayback(infinite);
+            AudioPcmTimeline transport = source.forTransport(0, source.getLinearDurationMicros());
+
+            events.set(events.size() - 1, system(6, 42, 0xDD, 0x15));
+            short[] finite = renderer.render(compile(adat, events, 42)).copyInterleavedPcm16();
+            for (int start = 0; start < 48000; start += 1051) {
+                ByteBuffer window = ByteBuffer.wrap(transport.renderFrames(start, 1051))
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i < 2102; i++) {
+                    eq("3D continues on the native loop clock", finite[start * 2 + i], window.getShort());
+                }
+            }
+        }
+    }
+
 
     private static void auditMachineDurationLimit() {
         byte[] encoded = new byte[] {0x12, 0x34, 0x56, 0x78, (byte)0x9A};
@@ -1544,6 +1635,7 @@ public final class AudioRendererAudit {
                 -1,
                 78740L,
                 1L,
+                null,
                 null);
         long expected = (78740L * 1000L * 16000L) / 1000000L;
         eqLong("fractional frame pass 1000", expected,

@@ -16,6 +16,7 @@ public final class AudioPcmTimeline {
     private final long linearFrameCount;
     private final boolean infinite;
     private final long totalFrames;
+    private final Auxiliary3dTimeline spatial;
     private final NativeSampledLoop continuingSamples;
 
     AudioPcmTimeline(
@@ -27,6 +28,7 @@ public final class AudioPcmTimeline {
             int requestedWholeLoopCount,
             long wholePassMicros,
             long linearFrameCount,
+            Auxiliary3dTimeline spatial,
             NativeSampledLoop continuingSamples) {
         this.sampleRate = sampleRate;
         this.voices = voices;
@@ -41,6 +43,15 @@ public final class AudioPcmTimeline {
         this.infinite = nativeInfiniteLoop || requestedWholeLoopCount < 0;
         this.totalFrames = infinite ? Long.MAX_VALUE : finiteTotalFrames();
         this.continuingSamples = continuingSamples;
+        if (spatial == null || continuingSamples != null) {
+            this.spatial = null;
+        } else if (nativeInfiniteLoop) {
+            this.spatial = spatial.repeating(this.loopStartMicros, loopBodyMicros, -1);
+        } else if (requestedWholeLoopCount != 0) {
+            this.spatial = spatial.repeating(0L, this.wholePassMicros, totalWholePasses);
+        } else {
+            this.spatial = spatial;
+        }
     }
 
     public int getSampleRate() { return sampleRate; }
@@ -66,6 +77,7 @@ public final class AudioPcmTimeline {
             for (AudioPlaybackSource.Voice voice : voices) {
                 mixVoiceInstances(buses, transportStartFrame, chunkEnd, voice, firstStartMicros);
             }
+            if (spatial != null) buses.positionAuxiliary(spatial, transportStartFrame, firstStartMicros);
         }
         return AudioPlaybackSource.interleavedBytes(buses, frames);
     }

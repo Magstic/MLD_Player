@@ -557,7 +557,7 @@ Body fields:
 
 | Offset | Field |
 | --- | --- |
-| `0` low5 | helper argument; unused by all five runtime families |
+| `0` low5 | zero-based 3D source index |
 | `1` | raw 3D distance input |
 | `2` | angle-A input |
 | `3` | angle-B input |
@@ -568,7 +568,7 @@ Distance processing:
 - distance scale is backend-owned
 - the layered plugin reads `3DDISTANCE`; its default value is `128`
 - `scaledDistance = min(255, truncTowardZero(distanceScale * byte1 / 128))`
-- callback dispatch requires `scaledDistance < config_table_count` and an installed 3D callback
+- callback dispatch requires `sourceIndex < config_table_count` and an installed 3D callback
 
 Angle processing:
 
@@ -589,12 +589,14 @@ The 3D callback receives a `0x28`-byte record:
 | Offset | Value |
 | --- | --- |
 | `0x00` | `0x28` |
-| `0x04` | `scaledDistance + 2` |
+| `0x04` | sampled route `sourceIndex + 2` |
 | `0x08` | backend timing/value query result |
 | `0x0C` | `durationMs` |
 | `0x10` | double `scaledDistance * 0.05` |
 | `0x18` | double `angleA` |
 | `0x20` | double `angleB` |
+
+The 3D output uses mono auxiliary buses for routes `2..9`. Distance controls the position independently of the source index.
 
 `0x7F F1..FF` consume their BE16-length bodies and have no runtime action in all five runtime families.
 
