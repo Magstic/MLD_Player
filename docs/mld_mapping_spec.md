@@ -385,7 +385,7 @@ All resource-state entries produce zero MIDI messages.
 
 ## Machine-Dependent State Mapping
 
-`0xFF 0xFF` machine-dependent payloads produce zero MIDI messages.
+`31 10` dispatch code `12` projects synth sustain to CC64 on its packed logical channel. Values below `0x40` emit `0`. Values from `0x40` emit `127`.
 
 The bridge preserves:
 
@@ -398,19 +398,20 @@ The bridge preserves:
 - compact control opcode fields
 - `31 10` second-stage dispatch code and delegated handler ID
 - 16-lane route classes for `11 01 F2 07`
-- synth request type, subtype, forwarded payload offset, and layered-normal/layered-ft downstream action class
+- synth request subtype, forwarded bytes, normal-synth patch registrations and FT command operands
 - layered and monolithic native-effect class
 
 Descriptor matching follows the native ordered profile. Raw aliases that resolve to one handler normalize to the same family. Later duplicate descriptors remain unreachable under first-match dispatch.
 
-Machine-dependent audio payloads stay outside the MIDI note/controller stream. Slot loads, backend starts, route state, synth request state, and branch-owned audio resources remain native-side state.
+Machine-dependent audio payloads stay outside the MIDI note/controller stream. Registered normal-synth patches and FT waveforms, patch parameters and auxiliary voices remain native-side data. MIDI uses the ordinary patch projection for those sounds.
 
 ## Non-Sounding Families
 
 The following families produce no sounding MIDI:
 
 - `0x7F` resource events
-- `0xFF F0..FF` machine-dependent events
+- `0xFF F0..FE` long envelopes
+- `0xFF FF` machine-dependent events other than synth sustain
 - cue / nop / end markers
 
 These families remain in the parsed timeline and decoded event model.

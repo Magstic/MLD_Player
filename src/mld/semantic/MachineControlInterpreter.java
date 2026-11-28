@@ -144,13 +144,7 @@ final class MachineControlInterpreter {
                     -1, code, value, true);
         }
         if (code == 12) {
-            if (!MachineAudioSupport.has(payload, offset + 1, 1)) {
-                MachineAudioSupport.truncated(event, match, diagnostics, "mixed slot-control operand");
-                return null;
-            }
-            return controlAction(
-                    event, match, order, AudioProgram.ActionKind.SLOT_CONTROL, logicalChannel,
-                    -1, code, MachineAudioSupport.u8(payload, offset + 1), true);
+            MachineAudioSupport.truncated(event, match, diagnostics, "mixed synth sustain operand");
         }
         return null;
     }

@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import mld.decode.NoteEvent;
 import mld.decode.SystemEvent;
@@ -31,11 +32,15 @@ final class MelodyState {
     private static final String PATH_PATCH = "patch";
     private static final String PATH_GLOBAL = "global";
     private static final String PATH_VOICE = "voice_assignment";
+    private static final String PATH_SUSTAIN = "sustain";
     private final List<MelodyProgram.NativeNote> notes = new ArrayList<MelodyProgram.NativeNote>();
     private final List<MelodyProgram.NoteAction> noteActions = new ArrayList<MelodyProgram.NoteAction>();
     private final List<MelodyProgram.GateSchedule> gateSchedules = new ArrayList<MelodyProgram.GateSchedule>();
     private final List<MelodyProgram.NativeControl> controls = new ArrayList<MelodyProgram.NativeControl>();
     private final List<MelodyProgram.UnmappedControl> unmappedControls = new ArrayList<MelodyProgram.UnmappedControl>();
+    private final List<MachineSynthCommand> machineSynthCommands = new ArrayList<MachineSynthCommand>();
+    private final Set<Integer> machinePatchRegistry = new TreeSet<Integer>();
+    private final FtWaveformTable ftWaveforms = new FtWaveformTable();
     private final Map<Integer, ActiveNote> activeNotes = new LinkedHashMap<Integer, ActiveNote>();
     private ChannelState[] channels = createChannelStates();
     private final int[] voiceMap;
@@ -81,6 +86,9 @@ final class MelodyState {
             return rawEnd;
         }
         int order = nextOrder++;
+        MelodyProgram.ChannelSnapshot channel = snapshot(ch);
+        boolean machinePatchFallback = machinePatchRegistry.contains(
+                MachineSynthCommand.PatchRegistration.key(channel.nativeKind, channel.nativeValue, nativeNote));
         activeNotes.put(
                 key,
                 new ActiveNote(
@@ -93,12 +101,33 @@ final class MelodyState {
                         e.rawTick,
                         rawEnd,
                         order,
-                        snapshot(ch),
-                        sounding));
+                        channel,
+                        sounding,
+                        machinePatchFallback));
         if (sounding) {
             noteActions.add(activeNotes.get(key).toAction(true, e.rawTick, order));
         }
         return rawEnd;
+    }
+
+    void processMachine(MachineSynthCommand command) {
+        machineSynthCommands.add(command);
+        if (command.sustainValue >= 0) {
+            controls.add(new MelodyProgram.NativeControl(
+                    command.sourceTrack, 0xFF, "machine_synth_sustain", command.rawTick,
+                    command.logicalChannel, command.sustainValue, -1, masterVolume,
+                    PATH_SUSTAIN, false, false, 0, nextOrder++, null));
+            return;
+        }
+        for (MachineSynthCommand.PatchRegistration patch : command.normalPatches) {
+            if (patch.register) machinePatchRegistry.add(patch.key());
+            else machinePatchRegistry.remove(patch.key());
+        }
+        ftWaveforms.apply(command);
+        if (!command.normalPatches.isEmpty() || command.ftEffect != MachineSynthCommand.FtEffect.NONE) {
+            warn("machine_synth_backend",
+                    "Machine-dependent synthesizer patches and auxiliary voices require the native synth backend.");
+        }
     }
 
     void processSystem(SystemEvent e) {
@@ -228,6 +257,8 @@ final class MelodyState {
                 gateSchedules,
                 controls,
                 unmappedControls,
+                machineSynthCommands,
+                ftWaveforms.completedWaveforms(),
                 voiceMap);
     }
 
@@ -238,6 +269,7 @@ final class MelodyState {
         gateSchedules.clear();
         controls.clear();
         unmappedControls.clear();
+        machineSynthCommands.clear();
         return result;
     }
 
@@ -248,6 +280,8 @@ final class MelodyState {
     String runtimeFingerprint(int rawOrigin) {
         StringBuilder out = new StringBuilder();
         out.append(masterVolume).append('|');
+        for (Integer patch : machinePatchRegistry) out.append(patch).append(',');
+        out.append('|');
         for (int value : voiceMap) out.append(value).append(',');
         out.append('|');
         for (ChannelState channel : channels) {
@@ -275,7 +309,8 @@ final class MelodyState {
                     .append(note.rawStartTick - rawOrigin).append(',')
                     .append(note.rawEndTick - rawOrigin).append(',')
                     .append(note.velocity).append(',')
-                    .append(note.sounding ? 1 : 0).append(',');
+                    .append(note.sounding ? 1 : 0).append(',')
+                    .append(note.machinePatchFallback ? 1 : 0).append(',');
             appendSnapshot(out, note.channel).append(';');
         }
         return out.toString();
@@ -576,8 +611,10 @@ final class MelodyState {
         final int order;
         final MelodyProgram.ChannelSnapshot channel;
         final boolean sounding;
+        final boolean machinePatchFallback;
 
-        ActiveNote(int a, int b, int c, int d, int e, int f, int g, int h, int i, MelodyProgram.ChannelSnapshot j, boolean k) {
+        ActiveNote(int a, int b, int c, int d, int e, int f, int g, int h, int i,
+                MelodyProgram.ChannelSnapshot j, boolean k, boolean machinePatchFallback) {
             sourceTrack = a;
             sourceVoice = b;
             logicalChannel = c;
@@ -589,14 +626,17 @@ final class MelodyState {
             order = i;
             channel = j;
             sounding = k;
+            this.machinePatchFallback = machinePatchFallback;
         }
 
         ActiveNote refreshGate(int end) {
-            return new ActiveNote(sourceTrack, sourceVoice, logicalChannel, nativeNote, pitchOffset, velocity, rawStartTick, end, order, channel, sounding);
+            return new ActiveNote(sourceTrack, sourceVoice, logicalChannel, nativeNote, pitchOffset,
+                    velocity, rawStartTick, end, order, channel, sounding, machinePatchFallback);
         }
 
         MelodyProgram.NativeNote toNativeNote(int end, int endOrder) {
-            return new MelodyProgram.NativeNote(sourceTrack, sourceVoice, logicalChannel, nativeNote, pitchOffset, velocity, rawStartTick, end, order, endOrder, channel);
+            return new MelodyProgram.NativeNote(sourceTrack, sourceVoice, logicalChannel, nativeNote,
+                    pitchOffset, velocity, rawStartTick, end, order, endOrder, channel, machinePatchFallback);
         }
 
         MelodyProgram.NoteAction toAction(boolean noteOn, int rawTick, int actionOrder) {
@@ -609,7 +649,8 @@ final class MelodyState {
                     velocity,
                     rawTick,
                     actionOrder,
-                    channel);
+                    channel,
+                    machinePatchFallback);
         }
     }
 }

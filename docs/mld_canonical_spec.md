@@ -821,12 +821,14 @@ The first body byte supplies channel high2 and dispatch code low6.
 | `9` | low5 slot + low7 value; layered audio start path |
 | `10` | low5 slot; layered backend slot `+0x34` |
 | `11` | skip one byte, consume value; layered backend slot `+0x3C` with doubled `0..63` or `0x40` for `0x80/0xFF` |
-| `12` | one value byte; layered object slot `+0x48` |
+| `12` | one value byte; synth sustain off below `0x40`, on at `0x40` or above |
 | `13,14` | empty action |
 | `15` | same audio-start path as code `9` |
 | `16` | layered synth request type `3`, subtype `2` |
 
-For layered synth dispatch, the complete first body byte is forwarded. Code `16` with channel `0` forwards `0x10` and reaches the FT command-10 path. Codes `4/5/6` have no accepted downstream synth action in the normal or FT synth modules. `lib002/lib004`: delegated codes `7/8` retain state effects; the other listed backend actions are inactive.
+The full first body byte enters layered synth dispatch. On channel `0`, codes `4/5` register a normal-synth patch and code `16` enters the FT waveform path. Code `6` has no downstream action. Code `12` addresses the packed logical channel directly.
+
+In the monolithic branch, codes `7/8` retain state effects. Other backend actions in the dispatch table are inactive.
 
 ### Layered Synth Request Bridge
 
@@ -859,18 +861,24 @@ Handler IDs `0x403..0x406`:
 - request subtype `2`
 - the two bytes immediately before the descriptor body are reinserted
 - forwarded payload begins `F0 05`, `F0 06`, `F0 03`, or `F0 04`
-- layered-normal accepts `F0 04` and `F0 05`
+- layered-normal registers patches from `F0 04` and `F0 05` records
 - layered-ft has no action for leading `0xF0`
+
+Normal-synth `0x12/0x32` uses byte `4` bit 7 to register or remove a patch. Its mode, bank and program or drum note come from bytes `5..7`. `0x93` registers a patch using its mode and instrument fields. Matching a registered patch selects the backend's replacement configuration for that channel at note-on. Melodic keys match the patch kind and program. Percussion keys also match the note.
 
 FT type-3 leading commands:
 
 | command | downstream action |
 |---:|---|
-| `10` | backend passthrough mode `0` |
-| `11` | backend passthrough mode `1` |
-| `12` | advance payload and enter FT subtype-2 subdispatch |
-| `40` | structured FT control |
-| `41` | structured FT control |
+| `10` | clear, define or append a waveform |
+| `11` | patch parameter command |
+| `12` | bind or unbind an uploaded waveform to a patch |
+| `40` | configure an auxiliary voice from a source channel |
+| `41` | set FT-specific channel parameters |
+
+The FT `10` body begins with a 7-bit waveform ID and a packet code. Code `0` clears the waveform table. Code `1` carries the sample count, loop start and loop end as three BE24 values. The sample count is `2..65531`. An out-of-range start becomes zero and the end is capped at the last sample. The start must precede the end. Codes `2..255` carry a BE16 fragment length and signed 8-bit samples. The backend numbers fragments from zero and divides each sample by four, truncating toward zero.
+
+After the first fragment, part numbers must be consecutive. Starting fragments for another waveform interrupts the previous upload. An attempt to continue an interrupted upload or a gap in part numbering invalidates that waveform. Excess samples are discarded at the declared sample count.
 
 Monolithic `lib002/lib004` map these synth-bridge handler IDs to no-op handlers.
 

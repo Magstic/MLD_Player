@@ -147,6 +147,45 @@ public final class MachineDescriptorMatcher {
             this.handlerId = handlerId;
             this.bodyOffset = bodyOffset;
         }
+
+        public SynthRequest synthRequest(byte[] payload) {
+            switch (handlerId) {
+                case 0x100:
+                case 0x101:
+                case 0x102:
+                    return new SynthRequest(0, bodyOffset - 1);
+                case 0x004:
+                case 0x005:
+                case 0x007:
+                    return new SynthRequest(1, bodyOffset - 1);
+                case 0x006:
+                    return new SynthRequest(1, bodyOffset);
+                case 0x403:
+                case 0x404:
+                case 0x405:
+                case 0x406:
+                    return new SynthRequest(2, bodyOffset - 2);
+                case 0x402:
+                    if (bodyOffset >= payload.length) return null;
+                    int code = payload[bodyOffset] & 0x3F;
+                    if (code == 4 || code == 5 || code == 6 || code == 16) {
+                        return new SynthRequest(2, bodyOffset);
+                    }
+                    return null;
+                default:
+                    return null;
+            }
+        }
+    }
+
+    public static final class SynthRequest {
+        public final int subtype;
+        public final int payloadOffset;
+
+        private SynthRequest(int subtype, int payloadOffset) {
+            this.subtype = subtype;
+            this.payloadOffset = payloadOffset;
+        }
     }
 
     private static final class Rule {

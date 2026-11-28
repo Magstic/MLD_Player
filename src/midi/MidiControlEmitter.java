@@ -60,6 +60,10 @@ final class MidiControlEmitter {
         emitDedup(a, b, c, raw, ch, t, 1, clamp(v), "cc1_modulation", true);
     }
 
+    void emitSustain(int track, int command, String name, int raw, int channel, long tick, int value) {
+        emitDedup(track, command, name, raw, channel, tick, 64, value, "cc64_sustain", true);
+    }
+
     void emitPitchRange(int a, int b, String c, int raw, int ch, long t, int r) {
         emit(a, b, c, raw, ch, t, ShortMessage.CONTROL_CHANGE, 101, 0, "rpn_pitch_range", true);
         emit(a, b, c, raw, ch, t, ShortMessage.CONTROL_CHANGE, 100, 0, "rpn_pitch_range", true);

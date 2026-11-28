@@ -54,6 +54,8 @@ The `adat` resource index and machine-dependent slot number address the same bac
 
 A live stop matches the backend slot and logical channel. Appending data updates the slot's route setting for all voices that use the slot.
 
+A successful load or append selects the active decoder for all slots. The first start of a slot requires the active decoder type to match the slot type. A mismatch leaves the slot undecoded and starts no voice. A slot with a decoded cache can start after another codec is selected. Rejected loads and slot release leave the active decoder selection in place.
+
 ## MFi 4 Direct `adat` Playback
 
 With `vers` `04xx`, `ainf` bit `0x40` set and a nonzero low-6 declaration start the first `adat` in the resource stage. Direct playback uses selectors `0x80`, `0x81`, and `0x82`. The voice starts at tick `0` on slot `0` and logical channel `0` with start level `127`, and plays the complete decoded resource. Track events are inactive in this mode.

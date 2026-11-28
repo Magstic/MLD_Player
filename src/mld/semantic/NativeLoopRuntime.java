@@ -117,7 +117,7 @@ public final class NativeLoopRuntime {
             audio.handleResource((ResourceEvent) event, order, melody.voiceMap(), timing);
             order++;
         } else if (event instanceof MachineDependentEvent) {
-            audio.handleMachine((MachineDependentEvent) event, order++);
+            NativeCompiler.applyMachine((MachineDependentEvent) event, order++, melody, audio);
         } else if (event instanceof SystemEvent) {
             SystemEvent system = (SystemEvent) event;
             melody.processSystem(system);
@@ -161,7 +161,8 @@ public final class NativeLoopRuntime {
                     action.velocity,
                     action.rawTick - rawStart,
                     action.order,
-                    action.channel));
+                    action.channel,
+                    action.machinePatchFallback));
         }
         List<MelodyProgram.NativeControl> controls = new ArrayList<MelodyProgram.NativeControl>();
         for (MelodyProgram.NativeControl control : source.controls) {
@@ -181,6 +182,10 @@ public final class NativeLoopRuntime {
                     control.order,
                     control.channel));
         }
+        List<MachineSynthCommand> machineCommands = new ArrayList<MachineSynthCommand>();
+        for (MachineSynthCommand command : source.machineSynthCommands) {
+            machineCommands.add(command.atRawTick(command.rawTick - rawStart));
+        }
         MelodyProgram melody = new MelodyProgram(
                 source.ordinaryModel,
                 Collections.<MelodyProgram.NativeNote>emptyList(),
@@ -188,6 +193,8 @@ public final class NativeLoopRuntime {
                 Collections.<MelodyProgram.GateSchedule>emptyList(),
                 controls,
                 Collections.<MelodyProgram.UnmappedControl>emptyList(),
+                machineCommands,
+                source.synthWaveforms,
                 source.copyFinalVoiceMap());
         LoopModel noLoop = new LoopModel(
                 Collections.<LoopModel.Activation>emptyList(),

@@ -103,6 +103,11 @@ final class MidiProjectionState {
     private void processControl(MelodyProgram.NativeControl c) {
         long t = timing.rawToMidiTick(c.rawTick);
         switch (c.sourceCommand) {
+        case 0xFF:
+            emitter.emitSustain(c.sourceTrack, c.sourceCommand, c.sourceName, c.rawTick,
+                    c.logicalChannel, t, c.value);
+            return;
+
         case 0xB0:
         case 0xBD:
             emitter.emitMasterVolume(c.sourceTrack, c.sourceCommand, c.sourceName, c.rawTick, t, c.masterVolume);

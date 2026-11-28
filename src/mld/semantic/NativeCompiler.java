@@ -8,6 +8,7 @@ import java.util.Set;
 
 import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
+import mld.decode.MachineDescriptorMatcher;
 import mld.decode.NoteEvent;
 import mld.decode.ResourceEvent;
 import mld.decode.SystemEvent;
@@ -16,6 +17,7 @@ import mld.format.MldDocument;
 
 /** Coordinates semantic state compilation over the scheduled native execution timeline. */
 public final class NativeCompiler {
+    private static final MachineDescriptorMatcher MACHINE_DESCRIPTORS = new MachineDescriptorMatcher();
 
     public boolean usesTrackEvents(MldDocument document) {
         return !AudioState.declaresDirectAdat(document);
@@ -47,7 +49,7 @@ public final class NativeCompiler {
                 audio.handleResource((ResourceEvent) event, order, melody.voiceMap(), timingRuntime);
                 order++;
             } else if (event instanceof MachineDependentEvent) {
-                audio.handleMachine((MachineDependentEvent) event, order++);
+                applyMachine((MachineDependentEvent) event, order++, melody, audio);
             } else if (event instanceof SystemEvent) {
                 SystemEvent s = (SystemEvent) event;
                 melody.processSystem(s);
@@ -75,5 +77,18 @@ public final class NativeCompiler {
                 semanticEnd,
                 warnings,
                 audioProgram.diagnostics);
+    }
+
+    static void applyMachine(MachineDependentEvent event, int order, MelodyState melody, AudioSemanticState audio) {
+        byte[] payload = event.copyPayload();
+        MachineDescriptorMatcher.Match match = MACHINE_DESCRIPTORS.match(payload);
+        if (match != null) {
+            MachineSynthCommand command = MachineSynthCommand.decode(event, match, payload);
+            if (command != null) {
+                melody.processMachine(command);
+                return;
+            }
+        }
+        audio.handleMachine(event, match, order);
     }
 }

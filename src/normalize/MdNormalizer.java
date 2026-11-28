@@ -57,6 +57,8 @@ public final class MdNormalizer {
         details.put("bodyLength", Integer.valueOf(payload.length - match.bodyOffset));
         details.put("matchedPrefix", toHex(payload, 0, match.bodyOffset));
 
+        MachineDescriptorMatcher.SynthRequest synth = match.synthRequest(payload);
+        if (synth != null) populateSynthBridge(payload, synth, details);
         String family = populateHandlerDetails(match.handlerId, payload, match.bodyOffset, details);
         return known(event, prefix, selector, family, "high", rawHex, details);
     }
@@ -117,17 +119,14 @@ public final class MdNormalizer {
             case 0x005:
             case 0x007:
                 details.put("monolithicNativeEffect", "no_action");
-                populateSynthBridgeReinsertOne(payload, bodyOffset, details, 1);
                 return "synth_request_subtype1_reinsert";
             case 0x006:
                 details.put("monolithicNativeEffect", "no_action");
-                populateSynthBridgeBody(payload, bodyOffset, details, 1);
                 return "synth_request_subtype1_body";
             case 0x100:
             case 0x101:
             case 0x102:
                 details.put("monolithicNativeEffect", "no_action");
-                populateSynthBridgeReinsertOne(payload, bodyOffset, details, 0);
                 return "synth_request_subtype0_reinsert";
             case 0x400:
                 details.put("layeredNativeEffect", "audio_8002_load_state");
@@ -149,7 +148,6 @@ public final class MdNormalizer {
             case 0x405:
             case 0x406:
                 details.put("monolithicNativeEffect", "no_action");
-                populateSynthBridgeReinsertTwo(payload, bodyOffset, details, 2);
                 return "synth_request_subtype2_reinsert";
             case 0x407:
                 details.put("layeredNativeEffect", "route_state_and_conditional_backend");
@@ -355,16 +353,6 @@ public final class MdNormalizer {
                     details.put("value", Integer.valueOf(u8(payload, offset + 1)));
                 }
                 break;
-            case 4:
-            case 5:
-            case 6:
-            case 16:
-                details.put("synthRequestType", Integer.valueOf(3));
-                details.put("synthRequestSubtype", Integer.valueOf(2));
-                details.put("forwardedPayloadOffset", Integer.valueOf(offset));
-                details.put("forwardedPayloadLength", Integer.valueOf(payload.length - offset));
-                populateSynthDownstream(command, 2, details);
-                break;
             default:
                 break;
         }
@@ -390,39 +378,12 @@ public final class MdNormalizer {
         details.put("bit0", bit0);
     }
 
-    private static void populateSynthBridgeReinsertOne(
+    private static void populateSynthBridge(
             byte[] payload,
-            int bodyOffset,
-            Map<String, Object> details,
-            int subtype) {
-        int forwardedOffset = Math.max(0, bodyOffset - 1);
-        details.put("synthRequestType", Integer.valueOf(3));
-        details.put("synthRequestSubtype", Integer.valueOf(subtype));
-        details.put("forwardedPayloadOffset", Integer.valueOf(forwardedOffset));
-        details.put("forwardedPayloadLength", Integer.valueOf(payload.length - forwardedOffset));
-        int first = payload.length > forwardedOffset ? u8(payload, forwardedOffset) : -1;
-        populateSynthDownstream(first, subtype, details);
-    }
-
-    private static void populateSynthBridgeBody(
-            byte[] payload,
-            int bodyOffset,
-            Map<String, Object> details,
-            int subtype) {
-        details.put("synthRequestType", Integer.valueOf(3));
-        details.put("synthRequestSubtype", Integer.valueOf(subtype));
-        details.put("forwardedPayloadOffset", Integer.valueOf(bodyOffset));
-        details.put("forwardedPayloadLength", Integer.valueOf(payload.length - bodyOffset));
-        int first = payload.length > bodyOffset ? u8(payload, bodyOffset) : -1;
-        populateSynthDownstream(first, subtype, details);
-    }
-
-    private static void populateSynthBridgeReinsertTwo(
-            byte[] payload,
-            int bodyOffset,
-            Map<String, Object> details,
-            int subtype) {
-        int forwardedOffset = Math.max(0, bodyOffset - 2);
+            MachineDescriptorMatcher.SynthRequest request,
+            Map<String, Object> details) {
+        int forwardedOffset = request.payloadOffset;
+        int subtype = request.subtype;
         details.put("synthRequestType", Integer.valueOf(3));
         details.put("synthRequestSubtype", Integer.valueOf(subtype));
         details.put("forwardedPayloadOffset", Integer.valueOf(forwardedOffset));
@@ -430,7 +391,7 @@ public final class MdNormalizer {
         int first = payload.length > forwardedOffset ? u8(payload, forwardedOffset) : -1;
         int second = payload.length > forwardedOffset + 1 ? u8(payload, forwardedOffset + 1) : -1;
         populateSynthDownstream(first, subtype, details);
-        if (first == 0xF0) {
+        if (subtype == 2 && first == 0xF0) {
             details.put("forwardedF0Subcommand", Integer.valueOf(second));
             if (second == 0x04 || second == 0x05) {
                 details.put("layeredNormalSynthEffect", "subtype2_f0_control");
@@ -448,6 +409,8 @@ public final class MdNormalizer {
             normal = "subtype0_12_32_control";
         } else if (subtype == 1 && first == 0x93) {
             normal = "subtype1_93_control";
+        } else if (subtype == 2 && (first == 0x04 || first == 0x05)) {
+            normal = "subtype2_patch_control";
         }
         details.put("layeredNormalSynthEffect", normal);
 

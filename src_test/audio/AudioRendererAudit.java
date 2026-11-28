@@ -39,6 +39,7 @@ public final class AudioRendererAudit {
         auditActiveAdatRendererWiring();
         auditAdatSelectorSubchunks();
         auditAdatSharedSlotCache();
+        auditCrossCodecFirstDecode();
         auditMfi4DirectAdatPlayback();
         auditActiveAdatTwoBitMatrix();
         auditActiveAdatResourceStop();
@@ -855,6 +856,42 @@ public final class AudioRendererAudit {
         NativeProgram zeroCount = compiler.compile(adatFixture(
                 '4', 0x40, adat, null, null)).getNativeProgram();
         if (renderer.hasRenderableAudio(zeroCount)) fail("direct adat count gate", "started a sampled voice");
+    }
+
+    private static void auditCrossCodecFirstDecode() {
+        byte[] coded = repeatedEncoded(256);
+        int[] load8000 = new int[5 + coded.length];
+        load8000[0] = 0x71;
+        load8000[1] = 0x86;
+        load8000[3] = 0x05;
+        for (int i = 0; i < coded.length; i++) load8000[i + 5] = coded[i] & 255;
+        MldDocument adat = activeAdatDocument(8, 4, 1, coded);
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(md(0, 0, load8000));
+        events.add(compact8002Load(1, 1, 1, 0x01, 8000, coded));
+        events.add(md(2, 2, 0x71, 0x86, 0, 0x85, 0));
+        events.add(resource(3, 3, 0x00, 0));
+        events.add(compact8002Control(4, 4, 0x03, 1, 127));
+        load8000[2] = 2;
+        events.add(md(5, 31, load8000));
+        events.add(md(6, 32, 0x71, 0x86, 0, 0x85, 0));
+        events.add(compact8002Load(7, 60, 1, 0x01, 8000, coded));
+        events.add(md(8, 64, 0x71, 0x86, 0, 0x85, 0));
+
+        NativeProgram program = compile(adat, events, 96);
+        StereoPcm pcm = new AudioRenderer().render(program);
+        int awcStart = controlFrame(program, 4);
+        int firstStart = controlFrame(program, 32);
+        int cachedStart = controlFrame(program, 64);
+        assertSilentRange("first start with the wrong codec leaves no voice", pcm, 0, awcStart);
+        assertSignalInRange("rejected cross-type append leaves the active decoder selected",
+                pcm, awcStart, firstStart);
+        assertSignalInRange("matching codec permits the first decode", pcm, firstStart, cachedStart);
+        short[] samples = pcm.copyInterleavedPcm16();
+        int length = 2 * Mfi8000Decoder.decode(coded, 8000, 4, 1).getFrameCount();
+        eqShorts("cached start after a different codec load uses the original decoded samples",
+                Arrays.copyOfRange(samples, 2 * firstStart, 2 * firstStart + length),
+                Arrays.copyOfRange(samples, 2 * cachedStart, 2 * cachedStart + length));
     }
 
     private static byte[] adatFixture(

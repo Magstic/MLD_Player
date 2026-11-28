@@ -51,6 +51,7 @@ final class AudioSemanticState {
     private final LegacyNecAudioState legacyNec;
     private final List<String> warnings;
     private final Set<String> warningKeys;
+    private AudioProgram.AudioType loadedCodec = AudioProgram.AudioType.NONE;
     private int masterVolume = INITIAL_MASTER_VOLUME;
     private int resourceLevel = DEFAULT_RESOURCE_LEVEL;
     private int resourcePan = DEFAULT_RESOURCE_PAN;
@@ -159,9 +160,8 @@ final class AudioSemanticState {
             }
             registeredResourceSlots[index] = true;
         }
-        MutableSlotState slot = slots.get(key);
-        if (slot != null && slot.canStart() && action.logicalChannel >= 0 && action.logicalChannel < 16) {
-            executionActions.add(resolvedSlotStart(action, slot, action.logicalChannel, -1L));
+        if (action.logicalChannel >= 0 && action.logicalChannel < 16) {
+            startSlot(key, action, action.logicalChannel, -1L);
         }
         return true;
     }
@@ -170,8 +170,7 @@ final class AudioSemanticState {
         if (legacyNec != null) legacyNec.advance(rawTick, executionActions);
     }
 
-    void handleMachine(MachineDependentEvent event, int order) {
-        MachineDescriptorMatcher.Match match = descriptorMatcher.match(event);
+    void handleMachine(MachineDependentEvent event, MachineDescriptorMatcher.Match match, int order) {
         if (match == null) {
             if (legacyNec != null) {
                 MachineDescriptorMatcher.LegacyNecCommand command = descriptorMatcher.matchLegacyNec(event);
@@ -320,7 +319,8 @@ final class AudioSemanticState {
         StringBuilder out = new StringBuilder();
         out.append(masterVolume).append(',')
                 .append(resourceLevel).append(',')
-                .append(resourcePan).append('|');
+                .append(resourcePan).append(',')
+                .append(loadedCodec).append('|');
         if (legacyNec != null) legacyNec.appendFingerprint(out, rawOrigin);
         for (Map.Entry<Integer, MutableChannelState> entry : channels.entrySet()) {
             MutableChannelState state = entry.getValue();
@@ -545,12 +545,9 @@ final class AudioSemanticState {
         }
         if (action.audioType == AudioProgram.AudioType.NONE
                 && action.kind == AudioProgram.ActionKind.SLOT_START) {
-            MutableSlotState slot = slots.get(Integer.valueOf(action.slot));
-            if (slot != null && slot.canStart()) {
-                SharedSlotCache cache = sharedSlotCaches.get(Integer.valueOf(action.slot));
-                executionActions.add(resolvedSlotStart(
-                        action, slot, action.logicalChannel, cache == null ? 0L : cache.durationMs));
-            }
+            Integer slot = Integer.valueOf(action.slot);
+            SharedSlotCache cache = sharedSlotCaches.get(slot);
+            startSlot(slot, action, action.logicalChannel, cache == null ? 0L : cache.durationMs);
             return;
         }
         if (action.kind == AudioProgram.ActionKind.SLOT_STOP
@@ -591,6 +588,16 @@ final class AudioSemanticState {
                 source.layeredEffect,
                 source.monolithicEffect,
                 null);
+    }
+
+    private void startSlot(
+            Integer key, AudioProgram.AudioAction trigger, int channel, long durationMs) {
+        MutableSlotState slot = slots.get(key);
+        if (slot == null || !slot.canStart()) return;
+        // The player selects one decoder when a load succeeds. A decoded slot bypasses
+        // the codec-type check, while a failed first start leaves it undecoded.
+        if (slot.cachedSample == null && slot.action.audioType != loadedCodec) return;
+        executionActions.add(resolvedSlotStart(trigger, slot, channel, durationMs));
     }
 
     private static AudioProgram.AudioAction resolvedSlotStart(
@@ -728,11 +735,11 @@ final class AudioSemanticState {
             // Handler 0x400 keeps the raw byte as its plugin-cache index, but both
             // MFiAudio release/load entry points reject backend slots outside 0..63.
             if (action.slot < 64) {
-                slots.put(slot, new MutableSlotState(action));
+                putLoadedSlot(slot, new MutableSlotState(action));
             }
             return;
         }
-        slots.put(slot, new MutableSlotState(action));
+        putLoadedSlot(slot, new MutableSlotState(action));
     }
 
     private static boolean isCompact8002Load(AudioProgram.AudioAction action) {
@@ -796,7 +803,7 @@ final class AudioSemanticState {
             // Cached 0x003 releases before format dispatch, then forces operation 0.
             release8000Slot(slot, action);
             if (action.sampleRate > 0) {
-                slots.put(slot, new MutableSlotState(
+                putLoadedSlot(slot, new MutableSlotState(
                         resolved8000Load(
                                 action,
                                 0,
@@ -811,7 +818,7 @@ final class AudioSemanticState {
             // The native wrapper releases before validating the cached 0x8000 format.
             release8000Slot(slot, action);
             if (action.sampleRate <= 0) return;
-            slots.put(slot, new MutableSlotState(action));
+            putLoadedSlot(slot, new MutableSlotState(action));
         }
         if (action.operation == 1 || action.operation == 2) {
             start8000Slot(slot, action, action.logicalChannel);
@@ -824,9 +831,8 @@ final class AudioSemanticState {
     }
 
     private void start8000Slot(Integer slot, AudioProgram.AudioAction trigger, int channel) {
-        MutableSlotState current = slots.get(slot);
-        if (channel <= 1 && current != null && current.canStart()) {
-            executionActions.add(resolvedSlotStart(trigger, current, channel, -1L));
+        if (channel <= 1) {
+            startSlot(slot, trigger, channel, -1L);
         }
     }
 
@@ -846,8 +852,7 @@ final class AudioSemanticState {
             if (effectiveOperation == 0 || effectiveOperation == 1) {
                 boolean loaded = loadWithoutRelease(slotKey, action);
                 if (effectiveOperation == 1 && loaded) {
-                    executionActions.add(resolvedSlotStart(
-                            action, slots.get(slotKey), startChannel, startDurationMs));
+                    startSlot(slotKey, action, startChannel, startDurationMs);
                 }
             }
             return true;
@@ -861,26 +866,21 @@ final class AudioSemanticState {
             cache.pending = true;
             // Native cached load forces operation 0 and releases the previous slot.
             executionActions.add(slotReleaseAction(action));
-            slots.put(slotKey, new MutableSlotState(action));
+            putLoadedSlot(slotKey, new MutableSlotState(action));
             return true;
         }
 
         if (action.operation == 0 || action.operation == 1) {
             executionActions.add(slotReleaseAction(action));
-            slots.put(slotKey, new MutableSlotState(action));
+            putLoadedSlot(slotKey, new MutableSlotState(action));
             if (action.operation == 1) {
-                executionActions.add(resolvedSlotStart(
-                        action, slots.get(slotKey), action.logicalChannel, action.durationMs));
+                startSlot(slotKey, action, action.logicalChannel, action.durationMs);
             }
             return true;
         }
 
         if (action.operation == 2) {
-            MutableSlotState current = slots.get(slotKey);
-            if (current != null && current.canStart()) {
-                executionActions.add(resolvedSlotStart(
-                        action, current, action.logicalChannel, action.durationMs));
-            }
+            startSlot(slotKey, action, action.logicalChannel, action.durationMs);
         }
         return true;
     }
@@ -949,7 +949,7 @@ final class AudioSemanticState {
             Integer slot, AudioProgram.AudioAction action, byte[] payload, boolean followsChannelRoute) {
         MutableSlotState current = slots.get(slot);
         if (current == null) {
-            slots.put(slot, new MutableSlotState(action, payload, followsChannelRoute));
+            putLoadedSlot(slot, new MutableSlotState(action, payload, followsChannelRoute));
             return true;
         }
         if (current.action.audioType != action.audioType) return false;
@@ -964,7 +964,13 @@ final class AudioSemanticState {
                     null, null, followsChannelRoute));
         }
         current.append(action, payload, followsChannelRoute);
+        loadedCodec = action.audioType;
         return true;
+    }
+
+    private void putLoadedSlot(Integer key, MutableSlotState slot) {
+        slots.put(key, slot);
+        loadedCodec = slot.action.audioType;
     }
 
     private void applyRoute(byte[] payload) {

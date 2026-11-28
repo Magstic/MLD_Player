@@ -15,6 +15,8 @@ public final class MelodyProgram {
     public final List<GateSchedule> gateSchedules;
     public final List<NativeControl> controls;
     public final List<UnmappedControl> unmappedControls;
+    public final List<MachineSynthCommand> machineSynthCommands;
+    public final List<SynthWaveform> synthWaveforms;
     private final int[] finalVoiceMap;
 
     MelodyProgram(
@@ -24,6 +26,8 @@ public final class MelodyProgram {
             List<GateSchedule> g,
             List<NativeControl> c,
             List<UnmappedControl> u,
+            List<MachineSynthCommand> machineSynthCommands,
+            List<SynthWaveform> synthWaveforms,
             int[] v) {
         ordinaryModel = m;
         notes = immutable(n);
@@ -31,6 +35,8 @@ public final class MelodyProgram {
         gateSchedules = immutable(g);
         controls = immutable(c);
         unmappedControls = immutable(u);
+        this.machineSynthCommands = immutable(machineSynthCommands);
+        this.synthWaveforms = immutable(synthWaveforms);
         finalVoiceMap = Arrays.copyOf(v, v.length);
     }
 
@@ -45,6 +51,7 @@ public final class MelodyProgram {
         public final int rawTick;
         public final int order;
         public final ChannelSnapshot channel;
+        public final boolean machinePatchFallback;
 
         NoteAction(
                 boolean noteOn,
@@ -55,7 +62,8 @@ public final class MelodyProgram {
                 int velocity,
                 int rawTick,
                 int order,
-                ChannelSnapshot channel) {
+                ChannelSnapshot channel,
+                boolean machinePatchFallback) {
             this.noteOn = noteOn;
             this.sourceTrack = sourceTrack;
             this.sourceVoice = sourceVoice;
@@ -65,11 +73,31 @@ public final class MelodyProgram {
             this.rawTick = rawTick;
             this.order = order;
             this.channel = channel;
+            this.machinePatchFallback = machinePatchFallback;
         }
     }
 
     public int[] copyFinalVoiceMap() {
         return Arrays.copyOf(finalVoiceMap, finalVoiceMap.length);
+    }
+
+    /** A complete FT upload in native signed 8-bit oscillator values. */
+    public static final class SynthWaveform {
+        public final int waveId;
+        public final int loopStart;
+        public final int loopEnd;
+        private final byte[] samples;
+
+        SynthWaveform(int waveId, int loopStart, int loopEnd, byte[] samples) {
+            this.waveId = waveId;
+            this.loopStart = loopStart;
+            this.loopEnd = loopEnd;
+            this.samples = Arrays.copyOf(samples, samples.length);
+        }
+
+        public byte[] copySamples() {
+            return Arrays.copyOf(samples, samples.length);
+        }
     }
 
     private static <T>List<T> immutable(List<T> s) {
@@ -142,8 +170,10 @@ public final class MelodyProgram {
         public final int order;
         public final int endOrder;
         public final ChannelSnapshot channel;
+        public final boolean machinePatchFallback;
 
-        public NativeNote(int a, int b, int c, int d, int e, int f, int g, int h, int i, int endOrder, ChannelSnapshot j) {
+        NativeNote(int a, int b, int c, int d, int e, int f, int g, int h, int i, int endOrder,
+                ChannelSnapshot j, boolean machinePatchFallback) {
             sourceTrack = a;
             sourceVoice = b;
             logicalChannel = c;
@@ -155,6 +185,7 @@ public final class MelodyProgram {
             order = i;
             this.endOrder = endOrder;
             channel = j;
+            this.machinePatchFallback = machinePatchFallback;
         }
     }
 

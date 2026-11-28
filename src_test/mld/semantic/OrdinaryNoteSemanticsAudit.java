@@ -1,12 +1,19 @@
 package mld.semantic;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import javax.sound.midi.MidiEvent;
+import javax.sound.midi.ShortMessage;
+import javax.sound.midi.Track;
+
+import midi.MidiSequenceEncoder;
 import mld.format.MldDocument;
 import mld.format.TrackChunk;
 import mld.decode.NoteEvent;
+import mld.decode.MachineDependentEvent;
 import mld.decode.ReservedEvent;
 import mld.decode.SystemEvent;
 import mld.decode.DecodedTrack;
@@ -32,7 +39,89 @@ public final class OrdinaryNoteSemanticsAudit {
         auditSilentGateState();
         auditUnrepresentableNativeGateDoesNotExtendMidi();
         auditSoundingGateStateSurvivesSuppression();
+        auditMachineSustain();
+        auditMachinePatchAndWaveCommands();
         System.out.println("OrdinaryNoteSemanticsAudit: PASS");
+    }
+
+    private static void auditMachineSustain() throws Exception {
+        DecodedTrack track = decode(1, 0, new byte[] {
+            0, (byte)0xFF, (byte)0xFF, 0, 4, 0x31, 0x10, (byte)0x8C, 0x40,
+            0, (byte)0x85, 1, 0x20,
+            2, (byte)0xFF, (byte)0xFF, 0, 4, 0x31, 0x10, (byte)0x8C, 0x3F
+        });
+        SemanticTestSupport result = SemanticTestSupport.compile(file(1, 0), track);
+        eq("machine sustain addresses the packed lane", 2,
+                result.program.melody.machineSynthCommands.get(0).logicalChannel);
+        int channel = result.midi.notes.get(0).midiChannel;
+        Track midiTrack = new MidiSequenceEncoder().encode(result.midi).sequence.getTracks()[channel + 1];
+        List<Integer> sequence = new ArrayList<Integer>();
+        for (int i = 0; i < midiTrack.size(); i++) {
+            MidiEvent event = midiTrack.get(i);
+            if (!(event.getMessage() instanceof ShortMessage)) continue;
+            ShortMessage message = (ShortMessage) event.getMessage();
+            if (message.getCommand() == ShortMessage.CONTROL_CHANGE && message.getData1() == 64) {
+                sequence.add(Integer.valueOf(message.getData2()));
+            } else if (message.getCommand() == ShortMessage.NOTE_ON || message.getCommand() == ShortMessage.NOTE_OFF) {
+                sequence.add(Integer.valueOf(message.getCommand()));
+            }
+        }
+        if (!sequence.equals(Arrays.asList(127, ShortMessage.NOTE_ON, ShortMessage.NOTE_OFF, 0))) {
+            fail("machine sustain MIDI order", sequence.toString());
+        }
+    }
+
+    private static void auditMachinePatchAndWaveCommands() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(system(0, 0, 0, 0xE0, 4));
+        events.add(machine(1, 0, 0x71, 0x12, 7, 0, 4, 0x80, 0, 0, 4));
+        events.add(note(2, 0, 0, 0, 4, 1, 32, 0, 1));
+        events.add(machine(3, 2, 0x71, 0x12, 7, 0, 4, 0, 0, 0, 4));
+        events.add(note(4, 0, 2, 0, 4, 1, 32, 0, 1));
+        events.add(machine(5, 4, 0x71, 0x10, 7, 1, 0, 0, 8, 0, 0, 1, 0, 0, 7));
+        events.add(machine(6, 5, 0x31, 0x10, 0x10, 7, 2, 0, 3, 0x7F, 0x80, 0xFD));
+        events.add(machine(7, 5, 0x31, 0x10, 0x50, 7, 2, 0, 3, 1, 2, 3));
+        events.add(machine(8, 6, 0x71, 0x10, 7, 2, 0, 4, 1));
+        events.add(machine(9, 7, 0x71, 0x10, 7, 3, 0, 6, 4, 8, 12, 16, 20, 24));
+        SemanticTestSupport result = compile(events, 7);
+        List<MachineSynthCommand> commands = result.program.melody.machineSynthCommands;
+        eq("normal patch kind", 125, commands.get(0).normalPatches.get(0).kind);
+        if (!result.program.melody.notes.get(0).machinePatchFallback
+                || result.program.melody.notes.get(1).machinePatchFallback) {
+            fail("normal patch registration", "note resolution ignored command order");
+        }
+        eq("FT waveform allocation", 8, commands.get(2).waveform.sampleCount);
+        eq("FT waveform loop start", 1, commands.get(2).waveform.loopStart);
+        eq("FT waveform loop end", 7, commands.get(2).waveform.loopEnd);
+        eq("FT waveform fragment number", 0, commands.get(3).waveform.part);
+        if (!Arrays.equals(new byte[] {31, -32, 0}, commands.get(3).waveform.copySamples())) {
+            fail("FT waveform fragment", "wrong signed sample scaling");
+        }
+        if (commands.get(4).ftEffect != MachineSynthCommand.FtEffect.NONE
+                || commands.get(5).ftEffect != MachineSynthCommand.FtEffect.NONE) {
+            fail("FT waveform command validation", "wrong lane or truncated payload dispatched");
+        }
+        MelodyProgram.SynthWaveform waveform = result.program.melody.synthWaveforms.get(0);
+        eq("assembled FT waveform ID", 7, waveform.waveId);
+        if (!Arrays.equals(new byte[] {31, -32, 0, 1, 2, 3, 4, 5}, waveform.copySamples())) {
+            fail("assembled FT waveform", "fragments or decoded sample count were wrong");
+        }
+        events.add(machine(10, 8, 0x71, 0x10, 7, 5, 0, 2, 0, 0));
+        events.add(machine(11, 9, 0x71, 0x10, 7, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1));
+        events.add(machine(12, 10, 0x71, 0x10, 7, 2, 0, 2, 4, 8));
+        eq("FT sequence gap invalidates the waveform until clear", 0,
+                compile(events, 10).program.melody.synthWaveforms.size());
+        events.add(machine(13, 11, 0x71, 0x10, 0, 0));
+        events.add(machine(14, 12, 0x71, 0x10, 7, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1));
+        events.add(machine(15, 13, 0x71, 0x10, 7, 2, 0, 2, 4, 8));
+        eq("FT clear allows the invalid waveform ID to be reused", 1,
+                compile(events, 13).program.melody.synthWaveforms.size());
+    }
+
+    private static MachineDependentEvent machine(int index, int tick, int... bytes) {
+        byte[] payload = new byte[bytes.length];
+        for (int i = 0; i < bytes.length; i++) payload[i] = (byte) bytes[i];
+        return new MachineDependentEvent(0, index, 0, tick, 0xFF, payload);
     }
 
     private static void auditNoteLayouts() throws Exception {
