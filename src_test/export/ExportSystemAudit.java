@@ -31,7 +31,8 @@ public final class ExportSystemAudit {
 
     public static void main(String[] args) throws Exception {
         auditAutoNamingAndWavEncoding();
-        auditAutoRetainsFtMidiAndWave();
+        auditAutoRetainsSynthMidiAndWave(true);
+        auditAutoRetainsSynthMidiAndWave(false);
         auditExplicitModes();
         auditFiniteLoopMidiLinearExport();
         auditInfiniteLoopMidiSegmentExport();
@@ -78,26 +79,27 @@ public final class ExportSystemAudit {
     }
 
 
-    private static void auditAutoRetainsFtMidiAndWave() throws Exception {
-        Path parent = Files.createTempDirectory("mld-export-ft-");
+    private static void auditAutoRetainsSynthMidiAndWave(boolean ft) throws Exception {
+        Path parent = Files.createTempDirectory("mld-export-synth-");
         try {
-            MachineDependentEvent velocityControl = new MachineDependentEvent(0, 0, 0, 0, 0xFF,
-                    new byte[] {0x71, (byte)0x92, 0x41, 1, 60, 0});
-            Compiled ft = compile(Arrays.<TrackEvent>asList(velocityControl, note(1, 0, 20)), 20);
+            byte[] command = ft ? new byte[] {0x71, (byte)0x92, 0x41, 1, 60, 0}
+                    : new byte[] {0x71, 0x12, 7, 0, 4, (byte)0x80, 0, 0, 0};
+            MachineDependentEvent machine = new MachineDependentEvent(0, 0, 0, 0, 0xFF, command);
+            Compiled synth = compile(Arrays.<TrackEvent>asList(machine, note(1, 0, 20)), 20);
             AudioRenderer renderer = new AudioRenderer();
-            yes("FT voice replaces the host note during playback",
-                    renderer.preparePlayback(ft.program).rendersNote(ft.midi.notes.get(0).startOrder));
+            yes("native voice replaces the host note during playback",
+                    renderer.preparePlayback(synth.program).rendersNote(synth.midi.notes.get(0).startOrder));
 
             ExportService service = new ExportService();
             ExportService.ExportArtifacts auto = service.exportPrepared(
-                    ft.program, ft.midi, parent.resolve("ft.mld"), parent, ExportMode.AUTO);
+                    synth.program, synth.midi, parent.resolve("synth.mld"), parent, ExportMode.AUTO);
             ExportService.ExportArtifacts midiOnly = service.exportPrepared(
-                    ft.program, ft.midi, parent.resolve("ft-midi.mld"), parent, ExportMode.MIDI);
-            pathName("FT AUTO MIDI", "ft.mid", auto.midiPath);
-            pathName("FT AUTO WAV", "ft.sfx.wav", auto.wavPath);
-            yes("FT AUTO MIDI matches explicit MIDI",
+                    synth.program, synth.midi, parent.resolve("synth-midi.mld"), parent, ExportMode.MIDI);
+            pathName("synth AUTO MIDI", "synth.mid", auto.midiPath);
+            pathName("synth AUTO WAV", "synth.sfx.wav", auto.wavPath);
+            yes("synth AUTO MIDI matches explicit MIDI",
                     Arrays.equals(Files.readAllBytes(midiOnly.midiPath), Files.readAllBytes(auto.midiPath)));
-            auditWaveFile(auto.wavPath, renderer.render(ft.program));
+            auditWaveFile(auto.wavPath, renderer.render(synth.program));
         } finally {
             deleteTree(parent);
         }

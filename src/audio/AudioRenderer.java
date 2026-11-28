@@ -1,7 +1,7 @@
 package audio;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -11,9 +11,12 @@ import mld.semantic.NativeProgram;
 
 /** Prepares sampled and synthesized voices for the native PCM mixer. */
 public final class AudioRenderer {
+    private enum SynthBackend { NONE, FT, NORMAL }
+
     public boolean hasRenderableAudio(NativeProgram program) {
         return program != null && SampledVoiceScheduler.supports(program.audio)
                 && (hasResolvedStart(program)
+                        || usesNormalSynth(program)
                         || (FtSynthRenderer.hasFtSound(program) && hasPeriodicNativePcmTemplate(program)));
     }
 
@@ -23,25 +26,29 @@ public final class AudioRenderer {
 
     public StereoPcm render(NativeProgram program) {
         requireVerifiedProgram(program);
-        return prepareNativePlayback(program, true, false).renderLinear();
+        SynthBackend synth = usesNormalSynth(program) ? SynthBackend.NORMAL : SynthBackend.FT;
+        return prepareNativePlayback(program, synth, false).renderLinear();
     }
 
     /** Renders sampled resources at the requested host output rate. */
     public StereoPcm renderSampled(NativeProgram program, int targetRate) {
         if (targetRate <= 0) throw new IllegalArgumentException("targetRate <= 0");
         requireVerifiedProgram(program);
-        StereoPcm nativePcm = prepareNativePlayback(program, false, false).renderLinear();
+        StereoPcm nativePcm = prepareNativePlayback(program, SynthBackend.NONE, false).renderLinear();
         if (targetRate == nativePcm.getSampleRate()) return nativePcm;
         return resampleFinalPcm(nativePcm, targetRate);
     }
 
     public AudioPlaybackSource preparePlayback(NativeProgram program) {
         requireVerifiedProgram(program);
+        if (usesNormalSynth(program)) {
+            return prepareNativePlayback(program, SynthBackend.NORMAL, program.nativeLoop != null);
+        }
         boolean periodic = hasPeriodicNativePcmTemplate(program);
         if (!periodic && !hasResolvedStart(program)) {
             throw new IllegalArgumentException("Native infinite loop has no resolved sampled audio to continue");
         }
-        return prepareNativePlayback(program, periodic, !periodic);
+        return prepareNativePlayback(program, periodic ? SynthBackend.FT : SynthBackend.NONE, !periodic);
     }
 
     /** Estimates linear duration from semantic start/stop actions without decoding sample payloads. */
@@ -118,7 +125,7 @@ public final class AudioRenderer {
 
 
     private AudioPlaybackSource prepareNativePlayback(
-            NativeProgram program, boolean includeSynth, boolean continueSamples) {
+            NativeProgram program, SynthBackend synth, boolean continuePcm) {
         SampledVoiceScheduler sampled = new SampledVoiceScheduler(program.audio.globalSampledLevel);
         for (AudioProgram.AudioAction action : program.audio.executionActions) {
             sampled.apply(action, AudioPlaybackSource.playbackMicrosAt(program, action.rawTick));
@@ -130,8 +137,17 @@ public final class AudioRenderer {
             }
         }
         List<AudioPlaybackSource.Voice> voices = sampled.freeze();
-        Set<Integer> replacedNoteOrders = includeSynth
-                ? FtSynthRenderer.render(program, voices) : Collections.emptySet();
+        Set<Integer> replacedNoteOrders = new HashSet<Integer>();
+        if (synth == SynthBackend.FT) {
+            FtSynthRenderer.render(program, voices, replacedNoteOrders);
+        } else if (synth == SynthBackend.NORMAL) {
+            NormalSynthRenderer.collectReplacedOrders(program, replacedNoteOrders);
+            if (!continuePcm) {
+                NormalSynthRenderer normal = new NormalSynthRenderer(voices);
+                normal.enqueue(program, 0L, Integer.MAX_VALUE);
+                normal.renderUntil(Long.MAX_VALUE);
+            }
+        }
 
         long semanticEndMicros = AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick);
         LoopModel.InfiniteRegion infiniteLoop = program.loop.infiniteRegion;
@@ -147,7 +163,8 @@ public final class AudioRenderer {
                 voices,
                 replacedNoteOrders,
                 spatial.isEmpty() ? null : spatial,
-                continueSamples ? program : null);
+                continuePcm ? program : null,
+                continuePcm && synth == SynthBackend.NORMAL);
     }
 
     private static StereoPcm resampleFinalPcm(StereoPcm input, int targetRate) {
@@ -178,6 +195,10 @@ public final class AudioRenderer {
     private static boolean hasPeriodicNativePcmTemplate(NativeProgram program) {
         return program == null || program.nativeLoop == null
                 || program.nativeLoop.isPcmTemplatePeriodic(program);
+    }
+
+    private static boolean usesNormalSynth(NativeProgram program) {
+        return NormalSynthRenderer.hasReplacement(program) && !FtSynthRenderer.hasFtSound(program);
     }
 
 }

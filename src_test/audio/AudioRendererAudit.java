@@ -44,6 +44,7 @@ public final class AudioRendererAudit {
         auditAdatSharedSlotCache();
         auditCrossCodecFirstDecode();
         auditFtSynthesis();
+        auditNormalSynthReplacement();
         auditMfi4DirectAdatPlayback();
         auditActiveAdatTwoBitMatrix();
         auditActiveAdatResourceStop();
@@ -66,6 +67,7 @@ public final class AudioRendererAudit {
         auditMixedUnsupportedProgramFailsClosed();
         auditSampledInfiniteLoopClock();
         auditEvolvingSampledLoop();
+        auditEvolvingNormalSynthLoop();
         auditFractionalLoopFramePhase();
         auditStrictRendererBoundary();
         System.out.println("AudioRendererAudit: PASS");
@@ -80,23 +82,102 @@ public final class AudioRendererAudit {
         if (!source.rendersNote(uploaded.melody.notes.get(0).order)) {
             fail("FT custom playback", "native PCM must own the bound note");
         }
-        assertFtPcmPrefix("FT upload, oscillator, gate and release", source.renderLinear(), 4096, 0x6C2A5ABBL);
+        assertSynthPcmPrefix("FT upload, oscillator, gate and release", source.renderLinear(), 4096, 0x6C2A5ABBL);
         assertSilent("FT zero waveform", renderer.render(
                 compiler.compile(ftFixture(true, false, false)).getNativeProgram()));
         NativeProgram auxiliary = compiler.compile(ftFixture(false, true, false)).getNativeProgram();
-        assertFtPcmPrefix("FT delayed auxiliary voice with pan and tuning",
+        assertSynthPcmPrefix("FT delayed auxiliary voice with pan and tuning",
                 renderer.render(auxiliary), 3968, 0xF0DB7ED2L);
         NativeProgram dual = compiler.compile(ftFixture(false, false, true)).getNativeProgram();
-        assertFtPcmPrefix("FT complete patch block with two oscillators", renderer.render(dual), 4096, 0x4FBDFA97L);
+        assertSynthPcmPrefix("FT complete patch block with two oscillators", renderer.render(dual), 4096, 0x4FBDFA97L);
         byte[] factoryTrack = {
             0, (byte)0xFF, (byte)0xFF, 0, 14, 0x71, (byte)0x92, 0x40, (byte)0x80,
             0, 10, 0, 0, 0, 63, 0x1F, 2, 0, 0,
             0, 15, 20, 0, (byte)0xFF, (byte)0xDF, 0
         };
-        NativeProgram factory = compiler.compile(ftTrackFile(factoryTrack)).getNativeProgram();
-        assertFtPcmPrefix("Bundled FT factory auxiliary voice", renderer.render(factory), 4096, 0xD6E92368L);
-        NativeProgram routed = compiler.compile(withThrd(ftTrackFile(factoryTrack), 0, 0, 1)).getNativeProgram();
-        assertFtPcmPrefix("FT auxiliary part keeps the main stereo bus", renderer.render(routed), 4096, 0xD6E92368L);
+        NativeProgram factory = compiler.compile(trackFile(factoryTrack)).getNativeProgram();
+        assertSynthPcmPrefix("Bundled FT factory auxiliary voice", renderer.render(factory), 4096, 0xD6E92368L);
+        NativeProgram routed = compiler.compile(withThrd(trackFile(factoryTrack), 0, 0, 1)).getNativeProgram();
+        assertSynthPcmPrefix("FT auxiliary part keeps the main stereo bus", renderer.render(routed), 4096, 0xD6E92368L);
+    }
+
+    private static void auditNormalSynthReplacement() throws IOException {
+        AudioRenderer renderer = new AudioRenderer();
+        MldCompiler compiler = new MldCompiler();
+        int[] register = {0x71, 0x12, 7, 0, 4, 0x80, 0, 0, 4};
+        for (int[] command : new int[][] {
+                register,
+                {0x31, 0x32, 7, 0, 4, 0x80, 0, 0, 4},
+                {0x71, 0x93, 3, 0, 0, 4, 25},
+                {0x31, 0x10, 4, 0, 4},
+                {0x31, 0x10, 5, 0, 4},
+                {0x11, 1, 0xF0, 4, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+                Arrays.copyOf(new int[] {0x11, 1, 0xF0, 4, 2, 0, 4}, 38),
+                {0x11, 1, 0xF0, 5, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+        }) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            DataOutputStream track = new DataOutputStream(bytes);
+            track.write(new byte[] {0, (byte)0xFF, (byte)0xE0, 4});
+            synthMachineEvent(track, command);
+            track.write(new byte[] {0, 15, 30, 120, (byte)0xFF, (byte)0xDF, 0});
+            NativeProgram program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
+            AudioPlaybackSource source = renderer.preparePlayback(program);
+            if (!renderer.hasRenderableAudio(program) || !source.rendersNote(program.melody.notes.get(0).order)) {
+                fail("normal synth replacement", Arrays.toString(command));
+            }
+            assertSynthPcmPrefix("normal synth factory piano " + Arrays.toString(command),
+                    source.renderLinear(), 16384, 0xB1A2C037L);
+        }
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream track = new DataOutputStream(bytes);
+        track.write(new byte[] {0, (byte)0xFF, (byte)0xE0, 4});
+        synthMachineEvent(track, register);
+        track.write(new byte[] {
+                0, 15, 40,
+                13, (byte)0xFF, (byte)0xE3, 6,
+                8, (byte)0xFF, (byte)0xE2, 33,
+                3, (byte)0xFF, (byte)0xB0, 92,
+                4, (byte)0xFF, (byte)0xB1, 82,
+                120, (byte)0xFF, (byte)0xDF, 0
+        });
+        assertSynthPcmPrefix("normal synth held note receives pan and level",
+                renderer.render(compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram()),
+                16000, 0xC1C99F90L);
+
+        bytes.reset();
+        track.write(new byte[] {0, (byte)0xFF, (byte)0xE0, 4});
+        synthMachineEvent(track, register);
+        track.write(new byte[] {
+                0, 15, 37,
+                8, (byte)0xFF, (byte)0xE7, 12,
+                2, (byte)0xFF, (byte)0xE4, 52,
+                3, (byte)0xFF, (byte)0xE9, 43,
+                2, (byte)0xFF, (byte)0xE8, 39,
+                3, (byte)0xFF, (byte)0xEA, 48,
+                120, (byte)0xFF, (byte)0xDF, 0
+        });
+        assertSynthPcmPrefix("normal synth held note receives pitch and modulation",
+                renderer.render(compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram()),
+                16000, 0xB0306178L);
+
+        bytes.reset();
+        track.write(new byte[] {
+                0, (byte)0xFF, (byte)0xE5, 9,
+                0, (byte)0xFF, (byte)0xBA, 73,
+                0, (byte)0xFF, (byte)0xE1, 2
+        });
+        synthMachineEvent(track, 0x71, 0x12, 7, 0, 4, 0x80, 1, 2, 25);
+        track.write(new byte[] {0, 25, 1, 120, (byte)0xFF, (byte)0xDF, 0});
+        assertSynthPcmPrefix("normal synth bass drum uses both layers and retains native release matching",
+                renderer.render(compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram()),
+                16384, 0x77F7760BL);
+    }
+
+    private static void synthMachineEvent(DataOutputStream track, int... payload) throws IOException {
+        track.write(new byte[] {0, (byte)0xFF, (byte)0xFF});
+        track.writeShort(payload.length);
+        for (int value : payload) track.writeByte(value);
     }
 
     private static byte[] ftFixture(boolean silent, boolean auxiliary, boolean bulk) throws IOException {
@@ -138,10 +219,10 @@ public final class AudioRendererAudit {
         }
         ftEvent(track, 0x12, 0, 0, 4, 0x80, 0, 0, 0);
         track.write(new byte[] {0, 15, (byte)(auxiliary ? 20 : 16), 0, (byte)0xFF, (byte)0xDF, 0});
-        return ftTrackFile(bytes.toByteArray());
+        return trackFile(bytes.toByteArray());
     }
 
-    private static byte[] ftTrackFile(byte[] track) {
+    private static byte[] trackFile(byte[] track) {
         int size = track.length;
         return ByteBuffer.allocate(21 + size)
                 .putInt(0x6D656C6F).putInt(13 + size).putShort((short)0)
@@ -169,7 +250,7 @@ public final class AudioRendererAudit {
         for (int value : body) track.writeByte(value);
     }
 
-    private static void assertFtPcmPrefix(String name, StereoPcm pcm, int frames, long expectedCrc) {
+    private static void assertSynthPcmPrefix(String name, StereoPcm pcm, int frames, long expectedCrc) {
         short[] samples = pcm.copyInterleavedPcm16();
         if (samples.length < 2 * frames) fail(name, "PCM ends before the reference");
         CRC32 crc = new CRC32();
@@ -1271,7 +1352,7 @@ public final class AudioRendererAudit {
             72, 15, 22,
             30, (byte)0xFF, (byte)0xDF, 0
         });
-        byte[] ftFile = ftTrackFile(bytes.toByteArray());
+        byte[] ftFile = trackFile(bytes.toByteArray());
         NativeProgram synth = compiler.compile(withThrd(ftFile, 0, 0, 1)).getNativeProgram();
         int count = 0;
         for (AudioProgram.AudioAction action : synth.audio.executionActions) {
@@ -1726,6 +1807,36 @@ public final class AudioRendererAudit {
         byte[] seek = timeline.renderFrames(continuedFrame, 128, 20000L);
         if (!Arrays.equals(seek, new byte[512])) {
             fail("evolving native PCM seek", "a voice started before the seek was replayed");
+        }
+    }
+
+    private static void auditEvolvingNormalSynthLoop() throws IOException {
+        byte[] track = {
+            0, (byte)0xFF, (byte)0xE0, 4,
+            0, (byte)0xFF, (byte)0xFF, 0, 9, 0x71, 0x12, 7, 0, 4, (byte)0x80, 0, 0, 4,
+            2, (byte)0xFF, (byte)0xDD, 0,
+            1, 15, 5,
+            4, (byte)0xFF, (byte)0xBD, 0x43,
+            2, (byte)0xFF, (byte)0xDD, 1
+        };
+        MldCompiler compiler = new MldCompiler();
+        NativeProgram evolving = compiler.compile(trackFile(track)).getNativeProgram();
+        track[track.length - 1] = 0x15;
+        NativeProgram finite = compiler.compile(trackFile(track)).getNativeProgram();
+        AudioRenderer renderer = new AudioRenderer();
+        AudioPlaybackSource source = renderer.preparePlayback(evolving);
+        AudioPcmTimeline timeline = source.forTransport(0, source.getLinearDurationMicros());
+        if (!source.rendersContinuingNormalSynth() || !timeline.isInfinite()) {
+            fail("normal synth loop", "continuation did not use native PCM");
+        }
+        short[] expected = renderer.render(finite).copyInterleavedPcm16();
+        int end = (int)(evolving.nativeLoop.initialEndMicros() * 32 / 1000) + 4000;
+        for (int start = 0; start < end; start += 509) {
+            ByteBuffer actual = ByteBuffer.wrap(timeline.renderFrames(start, Math.min(509, end - start)))
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            for (int i = start * 2; actual.hasRemaining(); i++) {
+                if (expected[i] != actual.getShort()) fail("normal synth loop sample", Integer.toString(i));
+            }
         }
     }
 

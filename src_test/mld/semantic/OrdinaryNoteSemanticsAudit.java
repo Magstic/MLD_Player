@@ -87,10 +87,10 @@ public final class OrdinaryNoteSemanticsAudit {
         SemanticTestSupport result = compile(events, 7);
         List<MachineSynthCommand> commands = result.program.melody.machineSynthCommands;
         eq("normal patch kind", 125, commands.get(0).normalPatches.get(0).kind);
-        if (!result.program.melody.notes.get(0).machinePatchFallback
-                || result.program.melody.notes.get(1).machinePatchFallback) {
-            fail("normal patch registration", "note resolution ignored command order");
-        }
+        eq("registered normal patch selects factory replacement", 49,
+                result.program.melody.noteActions.get(0).normalReplacementKey);
+        eq("unregistered normal patch keeps the selected patch", -1,
+                result.program.melody.noteActions.get(2).normalReplacementKey);
         eq("FT waveform allocation", 8, commands.get(2).waveform.sampleCount);
         eq("FT waveform loop start", 1, commands.get(2).waveform.loopStart);
         eq("FT waveform loop end", 7, commands.get(2).waveform.loopEnd);

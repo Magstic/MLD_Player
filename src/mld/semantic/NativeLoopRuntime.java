@@ -155,7 +155,8 @@ public final class NativeLoopRuntime {
                     action.rawTick - rawStart,
                     action.order,
                     action.channel,
-                    action.machinePatchFallback,
+                    action.nativeKey,
+                    action.normalReplacementKey,
                     action.synthRoute));
         }
         List<MelodyProgram.NativeControl> controls = new ArrayList<MelodyProgram.NativeControl>();

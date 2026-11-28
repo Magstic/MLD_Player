@@ -405,7 +405,7 @@ The bridge preserves:
 
 Descriptor matching follows the native ordered profile. Raw aliases that resolve to one handler normalize to the same family. Later duplicate descriptors remain unreachable under first-match dispatch.
 
-Machine-dependent audio payloads stay outside the MIDI note/controller stream. Registered normal-synth patches and FT waveforms, patch parameters and auxiliary voices remain native-side data. MIDI uses the ordinary patch projection for those sounds.
+Machine-dependent audio payloads stay outside the MIDI note/controller stream. Normal-synth replacement keys select factory voices for native PCM. FT waveforms, patch parameters and auxiliary voices also render through native PCM. Playback emits each native PCM note once. MIDI export retains the ordinary patch projection.
 
 ## Non-Sounding Families
 

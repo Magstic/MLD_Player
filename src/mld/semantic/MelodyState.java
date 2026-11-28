@@ -87,8 +87,10 @@ final class MelodyState {
         }
         int order = nextOrder++;
         MelodyProgram.ChannelSnapshot channel = snapshot(ch);
-        boolean machinePatchFallback = machinePatchRegistry.contains(
-                MachineSynthCommand.PatchRegistration.key(channel.nativeKind, channel.nativeValue, nativeNote));
+        NativePatchState patch = ch.appliedPatch;
+        int keyNumber = nativeNote & 255;
+        boolean replace = logical < 16 && (patch.kind == 17 || machinePatchRegistry.contains(
+                MachineSynthCommand.PatchRegistration.key(patch.kind, patch.value, keyNumber)));
         activeNotes.put(
                 key,
                 new ActiveNote(
@@ -103,7 +105,7 @@ final class MelodyState {
                         order,
                         channel,
                         sounding,
-                        machinePatchFallback,
+                        replace ? (logical == 9 ? 35 : keyNumber) : -1,
                         audio.synthRoute(logical)));
         if (sounding) {
             noteActions.add(activeNotes.get(key).toAction(true, e.rawTick, order));
@@ -124,10 +126,6 @@ final class MelodyState {
         for (MachineSynthCommand.PatchRegistration patch : command.normalPatches) {
             if (patch.register) machinePatchRegistry.add(patch.key());
             else machinePatchRegistry.remove(patch.key());
-        }
-        if (!command.normalPatches.isEmpty() && command.ftEffect == MachineSynthCommand.FtEffect.NONE) {
-            warn("machine_synth_backend",
-                    "Normal machine-dependent synthesizer patches require a corresponding synth backend.");
         }
     }
 
@@ -295,7 +293,10 @@ final class MelodyState {
                     .append(channel.pitchFine).append(',')
                     .append(channel.pitchRange).append(',')
                     .append(channel.modulation).append(',')
-                    .append(channel.noteOnSuppressed ? 1 : 0).append(';');
+                    .append(channel.noteOnSuppressed ? 1 : 0).append(',')
+                    .append(channel.appliedPatch.kind).append(',')
+                    .append(channel.appliedPatch.sub).append(',')
+                    .append(channel.appliedPatch.value).append(';');
         }
         out.append('|');
         for (Map.Entry<Integer, ActiveNote> entry : activeNotes.entrySet()) {
@@ -310,7 +311,7 @@ final class MelodyState {
                     .append(note.rawEndTick - rawOrigin).append(',')
                     .append(note.velocity).append(',')
                     .append(note.sounding ? 1 : 0).append(',')
-                    .append(note.machinePatchFallback ? 1 : 0).append(',')
+                    .append(note.normalReplacementKey).append(',')
                     .append(note.synthRoute).append(',');
             appendSnapshot(out, note.channel).append(';');
         }
@@ -518,6 +519,7 @@ final class MelodyState {
 
     private static void applyNativePatchHelperState(ChannelState c) {
         c.noteOnSuppressed = c.mode != 0 && c.mode != 1;
+        if (!c.noteOnSuppressed) c.appliedPatch = resolveOfficialNativePatchState(c);
     }
 
     private static boolean acceptTrackZero7Bit(SystemEvent e) {
@@ -548,7 +550,8 @@ final class MelodyState {
         ChannelState[] s = new ChannelState[MAX_LOGICAL_CHANNELS];
         for (int i = 0; i < s.length; i++) s[i] = new ChannelState();
         // Channel 9 starts in percussion mode.
-        if (s.length > 9) s[9].percussion = true;
+        s[9].percussion = true;
+        s[9].appliedPatch = new NativePatchState(120, 0, 0);
         return s;
     }
 
@@ -582,6 +585,7 @@ final class MelodyState {
         int pitchRange = DEFAULT_PITCH_RANGE;
         int modulation = DEFAULT_MODULATION;
         boolean noteOnSuppressed;
+        NativePatchState appliedPatch = new NativePatchState(125, 0, 0);
 
         boolean allowsOrdinaryNoteOn() {
             return !noteOnSuppressed;
@@ -612,11 +616,11 @@ final class MelodyState {
         final int order;
         final MelodyProgram.ChannelSnapshot channel;
         final boolean sounding;
-        final boolean machinePatchFallback;
+        final int normalReplacementKey;
         final int synthRoute;
 
         ActiveNote(int a, int b, int c, int d, int e, int f, int g, int h, int i,
-                MelodyProgram.ChannelSnapshot j, boolean k, boolean machinePatchFallback, int synthRoute) {
+                MelodyProgram.ChannelSnapshot j, boolean k, int normalReplacementKey, int synthRoute) {
             sourceTrack = a;
             sourceVoice = b;
             logicalChannel = c;
@@ -628,18 +632,18 @@ final class MelodyState {
             order = i;
             channel = j;
             sounding = k;
-            this.machinePatchFallback = machinePatchFallback;
+            this.normalReplacementKey = normalReplacementKey;
             this.synthRoute = synthRoute;
         }
 
         ActiveNote refreshGate(int end) {
             return new ActiveNote(sourceTrack, sourceVoice, logicalChannel, nativeNote, pitchOffset,
-                    velocity, rawStartTick, end, order, channel, sounding, machinePatchFallback, synthRoute);
+                    velocity, rawStartTick, end, order, channel, sounding, normalReplacementKey, synthRoute);
         }
 
         MelodyProgram.NativeNote toNativeNote(int end, int endOrder) {
             return new MelodyProgram.NativeNote(sourceTrack, sourceVoice, logicalChannel, nativeNote,
-                    pitchOffset, velocity, rawStartTick, end, order, endOrder, channel, machinePatchFallback);
+                    pitchOffset, velocity, rawStartTick, end, order, endOrder, channel);
         }
 
         MelodyProgram.NoteAction toAction(boolean noteOn, int rawTick, int actionOrder) {
@@ -653,7 +657,8 @@ final class MelodyState {
                     rawTick,
                     actionOrder,
                     channel,
-                    machinePatchFallback,
+                    nativeNote & 255,
+                    normalReplacementKey,
                     synthRoute);
         }
     }

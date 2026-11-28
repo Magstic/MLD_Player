@@ -866,7 +866,13 @@ Handler IDs `0x403..0x406`:
 - layered-normal registers patches from `F0 04` and `F0 05` records
 - layered-ft has no action for leading `0xF0`
 
-Normal-synth `0x12/0x32` uses byte `4` bit 7 to register or remove a patch. Its mode, bank and program or drum note come from bytes `5..7`. `0x93` registers a patch using its mode and instrument fields. Matching a registered patch selects the backend's replacement configuration for that channel at note-on. Melodic keys match the patch kind and program. Percussion keys also match the note.
+Normal-synth `0x12/0x32` uses byte `4` bit 7 to register or remove a patch. Its mode, bank and program or drum note come from bytes `5..7`. `0x93` registers a patch using its mode and instrument fields. `F0 04`, `F0 05` and `31 10` codes `4/5` register keys. The registry stores patch identities. The forwarded records supply no synthesis parameters to the replacement.
+
+At note-on, melodic keys match the applied patch kind and program. Percussion keys also match the note. Patch kind `17` selects a replacement without registration. A melodic bank change takes effect when the patch helper next runs. A track-zero `0xBF` retains the registry.
+
+The standard replacement on logical channel `9` uses bank kind `120`, program `0`, and drum key `35`. Other channels use bank kind `121`, program `0`, and retain the incoming key. The replacement applies to the current note-on only. Gate expiry uses the incoming native key.
+
+The replacement piano has five key regions. The replacement bass drum uses two layers. Both use signed 8-bit waves, linear interpolation with 12 fractional phase bits, and integer envelopes and filtering at 32 kHz. Pitch, modulation and gain advance in 128-frame blocks. Events due at a block's end are applied before that block is rendered.
 
 FT type-3 leading commands:
 

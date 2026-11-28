@@ -21,7 +21,8 @@ public final class AudioPlaybackSource {
     private final Set<Integer> replacedNoteOrders;
     private final long linearFrameCount;
     private final Auxiliary3dTimeline spatial;
-    private final NativeProgram continuingSampledProgram;
+    private final NativeProgram continuingProgram;
+    private final boolean continuingNormalSynth;
 
     AudioPlaybackSource(
             long semanticEndMicros,
@@ -31,14 +32,16 @@ public final class AudioPlaybackSource {
             List<Voice> voices,
             Set<Integer> replacedNoteOrders,
             Auxiliary3dTimeline spatial,
-            NativeProgram continuingSampledProgram) {
+            NativeProgram continuingProgram,
+            boolean continuingNormalSynth) {
         this.loop = loop;
         this.loopStartMicros = Math.max(0L, loopStartMicros);
         this.loopEndMicros = Math.max(this.loopStartMicros + 1L, loopEndMicros);
         this.voices = Collections.unmodifiableList(new ArrayList<Voice>(voices));
         this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
         this.spatial = spatial;
-        this.continuingSampledProgram = continuingSampledProgram;
+        this.continuingProgram = continuingProgram;
+        this.continuingNormalSynth = continuingNormalSynth;
         long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
             end = Math.max(end, safeAdd(voice.startFrame, voice.frameCount));
@@ -52,6 +55,10 @@ public final class AudioPlaybackSource {
 
     public boolean rendersNote(int order) {
         return replacedNoteOrders.contains(order);
+    }
+
+    public boolean rendersContinuingNormalSynth() {
+        return continuingNormalSynth;
     }
 
     public long getLinearDurationMicros() {
@@ -92,7 +99,7 @@ public final class AudioPlaybackSource {
                 Math.max(1L, wholePassMicros),
                 linearFrameCount,
                 spatial,
-                continuingSampledProgram == null ? null : new NativeSampledLoop(continuingSampledProgram));
+                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, continuingNormalSynth));
     }
 
     public long transportDurationMicros(int requestedLoopCount, long wholePassMicros) {
@@ -170,10 +177,15 @@ public final class AudioPlaybackSource {
 
         @Override
         void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
-            int sourceOffset = sourceIndex * 2;
-            for (int i = 0; i < count; i++, sourceOffset += 2) {
-                buses.add(targetIndex + i, route, samples[sourceOffset], samples[sourceOffset + 1]);
-            }
+            mixSynth(buses, samples, route, sourceIndex, targetIndex, count);
+        }
+    }
+
+    static void mixSynth(MfiAudioMixer.Buses buses, int[] samples, int route,
+            int sourceIndex, int targetIndex, int count) {
+        int sourceOffset = sourceIndex * 2;
+        for (int i = 0; i < count; i++, sourceOffset += 2) {
+            buses.add(targetIndex + i, route, samples[sourceOffset], samples[sourceOffset + 1]);
         }
     }
 

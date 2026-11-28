@@ -17,7 +17,7 @@ public final class AudioPcmTimeline {
     private final boolean infinite;
     private final long totalFrames;
     private final Auxiliary3dTimeline spatial;
-    private final NativeSampledLoop continuingSamples;
+    private final NativePcmLoop continuingPcm;
 
     AudioPcmTimeline(
             int sampleRate,
@@ -29,7 +29,7 @@ public final class AudioPcmTimeline {
             long wholePassMicros,
             long linearFrameCount,
             Auxiliary3dTimeline spatial,
-            NativeSampledLoop continuingSamples) {
+            NativePcmLoop continuingPcm) {
         this.sampleRate = sampleRate;
         this.voices = voices;
         this.nativeInfiniteLoop = nativeInfiniteLoop;
@@ -42,8 +42,8 @@ public final class AudioPcmTimeline {
         this.linearFrameCount = Math.max(1L, linearFrameCount);
         this.infinite = nativeInfiniteLoop || requestedWholeLoopCount < 0;
         this.totalFrames = infinite ? Long.MAX_VALUE : finiteTotalFrames();
-        this.continuingSamples = continuingSamples;
-        if (spatial == null || continuingSamples != null) {
+        this.continuingPcm = continuingPcm;
+        if (spatial == null || continuingPcm != null) {
             this.spatial = null;
         } else if (nativeInfiniteLoop) {
             this.spatial = spatial.repeating(this.loopStartMicros, loopBodyMicros, -1);
@@ -71,8 +71,8 @@ public final class AudioPcmTimeline {
         if (frames <= 0) return new byte[0];
         MfiAudioMixer.Buses buses = new MfiAudioMixer.Buses(frames);
         long chunkEnd = AudioPlaybackSource.safeAdd(transportStartFrame, frames);
-        if (continuingSamples != null) {
-            continuingSamples.mix(buses, transportStartFrame, chunkEnd, firstStartMicros);
+        if (continuingPcm != null) {
+            continuingPcm.mix(buses, transportStartFrame, chunkEnd, firstStartMicros);
         } else {
             for (AudioPlaybackSource.Voice voice : voices) {
                 mixVoiceInstances(buses, transportStartFrame, chunkEnd, voice, firstStartMicros);

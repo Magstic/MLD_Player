@@ -1,15 +1,18 @@
 package audio;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import mld.semantic.AudioProgram;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
-/** Continues sampled playback across parser cycles whose audio state can change. */
-final class NativeSampledLoop {
+/** Continues PCM playback across parser cycles whose audio state can change. */
+final class NativePcmLoop {
     private final NativeProgram program;
+    private final boolean renderNormalSynth;
     private SampledVoiceScheduler scheduler;
+    private NormalSynthRenderer normalSynth;
     private NativeLoopRuntime runtime;
     private NativeLoopRuntime.Cycle cycle;
     private List<AudioProgram.AudioAction> actions;
@@ -20,8 +23,9 @@ final class NativeSampledLoop {
     private long previousWindowStart;
     private long nextCycleMicros;
 
-    NativeSampledLoop(NativeProgram program) {
+    NativePcmLoop(NativeProgram program, boolean renderNormalSynth) {
         this.program = program;
+        this.renderNormalSynth = renderNormalSynth;
         reset();
     }
 
@@ -29,9 +33,15 @@ final class NativeSampledLoop {
         if (start < previousWindowStart) reset();
         previousWindowStart = start;
         collectSpatialEvents(end);
+        long scheduleEnd = end;
+        if (normalSynth != null) {
+            int block = NormalSynthVoice.BLOCK_FRAMES;
+            // A synth event at the end of a block must be queued before that block is rendered.
+            scheduleEnd = AudioPlaybackSource.safeAdd(end, (block - end % block) % block + 1);
+        }
         while (true) {
             if (actionIndex == actions.size()) {
-                if (frameAt(nextCycleMicros) >= end) break;
+                if (frameAt(nextCycleMicros) >= scheduleEnd) break;
                 advanceCycle();
                 collectSpatialEvents(end);
                 continue;
@@ -44,13 +54,14 @@ final class NativeSampledLoop {
             }
             long micros = actionMicros(action.rawTick);
             long frame = frameAt(micros);
-            if (frame >= end) break;
+            if (frame >= scheduleEnd) break;
             scheduler.discardBefore(Math.min(start, frame));
             scheduler.apply(action, micros);
             actionIndex++;
         }
         scheduler.discardBefore(start);
         scheduler.mix(buses, start, end, firstVoiceMicros);
+        if (normalSynth != null) normalSynth.mix(buses, start, end, firstVoiceMicros);
         if (!spatial.isEmpty()) {
             spatial.discardBefore(start);
             buses.positionAuxiliary(spatial, start, firstVoiceMicros);
@@ -75,6 +86,10 @@ final class NativeSampledLoop {
         runtime = null;
         cycle = null;
         actions = program.audio.executionActions;
+        if (renderNormalSynth) {
+            normalSynth = new NormalSynthRenderer(new ArrayList<AudioPlaybackSource.Voice>());
+            normalSynth.enqueue(program, 0L, program.nativeLoop.initialEndRawTick());
+        }
         resourceEvents = program.audio.resourceEvents;
         spatial = new Auxiliary3dTimeline();
         actionIndex = 0;
@@ -94,6 +109,7 @@ final class NativeSampledLoop {
         }
         cycle = next;
         actions = cycle.program.audio.executionActions;
+        if (normalSynth != null) normalSynth.enqueue(cycle.program, cycle.transportStartMicros, Integer.MAX_VALUE);
         resourceEvents = cycle.program.audio.resourceEvents;
         actionIndex = 0;
         resourceEventIndex = 0;

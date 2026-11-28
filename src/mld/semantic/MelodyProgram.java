@@ -48,7 +48,9 @@ public final class MelodyProgram {
         public final int rawTick;
         public final int order;
         public final ChannelSnapshot channel;
-        public final boolean machinePatchFallback;
+        public final int nativeKey;
+        /** The factory replacement's key, or -1 when the normal backend uses the selected patch. */
+        public final int normalReplacementKey;
         public final int synthRoute;
 
         NoteAction(
@@ -61,7 +63,8 @@ public final class MelodyProgram {
                 int rawTick,
                 int order,
                 ChannelSnapshot channel,
-                boolean machinePatchFallback,
+                int nativeKey,
+                int normalReplacementKey,
                 int synthRoute) {
             this.noteOn = noteOn;
             this.sourceTrack = sourceTrack;
@@ -72,7 +75,8 @@ public final class MelodyProgram {
             this.rawTick = rawTick;
             this.order = order;
             this.channel = channel;
-            this.machinePatchFallback = machinePatchFallback;
+            this.nativeKey = nativeKey;
+            this.normalReplacementKey = normalReplacementKey;
             this.synthRoute = synthRoute;
         }
     }
@@ -151,10 +155,9 @@ public final class MelodyProgram {
         public final int order;
         public final int endOrder;
         public final ChannelSnapshot channel;
-        public final boolean machinePatchFallback;
 
         NativeNote(int a, int b, int c, int d, int e, int f, int g, int h, int i, int endOrder,
-                ChannelSnapshot j, boolean machinePatchFallback) {
+                ChannelSnapshot j) {
             sourceTrack = a;
             sourceVoice = b;
             logicalChannel = c;
@@ -166,7 +169,6 @@ public final class MelodyProgram {
             order = i;
             this.endOrder = endOrder;
             channel = j;
-            this.machinePatchFallback = machinePatchFallback;
         }
     }
 

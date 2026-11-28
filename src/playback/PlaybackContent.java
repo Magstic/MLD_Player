@@ -2,6 +2,7 @@ package playback;
 
 import audio.AudioPlaybackSource;
 import midi.MidiPlan;
+import mld.semantic.MelodyProgram;
 import mld.semantic.NativeProgram;
 
 /** Immutable media participants and native timing needed by one shared playback session. */
@@ -30,6 +31,11 @@ public final class PlaybackContent {
         if (audio == null || midi.notes.isEmpty()) return true;
         for (MidiPlan.CompiledNote note : midi.notes) {
             if (!isRenderedByPcm(note.startOrder)) return true;
+        }
+        if (audio.rendersContinuingNormalSynth()) {
+            for (MelodyProgram.NoteAction note : program.nativeLoop.openRuntime().nextCycle().program.melody.noteActions) {
+                if (note.noteOn && note.normalReplacementKey < 0) return true;
+            }
         }
         return false;
     }

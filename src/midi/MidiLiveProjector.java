@@ -21,11 +21,14 @@ public final class MidiLiveProjector {
     private final List<String> warnings = new ArrayList<String>();
     private final MidiProjectionState state;
     private final Set<Long> replacedCycleNotes = new HashSet<Long>();
+    private final boolean normalSynthPcm;
 
-    public MidiLiveProjector(MidiPlan basePlan, NativeProgram baseProgram, IntPredicate renderedByPcm) {
+    public MidiLiveProjector(MidiPlan basePlan, NativeProgram baseProgram,
+            IntPredicate renderedByPcm, boolean normalSynthPcm) {
         if (basePlan == null || baseProgram == null) {
             throw new IllegalArgumentException("Base MIDI and native programs are required.");
         }
+        this.normalSynthPcm = normalSynthPcm;
         for (int channel = 0; channel < outputChannels.length; channel++) {
             outputChannels[channel] = channel;
         }
@@ -37,7 +40,7 @@ public final class MidiLiveProjector {
         state.project(baseProgram);
         state.discardProjectedOutput();
         LoopModel.InfiniteRegion region = baseProgram.loop.infiniteRegion;
-        if (region != null) {
+        if (region != null && !normalSynthPcm) {
             int start = region.parserCycleStartRawTick;
             int length = region.parserCycleEndRawTick - start;
             for (MelodyProgram.NativeNote note : baseProgram.melody.notes) {
@@ -74,7 +77,8 @@ public final class MidiLiveProjector {
             if (logical < 0 || logical >= 16) continue;
             int base = action.channel.percussion ? 35 : 45;
             int note = clamp(0, 127, base + action.pitchOffset);
-            if (replacedCycleNotes.contains(noteAtPhase(action.rawTick, logical, note, action.noteOn))) continue;
+            if (normalSynthPcm ? action.normalReplacementKey >= 0
+                    : replacedCycleNotes.contains(noteAtPhase(action.rawTick, logical, note, action.noteOn))) continue;
             result.add(new Event(
                     cycle.transportMicrosAtRawTick(cycle.rawStartTick + action.rawTick),
                     action.noteOn ? 2 : 0,

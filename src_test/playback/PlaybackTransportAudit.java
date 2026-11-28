@@ -40,7 +40,8 @@ public final class PlaybackTransportAudit {
         auditLoopVoiceTailCrossesPassBoundary();
         auditPcmOnlyWholeRepeatIncludesTail();
         auditMixedWholeRepeatBoundaryRestart();
-        auditFtNoteOwnershipAcrossNativeLoop();
+        auditSynthNoteOwnershipAcrossNativeLoop(true);
+        auditSynthNoteOwnershipAcrossNativeLoop(false);
         auditPauseResumeRestoresHeldNotes();
         auditMidiSeek();
         auditPcmSeek();
@@ -283,18 +284,20 @@ public final class PlaybackTransportAudit {
         participant.close();
     }
 
-    private static void auditFtNoteOwnershipAcrossNativeLoop() {
+    private static void auditSynthNoteOwnershipAcrossNativeLoop(boolean ft) {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
-        events.add(new MachineDependentEvent(0, 0, 0, 0, 0xFF,
-                new byte[] {0x71, (byte)0x92, 0x41, 1, 60, 0}));
-        events.add(system(1, 2, 0xDD, 0x00));
-        events.add(note(2, 3, 2, 15));
-        events.add(new NoteEvent(0, 3, 0, 4, 0x54, 1, 20, 2, 48, 0, 0));
-        events.add(system(4, 8, 0xDD, 0x01));
+        byte[] command = ft ? new byte[] {0x71, (byte)0x92, 0x41, 1, 60, 0}
+                : new byte[] {0x71, 0x12, 7, 0, 4, (byte)0x80, 0, 0, 0};
+        events.add(new MachineDependentEvent(0, 0, 0, 0, 0xFF, command));
+        events.add(new SystemEvent(0, 1, 0, 0, 0xE0, 65, "program", 1, 0));
+        events.add(system(2, 2, 0xDD, 0x00));
+        events.add(note(3, 3, 2, 15));
+        events.add(new NoteEvent(0, 4, 0, 4, 0x54, 1, 20, 2, 48, 0, 0));
+        events.add(system(5, 8, 0xDD, 0x01));
         NativeProgram program = compile(events, 8);
         MidiPlan midi = new MidiProjector().project(program);
         AudioRenderer renderer = new AudioRenderer();
-        eqBool("FT fixture has a periodic PCM schedule", true, renderer.hasRenderableAudio(program));
+        eqBool("synth fixture has native PCM", true, renderer.hasRenderableAudio(program));
         PlaybackContent content = new PlaybackContent(midi, renderer.preparePlayback(program), program);
         eqBool("ordinary note keeps the MIDI participant", true, content.hasMidi());
         TransportTimeline timeline = TransportTimeline.from(content, 0);
@@ -304,14 +307,14 @@ public final class PlaybackTransportAudit {
             long cycleEnd = program.timing.rawTickToMicros(program.nativeLoop.initialEndRawTick());
             participant.sync(cycleEnd - 1);
             int ordinaryNote = midiNoteAt(midi, 4);
-            int ftNote = midiNoteAt(midi, 3);
+            int replacedNote = midiNoteAt(midi, 3);
             int ordinaryStarts = receiver.count(ShortMessage.NOTE_ON, ordinaryNote);
-            if (ordinaryStarts == 0) fail("FT fixture MIDI", "ordinary note did not play in the initial passes");
+            if (ordinaryStarts == 0) fail("synth fixture MIDI", "ordinary note did not play in the initial passes");
             participant.sync(cycleEnd + timeline.loopBodyMicros - 1);
             eq("ordinary note continues into the next cycle", ordinaryStarts + 1,
                     receiver.count(ShortMessage.NOTE_ON, ordinaryNote));
-            eq("FT note-on stays in PCM", 0, receiver.count(ShortMessage.NOTE_ON, ftNote));
-            eq("FT note-off stays in PCM", 0, receiver.count(ShortMessage.NOTE_OFF, ftNote));
+            eq("native synth note-on stays in PCM", 0, receiver.count(ShortMessage.NOTE_ON, replacedNote));
+            eq("native synth note-off stays in PCM", 0, receiver.count(ShortMessage.NOTE_OFF, replacedNote));
         } finally {
             participant.close();
         }

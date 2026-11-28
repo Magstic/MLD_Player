@@ -172,7 +172,8 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         nativeCycleIndex = 0;
         nativeCycleEvents = Collections.emptyList();
         nativeRuntime = content.program.nativeLoop.openRuntime();
-        liveProjector = new MidiLiveProjector(content.midi, content.program, content::isRenderedByPcm);
+        liveProjector = new MidiLiveProjector(content.midi, content.program, content::isRenderedByPcm,
+                content.audio != null && content.audio.rendersContinuingNormalSynth());
     }
 
     void stop() {

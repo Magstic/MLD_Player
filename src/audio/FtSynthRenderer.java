@@ -5,7 +5,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -67,27 +66,12 @@ final class FtSynthRenderer {
                 && new FtSynthRenderer(Collections.emptyList(), Collections.emptySet()).execute(program, true);
     }
 
-    static Set<Integer> render(NativeProgram program, List<AudioPlaybackSource.Voice> voices) {
-        if (!hasFtCommands(program)) return Collections.emptySet();
-        Set<Integer> replacedNoteOrders = new HashSet<Integer>();
-        new FtSynthRenderer(voices, replacedNoteOrders).execute(program, false);
-        return replacedNoteOrders;
+    static void render(NativeProgram program, List<AudioPlaybackSource.Voice> voices, Set<Integer> replacedNoteOrders) {
+        if (hasFtCommands(program)) new FtSynthRenderer(voices, replacedNoteOrders).execute(program, false);
     }
 
     private boolean execute(NativeProgram program, boolean probe) {
-        List<Event> events = new ArrayList<Event>();
-        for (MachineSynthCommand command : program.melody.machineSynthCommands) {
-            if (command.ftEffect != MachineSynthCommand.FtEffect.NONE) {
-                events.add(new Event(program, command.rawTick, command.order, command, null, null));
-            }
-        }
-        for (MelodyProgram.NoteAction note : program.melody.noteActions) {
-            events.add(new Event(program, note.rawTick, note.order, null, note, null));
-        }
-        for (MelodyProgram.NativeControl control : program.melody.controls) {
-            events.add(new Event(program, control.rawTick, control.order, null, null, control));
-        }
-        events.sort(Comparator.comparingInt((Event event) -> event.tick).thenComparingInt(event -> event.order));
+        List<SynthEvent> events = SynthEvent.timeline(program, true);
 
         int index = 0;
         long frame = 0;
@@ -98,7 +82,7 @@ final class FtSynthRenderer {
                 frame = Math.max(frame, next);
             }
             while (index < events.size() && events.get(index).frame <= frame) {
-                Event event = events.get(index++);
+                SynthEvent event = events.get(index++);
                 if (event.machine != null) {
                     machine(event.machine);
                 } else {
@@ -252,7 +236,7 @@ final class FtSynthRenderer {
         return patch;
     }
 
-    private void enqueue(TimingModel timing, Event event, int channel, long frame) {
+    private void enqueue(TimingModel timing, SynthEvent event, int channel, long frame) {
         if (event.control != null && !supportsAuxiliaryControl(event.control.sourceCommand)) return;
         TimingModel.Point current = null;
         for (int slot = 0; slot < auxiliary.length; slot++) {
@@ -285,7 +269,7 @@ final class FtSynthRenderer {
         return code == 0xBA || code == 0xFF || (code >= 0xE0 && code <= 0xEA && code != 0xE5 && code != 0xE9);
     }
 
-    private boolean dispatch(Event event, int channel, Lane lane, FtAuxiliaryVoice aux,
+    private boolean dispatch(SynthEvent event, int channel, Lane lane, FtAuxiliaryVoice aux,
             long frame, long micros, boolean probe) {
         if (event.control != null) {
             channelControl(event.control, channel, lane, aux);
@@ -438,37 +422,12 @@ final class FtSynthRenderer {
         return Math.max(0, Math.min(127, value));
     }
 
-    private static final class Event {
-        final int tick;
-        final int order;
-        final long micros;
-        final long frame;
-        final MachineSynthCommand machine;
-        final MelodyProgram.NoteAction note;
-        final MelodyProgram.NativeControl control;
-
-        Event(NativeProgram program, int tick, int order, MachineSynthCommand machine,
-                MelodyProgram.NoteAction note, MelodyProgram.NativeControl control) {
-            this.tick = tick;
-            this.order = order;
-            micros = AudioPlaybackSource.playbackMicrosAt(program, tick);
-            frame = micros / BLOCK_MICROS * BLOCK;
-            this.machine = machine;
-            this.note = note;
-            this.control = control;
-        }
-
-        int channel() {
-            return note != null ? note.logicalChannel : control.logicalChannel;
-        }
-    }
-
     private static final class Delayed {
         final long frame;
         final int slot;
-        final Event event;
+        final SynthEvent event;
 
-        Delayed(long frame, int slot, Event event) {
+        Delayed(long frame, int slot, SynthEvent event) {
             this.frame = frame;
             this.slot = slot;
             this.event = event;
