@@ -7,11 +7,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.IntPredicate;
+import java.util.function.Function;
 
 import javax.sound.midi.ShortMessage;
 
 import mld.semantic.MelodyProgram;
-import mld.semantic.LoopModel;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
@@ -20,15 +20,17 @@ public final class MidiLiveProjector {
     private final int[] outputChannels = new int[16];
     private final List<String> warnings = new ArrayList<String>();
     private final MidiProjectionState state;
-    private final Set<Long> replacedCycleNotes = new HashSet<Long>();
-    private final boolean normalSynthPcm;
+    private final Set<Integer> nativeStarts = new HashSet<Integer>();
+    private final IntPredicate initialPcmNotes;
+    private final Function<NativeLoopRuntime.Cycle, IntPredicate> livePcmNotes;
 
     public MidiLiveProjector(MidiPlan basePlan, NativeProgram baseProgram,
-            IntPredicate renderedByPcm, boolean normalSynthPcm) {
+            IntPredicate initialPcmNotes, Function<NativeLoopRuntime.Cycle, IntPredicate> livePcmNotes) {
         if (basePlan == null || baseProgram == null) {
             throw new IllegalArgumentException("Base MIDI and native programs are required.");
         }
-        this.normalSynthPcm = normalSynthPcm;
+        this.initialPcmNotes = initialPcmNotes;
+        this.livePcmNotes = livePcmNotes;
         for (int channel = 0; channel < outputChannels.length; channel++) {
             outputChannels[channel] = channel;
         }
@@ -39,20 +41,6 @@ public final class MidiLiveProjector {
         state = new MidiProjectionState(new MidiTimingMapper(baseProgram.timing), warnings);
         state.project(baseProgram);
         state.discardProjectedOutput();
-        LoopModel.InfiniteRegion region = baseProgram.loop.infiniteRegion;
-        if (region != null && !normalSynthPcm) {
-            int start = region.parserCycleStartRawTick;
-            int length = region.parserCycleEndRawTick - start;
-            for (MelodyProgram.NativeNote note : baseProgram.melody.notes) {
-                if (note.rawStartTick < start || note.rawStartTick >= start + length
-                        || !renderedByPcm.test(note.order)) continue;
-                int key = clamp(0, 127, (note.channel.percussion ? 35 : 45) + note.pitchOffset);
-                replacedCycleNotes.add(noteAtPhase(note.rawStartTick - start, note.logicalChannel, key, true));
-                int end = note.rawEndTick - start;
-                if (end > length) end = 1 + (end - 1) % length;
-                replacedCycleNotes.add(noteAtPhase(end, note.logicalChannel, key, false));
-            }
-        }
     }
 
     public List<Event> project(NativeLoopRuntime.Cycle cycle) {
@@ -71,14 +59,19 @@ public final class MidiLiveProjector {
                     control.data2,
                     control.executionOrder()));
         }
+        IntPredicate pcmNotes = livePcmNotes.apply(cycle);
         for (MelodyProgram.NoteAction action
                 : cycle.program.melody.noteActions) {
             int logical = action.logicalChannel;
             if (logical < 0 || logical >= 16) continue;
             int base = action.channel.percussion ? 35 : 45;
             int note = clamp(0, 127, base + action.pitchOffset);
-            if (normalSynthPcm ? action.normalReplacementKey >= 0
-                    : replacedCycleNotes.contains(noteAtPhase(action.rawTick, logical, note, action.noteOn))) continue;
+            if (action.noteOn && pcmNotes.test(action.startOrder)) {
+                nativeStarts.add(action.startOrder);
+                continue;
+            }
+            if (!action.noteOn && (nativeStarts.remove(action.startOrder)
+                    || initialPcmNotes.test(action.startOrder))) continue;
             result.add(new Event(
                     cycle.transportMicrosAtRawTick(cycle.rawStartTick + action.rawTick),
                     action.noteOn ? 2 : 0,
@@ -90,10 +83,6 @@ public final class MidiLiveProjector {
         }
         Collections.sort(result, EVENT_ORDER);
         return Collections.unmodifiableList(result);
-    }
-
-    private static long noteAtPhase(int tick, int channel, int key, boolean noteOn) {
-        return ((long)tick << 12) | ((long)channel << 8) | (key << 1) | (noteOn ? 1 : 0);
     }
 
     private int outputChannel(int logicalChannel, int projectedChannel) {

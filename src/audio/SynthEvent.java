@@ -7,6 +7,7 @@ import java.util.List;
 import mld.semantic.MachineSynthCommand;
 import mld.semantic.MelodyProgram;
 import mld.semantic.NativeProgram;
+import mld.semantic.TimingModel;
 
 /** Note and control events in native synth dispatch order. */
 final class SynthEvent {
@@ -20,20 +21,18 @@ final class SynthEvent {
     final MachineSynthCommand machine;
     final MelodyProgram.NoteAction note;
     final MelodyProgram.NativeControl control;
+    final TimingModel timing;
 
     private SynthEvent(long micros, int tick, int order, MachineSynthCommand machine,
-            MelodyProgram.NoteAction note, MelodyProgram.NativeControl control) {
+            MelodyProgram.NoteAction note, MelodyProgram.NativeControl control, TimingModel timing) {
         this.tick = tick;
         this.order = order;
         this.micros = micros;
-        frame = micros / BLOCK_MICROS * BLOCK_FRAMES;
+        frame = ftFrameAt(micros);
         this.machine = machine;
         this.note = note;
         this.control = control;
-    }
-
-    static List<SynthEvent> timeline(NativeProgram program, boolean includeFtCommands) {
-        return timeline(program, includeFtCommands, 0L, Integer.MAX_VALUE);
+        this.timing = timing;
     }
 
     static List<SynthEvent> timeline(NativeProgram program, boolean includeFtCommands,
@@ -41,19 +40,19 @@ final class SynthEvent {
         List<SynthEvent> events = new ArrayList<SynthEvent>();
         if (includeFtCommands) {
             for (MachineSynthCommand command : program.melody.machineSynthCommands) {
-                if (command.ftEffect != MachineSynthCommand.FtEffect.NONE) {
+                if (command.rawTick <= lastRawTick && command.ftEffect != MachineSynthCommand.FtEffect.NONE) {
                     events.add(new SynthEvent(microsAt(program, startMicros, command.rawTick),
-                            command.rawTick, command.order, command, null, null));
+                            command.rawTick, command.order, command, null, null, program.timing));
                 }
             }
         }
         for (MelodyProgram.NoteAction note : program.melody.noteActions) {
             if (note.rawTick <= lastRawTick) events.add(new SynthEvent(microsAt(program, startMicros, note.rawTick),
-                    note.rawTick, note.order, null, note, null));
+                    note.rawTick, note.order, null, note, null, program.timing));
         }
         for (MelodyProgram.NativeControl control : program.melody.controls) {
             if (control.rawTick <= lastRawTick) events.add(new SynthEvent(microsAt(program, startMicros, control.rawTick),
-                    control.rawTick, control.order, null, null, control));
+                    control.rawTick, control.order, null, null, control, program.timing));
         }
         events.sort(Comparator.comparingInt((SynthEvent event) -> event.tick).thenComparingInt(event -> event.order));
         return events;
@@ -66,6 +65,10 @@ final class SynthEvent {
     // The normal backend dispatches through the end of the next DSP block before rendering it.
     static long normalFrameAt(long micros) {
         return Math.max(0L, micros - 1L) / BLOCK_MICROS * BLOCK_FRAMES;
+    }
+
+    static long ftFrameAt(long micros) {
+        return micros / BLOCK_MICROS * BLOCK_FRAMES;
     }
 
     int channel() {

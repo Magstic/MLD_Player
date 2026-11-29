@@ -67,7 +67,8 @@ public final class AudioRendererAudit {
         auditMixedUnsupportedProgramFailsClosed();
         auditSampledInfiniteLoopClock();
         auditEvolvingSampledLoop();
-        auditEvolvingNormalSynthLoop();
+        auditEvolvingSynthLoop(false);
+        auditEvolvingSynthLoop(true);
         auditFractionalLoopFramePhase();
         auditStrictRendererBoundary();
         System.out.println("AudioRendererAudit: PASS");
@@ -99,6 +100,16 @@ public final class AudioRendererAudit {
         assertSynthPcmPrefix("Bundled FT factory auxiliary voice", renderer.render(factory), 4096, 0xD6E92368L);
         NativeProgram routed = compiler.compile(withThrd(trackFile(factoryTrack), 0, 0, 1)).getNativeProgram();
         assertSynthPcmPrefix("FT auxiliary part keeps the main stereo bus", renderer.render(routed), 4096, 0xD6E92368L);
+        byte[] heldTrack = {
+                0, (byte)0xFF, (byte)0xFF, 0, 6, 0x71, (byte)0x92, 0x41, 1, 60, 0,
+                0, 15, 50, 20, (byte)0xFF, (byte)0xB0, 0, 80, (byte)0xFF, (byte)0xDF, 0
+        };
+        StereoPcm muted = renderer.render(compiler.compile(trackFile(heldTrack)).getNativeProgram());
+        assertSignalInRange("FT note sounds before master mute", muted, 0, 4096);
+        short[] mutedSamples = muted.copyInterleavedPcm16();
+        for (int i = 6656 * 2; i < 12000 * 2; i++) {
+            if (mutedSamples[i] != 0) fail("FT master mute while held", Integer.toString(i));
+        }
     }
 
     private static void auditNormalSynthReplacement() throws IOException {
@@ -1810,15 +1821,20 @@ public final class AudioRendererAudit {
         }
     }
 
-    private static void auditEvolvingNormalSynthLoop() throws IOException {
-        byte[] track = {
+    private static void auditEvolvingSynthLoop(boolean ft) throws IOException {
+        byte[] prefix = ft ? new byte[] {
+                0, (byte)0xFF, (byte)0xFF, 0, 6, 0x71, (byte)0x92, 0x41, 1, 60, 0
+        } : new byte[] {
             0, (byte)0xFF, (byte)0xE0, 4,
-            0, (byte)0xFF, (byte)0xFF, 0, 9, 0x71, 0x12, 7, 0, 4, (byte)0x80, 0, 0, 4,
+                0, (byte)0xFF, (byte)0xFF, 0, 9, 0x71, 0x12, 7, 0, 4, (byte)0x80, 0, 0, 4
+        };
+        byte[] loop = {
             2, (byte)0xFF, (byte)0xDD, 0,
             1, 15, 5,
             4, (byte)0xFF, (byte)0xBD, 0x43,
             2, (byte)0xFF, (byte)0xDD, 1
         };
+        byte[] track = ByteBuffer.allocate(prefix.length + loop.length).put(prefix).put(loop).array();
         MldCompiler compiler = new MldCompiler();
         NativeProgram evolving = compiler.compile(trackFile(track)).getNativeProgram();
         track[track.length - 1] = 0x15;
@@ -1826,8 +1842,8 @@ public final class AudioRendererAudit {
         AudioRenderer renderer = new AudioRenderer();
         AudioPlaybackSource source = renderer.preparePlayback(evolving);
         AudioPcmTimeline timeline = source.forTransport(0, source.getLinearDurationMicros());
-        if (!source.rendersContinuingNormalSynth() || !timeline.isInfinite()) {
-            fail("normal synth loop", "continuation did not use native PCM");
+        if (!timeline.isInfinite()) {
+            fail("synth loop", "continuation did not use native PCM");
         }
         short[] expected = renderer.render(finite).copyInterleavedPcm16();
         int end = (int)(evolving.nativeLoop.initialEndMicros() * 32 / 1000) + 4000;
@@ -1835,7 +1851,7 @@ public final class AudioRendererAudit {
             ByteBuffer actual = ByteBuffer.wrap(timeline.renderFrames(start, Math.min(509, end - start)))
                     .order(java.nio.ByteOrder.LITTLE_ENDIAN);
             for (int i = start * 2; actual.hasRemaining(); i++) {
-                if (expected[i] != actual.getShort()) fail("normal synth loop sample", Integer.toString(i));
+                if (expected[i] != actual.getShort()) fail("synth loop sample", ft + " / " + i);
             }
         }
     }

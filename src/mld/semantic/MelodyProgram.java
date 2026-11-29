@@ -47,6 +47,7 @@ public final class MelodyProgram {
         public final int velocity;
         public final int rawTick;
         public final int order;
+        public final int startOrder;
         public final ChannelSnapshot channel;
         public final int nativeKey;
         /** The factory replacement's key, or -1 when the normal backend uses the selected patch. */
@@ -62,6 +63,7 @@ public final class MelodyProgram {
                 int velocity,
                 int rawTick,
                 int order,
+                int startOrder,
                 ChannelSnapshot channel,
                 int nativeKey,
                 int normalReplacementKey,
@@ -74,6 +76,7 @@ public final class MelodyProgram {
             this.velocity = velocity;
             this.rawTick = rawTick;
             this.order = order;
+            this.startOrder = startOrder;
             this.channel = channel;
             this.nativeKey = nativeKey;
             this.normalReplacementKey = normalReplacementKey;

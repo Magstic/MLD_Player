@@ -656,6 +656,7 @@ final class MelodyState {
                     velocity,
                     rawTick,
                     actionOrder,
+                    order,
                     channel,
                     nativeNote & 255,
                     normalReplacementKey,

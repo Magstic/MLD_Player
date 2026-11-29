@@ -6,8 +6,11 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.IntPredicate;
 
 import mld.semantic.LoopModel;
+import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
 /** Immutable PCM voice schedule used by offline and transport rendering. */
@@ -22,7 +25,7 @@ public final class AudioPlaybackSource {
     private final long linearFrameCount;
     private final Auxiliary3dTimeline spatial;
     private final NativeProgram continuingProgram;
-    private final boolean continuingNormalSynth;
+    private final AudioRenderer.SynthBackend synth;
 
     AudioPlaybackSource(
             long semanticEndMicros,
@@ -33,7 +36,7 @@ public final class AudioPlaybackSource {
             Set<Integer> replacedNoteOrders,
             Auxiliary3dTimeline spatial,
             NativeProgram continuingProgram,
-            boolean continuingNormalSynth) {
+            AudioRenderer.SynthBackend synth) {
         this.loop = loop;
         this.loopStartMicros = Math.max(0L, loopStartMicros);
         this.loopEndMicros = Math.max(this.loopStartMicros + 1L, loopEndMicros);
@@ -41,7 +44,7 @@ public final class AudioPlaybackSource {
         this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
         this.spatial = spatial;
         this.continuingProgram = continuingProgram;
-        this.continuingNormalSynth = continuingNormalSynth;
+        this.synth = synth;
         long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
             end = Math.max(end, safeAdd(voice.startFrame, voice.frameCount));
@@ -57,8 +60,26 @@ public final class AudioPlaybackSource {
         return replacedNoteOrders.contains(order);
     }
 
-    public boolean rendersContinuingNormalSynth() {
-        return continuingNormalSynth;
+    public Function<NativeLoopRuntime.Cycle, IntPredicate> liveSynthNotes() {
+        if (continuingProgram == null || synth == AudioRenderer.SynthBackend.NONE) return cycle -> order -> false;
+        if (synth == AudioRenderer.SynthBackend.NORMAL) {
+            return cycle -> {
+                Set<Integer> notes = new HashSet<Integer>();
+                NormalSynthRenderer.collectReplacedOrders(cycle.program, notes);
+                return notes::contains;
+            };
+        }
+        FtSynthRenderer probe = new FtSynthRenderer(null);
+        int initialEnd = continuingProgram.nativeLoop.initialEndRawTick();
+        probe.addEvents(continuingProgram, 0, initialEnd);
+        probe.collectNoteOrders(SynthEvent.ftFrameAt(continuingProgram.nativeLoop.initialEndMicros()), new HashSet<Integer>());
+        return cycle -> {
+            Set<Integer> notes = new HashSet<Integer>();
+            probe.addEvents(cycle.program, cycle.transportStartMicros, Integer.MAX_VALUE);
+            long nextFrame = SynthEvent.ftFrameAt(cycle.transportEndMicros) + FtSynthVoice.BLOCK_FRAMES;
+            probe.collectNoteOrders(nextFrame, notes);
+            return notes::contains;
+        };
     }
 
     public long getLinearDurationMicros() {
@@ -70,6 +91,7 @@ public final class AudioPlaybackSource {
     }
 
     public StereoPcm renderLinear() {
+        if (continuingProgram != null) return new AudioRenderer().render(continuingProgram);
         if (linearFrameCount > (Integer.MAX_VALUE / 2L) - 8L) {
             throw new IllegalArgumentException("rendered MLD PCM is too large");
         }
@@ -99,7 +121,7 @@ public final class AudioPlaybackSource {
                 Math.max(1L, wholePassMicros),
                 linearFrameCount,
                 spatial,
-                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, continuingNormalSynth));
+                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, synth));
     }
 
     public long transportDurationMicros(int requestedLoopCount, long wholePassMicros) {

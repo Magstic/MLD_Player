@@ -277,7 +277,7 @@ Infinite playback starts when the parser state repeats. Every pass runs the recu
 
 After a long stall, MIDI skips expired messages and restores the controllers and notes that should currently be active.
 
-Sampled audio repeats only when the next pass has the same state, duration, and audio actions. Otherwise sampled-audio playback is rejected.
+Sampled audio and native synthesizer voices continue across passes. Each pass applies its own events and timing. Active voices and delayed FT auxiliary events cross the loop boundary.
 
 `--loop` repeats the completed track without changing native DD counters.
 

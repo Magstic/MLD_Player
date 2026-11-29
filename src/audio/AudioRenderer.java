@@ -11,13 +11,11 @@ import mld.semantic.NativeProgram;
 
 /** Prepares sampled and synthesized voices for the native PCM mixer. */
 public final class AudioRenderer {
-    private enum SynthBackend { NONE, FT, NORMAL }
+    enum SynthBackend { NONE, FT, NORMAL }
 
     public boolean hasRenderableAudio(NativeProgram program) {
         return program != null && SampledVoiceScheduler.supports(program.audio)
-                && (hasResolvedStart(program)
-                        || usesNormalSynth(program)
-                        || (FtSynthRenderer.hasFtSound(program) && hasPeriodicNativePcmTemplate(program)));
+                && (hasResolvedStart(program) || synthBackend(program) != SynthBackend.NONE);
     }
 
     public boolean hasRenderableSampledAudio(NativeProgram program) {
@@ -26,8 +24,7 @@ public final class AudioRenderer {
 
     public StereoPcm render(NativeProgram program) {
         requireVerifiedProgram(program);
-        SynthBackend synth = usesNormalSynth(program) ? SynthBackend.NORMAL : SynthBackend.FT;
-        return prepareNativePlayback(program, synth, false).renderLinear();
+        return prepareNativePlayback(program, synthBackend(program), false).renderLinear();
     }
 
     /** Renders sampled resources at the requested host output rate. */
@@ -41,14 +38,7 @@ public final class AudioRenderer {
 
     public AudioPlaybackSource preparePlayback(NativeProgram program) {
         requireVerifiedProgram(program);
-        if (usesNormalSynth(program)) {
-            return prepareNativePlayback(program, SynthBackend.NORMAL, program.nativeLoop != null);
-        }
-        boolean periodic = hasPeriodicNativePcmTemplate(program);
-        if (!periodic && !hasResolvedStart(program)) {
-            throw new IllegalArgumentException("Native infinite loop has no resolved sampled audio to continue");
-        }
-        return prepareNativePlayback(program, periodic ? SynthBackend.FT : SynthBackend.NONE, !periodic);
+        return prepareNativePlayback(program, synthBackend(program), program.nativeLoop != null);
     }
 
     /** Estimates linear duration from semantic start/stop actions without decoding sample payloads. */
@@ -139,7 +129,13 @@ public final class AudioRenderer {
         List<AudioPlaybackSource.Voice> voices = sampled.freeze();
         Set<Integer> replacedNoteOrders = new HashSet<Integer>();
         if (synth == SynthBackend.FT) {
-            FtSynthRenderer.render(program, voices, replacedNoteOrders);
+            if (continuePcm) {
+                FtSynthRenderer probe = new FtSynthRenderer(null);
+                probe.addEvents(program, 0, program.nativeLoop.initialEndRawTick());
+                probe.collectNoteOrders(Long.MAX_VALUE, replacedNoteOrders);
+            } else {
+                FtSynthRenderer.render(program, voices, replacedNoteOrders);
+            }
         } else if (synth == SynthBackend.NORMAL) {
             NormalSynthRenderer.collectReplacedOrders(program, replacedNoteOrders);
             if (!continuePcm) {
@@ -164,7 +160,7 @@ public final class AudioRenderer {
                 replacedNoteOrders,
                 spatial.isEmpty() ? null : spatial,
                 continuePcm ? program : null,
-                continuePcm && synth == SynthBackend.NORMAL);
+                synth);
     }
 
     private static StereoPcm resampleFinalPcm(StereoPcm input, int targetRate) {
@@ -192,13 +188,9 @@ public final class AudioRenderer {
         SampledVoiceScheduler.requireSupported(program.audio);
     }
 
-    private static boolean hasPeriodicNativePcmTemplate(NativeProgram program) {
-        return program == null || program.nativeLoop == null
-                || program.nativeLoop.isPcmTemplatePeriodic(program);
-    }
-
-    private static boolean usesNormalSynth(NativeProgram program) {
-        return NormalSynthRenderer.hasReplacement(program) && !FtSynthRenderer.hasFtSound(program);
+    private static SynthBackend synthBackend(NativeProgram program) {
+        if (FtSynthRenderer.hasFtSound(program)) return SynthBackend.FT;
+        return NormalSynthRenderer.hasReplacement(program) ? SynthBackend.NORMAL : SynthBackend.NONE;
     }
 
 }

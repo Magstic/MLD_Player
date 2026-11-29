@@ -130,7 +130,7 @@ public final class MidiSerializationAudit {
                     eq("one encoded loop pass", restart ? 2 : 1, noteOns);
                     NativeLoopRuntime runtime = loop.getNativeProgram().nativeLoop.openRuntime();
                     MidiLiveProjector live = new MidiLiveProjector(
-                            loop.getMidiPlan(), loop.getNativeProgram(), order -> false, false);
+                            loop.getMidiPlan(), loop.getNativeProgram(), order -> false, cycle -> order -> false);
                     int program = command == 0xBF && restart ? 0 : 9;
                     for (int pass = 0; pass < 3; pass++) {
                         List<ShortMessage> messages = new ArrayList<ShortMessage>();

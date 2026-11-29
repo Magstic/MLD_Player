@@ -154,6 +154,7 @@ public final class NativeLoopRuntime {
                     action.velocity,
                     action.rawTick - rawStart,
                     action.order,
+                    action.startOrder,
                     action.channel,
                     action.nativeKey,
                     action.normalReplacementKey,

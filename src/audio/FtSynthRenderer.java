@@ -1,9 +1,10 @@
 package audio;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -29,7 +30,7 @@ final class FtSynthRenderer {
     private static final int MAIN_CHANNELS = 16;
 
     private final List<AudioPlaybackSource.Voice> rendered;
-    private final Set<Integer> replacedNoteOrders;
+    private final Deque<SynthEvent> events = new ArrayDeque<SynthEvent>();
     private final FtSynthPatch.Wave[] waves = new FtSynthPatch.Wave[16];
     private final Tone[] tones = new Tone[16];
     private final Map<Integer, Integer> bindings = new HashMap<Integer, Integer>();
@@ -41,10 +42,11 @@ final class FtSynthRenderer {
                     .thenComparingInt(n -> n.slot).thenComparingInt(n -> n.event.order));
     private int masterVolume = 127;
     private int masterPan;
+    private long frame;
+    private long discardBefore;
 
-    private FtSynthRenderer(List<AudioPlaybackSource.Voice> rendered, Set<Integer> replacedNoteOrders) {
+    FtSynthRenderer(List<AudioPlaybackSource.Voice> rendered) {
         this.rendered = rendered;
-        this.replacedNoteOrders = replacedNoteOrders;
         for (int i = 0; i < tones.length; i++) tones[i] = new Tone();
         resetChannels();
     }
@@ -62,34 +64,62 @@ final class FtSynthRenderer {
     }
 
     static boolean hasFtSound(NativeProgram program) {
-        return hasFtCommands(program)
-                && new FtSynthRenderer(Collections.emptyList(), Collections.emptySet()).execute(program, true);
+        if (!hasFtCommands(program)) return false;
+        FtSynthRenderer probe = new FtSynthRenderer(null);
+        probe.addEvents(program, 0, Integer.MAX_VALUE);
+        return probe.advance(Long.MAX_VALUE, false, null);
     }
 
     static void render(NativeProgram program, List<AudioPlaybackSource.Voice> voices, Set<Integer> replacedNoteOrders) {
-        if (hasFtCommands(program)) new FtSynthRenderer(voices, replacedNoteOrders).execute(program, false);
+        FtSynthRenderer renderer = new FtSynthRenderer(voices);
+        renderer.addEvents(program, 0, Integer.MAX_VALUE);
+        renderer.advance(Long.MAX_VALUE, true, replacedNoteOrders);
     }
 
-    private boolean execute(NativeProgram program, boolean probe) {
-        List<SynthEvent> events = SynthEvent.timeline(program, true);
+    void addEvents(NativeProgram program, long startMicros, int lastRawTick) {
+        events.addAll(SynthEvent.timeline(program, true, startMicros, lastRawTick));
+    }
 
-        int index = 0;
-        long frame = 0;
-        while (index < events.size() || !queue.isEmpty() || !active.isEmpty()) {
+    void collectNoteOrders(long end, Set<Integer> orders) {
+        advance(end, false, orders);
+    }
+
+    void mix(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
+        discardBefore = start;
+        for (Voice voice : active) voice.discardBefore(start);
+        advance(end, false, null);
+        for (Iterator<AudioPlaybackSource.Voice> it = rendered.iterator(); it.hasNext();) {
+            AudioPlaybackSource.Voice voice = it.next();
+            if (voice.startFrame + voice.frameCount <= start) it.remove();
+            else if (voice.startMicros >= firstVoiceMicros)
+                AudioPlaybackSource.mixVoice(buses, start, end, voice, voice.startFrame);
+        }
+        for (Voice voice : active) {
+            long first = Math.max(start, voice.frame);
+            long last = Math.min(end, voice.frame + voice.length / 2);
+            if (first < last && voice.micros >= firstVoiceMicros)
+                AudioPlaybackSource.mixSynth(buses, voice.buffer, voice.route, (int)(first - voice.frame),
+                        (int)(first - start), (int)(last - first));
+        }
+    }
+
+    private boolean advance(long end, boolean finish, Set<Integer> noteOrders) {
+        while (frame < end && (!events.isEmpty() || !queue.isEmpty() || !active.isEmpty())) {
             if (active.isEmpty()) {
-                long next = index < events.size() ? events.get(index).frame : Long.MAX_VALUE;
+                long next = events.isEmpty() ? Long.MAX_VALUE : events.getFirst().frame;
                 if (!queue.isEmpty()) next = Math.min(next, queue.peek().frame);
                 frame = Math.max(frame, next);
             }
-            while (index < events.size() && events.get(index).frame <= frame) {
-                SynthEvent event = events.get(index++);
+            if (frame >= end) break;
+            while (!events.isEmpty() && events.getFirst().frame <= frame) {
+                SynthEvent event = events.removeFirst();
                 if (event.machine != null) {
                     machine(event.machine);
                 } else {
                     int channel = event.channel();
                     if (channel >= 0 && channel < MAIN_CHANNELS) {
-                        if (dispatch(event, channel, channels[channel], null, frame, event.micros, probe)) return true;
-                        enqueue(program.timing, event, channel, frame);
+                        if (dispatch(event, channel, channels[channel], null, frame, event.micros, noteOrders)) return true;
+                        enqueue(event.timing, event, channel, frame);
                     } else if (channel < 0 && event.control != null) {
                         globalControl(event.control);
                     }
@@ -99,19 +129,19 @@ final class FtSynthRenderer {
                 Delayed delayed = queue.remove();
                 Aux aux = auxiliary[delayed.slot];
                 long micros = delayed.event.micros % BLOCK_MICROS + frame / BLOCK * BLOCK_MICROS;
-                if (dispatch(delayed.event, MAIN_CHANNELS + delayed.slot, aux.lane, aux.spec, frame, micros, probe)) {
+                if (dispatch(delayed.event, MAIN_CHANNELS + delayed.slot, aux.lane, aux.spec, frame, micros, noteOrders)) {
                     return true;
                 }
             }
             for (Iterator<Voice> iterator = active.iterator(); iterator.hasNext();) {
                 Voice voice = iterator.next();
-                voice.renderBlock();
+                voice.renderBlock(frame, discardBefore);
                 if (!voice.synth.isActive()) {
                     rendered.add(voice.freeze());
                     iterator.remove();
                 }
             }
-            if (index == events.size() && queue.isEmpty()) {
+            if (finish && events.isEmpty() && queue.isEmpty()) {
                 // A final sustain control has no future gate event to release its held keys.
                 for (Voice voice : active) {
                     if (!voice.released) voice.release(false);
@@ -270,7 +300,7 @@ final class FtSynthRenderer {
     }
 
     private boolean dispatch(SynthEvent event, int channel, Lane lane, FtAuxiliaryVoice aux,
-            long frame, long micros, boolean probe) {
+            long frame, long micros, Set<Integer> noteOrders) {
         if (event.control != null) {
             channelControl(event.control, channel, lane, aux);
             return false;
@@ -299,7 +329,8 @@ final class FtSynthRenderer {
             patch = FtPresetBank.bundled().lookup(kind, program, key);
         }
         if (patch == null) return false;
-        if (probe) return true;
+        if (aux == null && noteOrders != null) noteOrders.add(note.order);
+        if (rendered == null) return noteOrders == null;
         for (Voice voice : active) {
             if (voice.channel == channel && voice.key == key && !voice.released) voice.release(true);
         }
@@ -308,8 +339,7 @@ final class FtSynthRenderer {
         applyGain(synth, lane, lane.velocity(note.velocity, key, percussion));
         if (active.size() == MAX_VOICES) rendered.add(active.remove(0).freeze());
         int route = aux == null ? note.synthRoute : 0;
-        active.add(new Voice(frame, micros, channel, key, note.velocity, percussion, tone, lane.modulation, synth, route));
-        if (aux == null) replacedNoteOrders.add(note.order);
+        active.add(new Voice(frame, micros, channel, key, note.velocity, percussion, tone, lane, synth, route));
         return false;
     }
 
@@ -333,9 +363,12 @@ final class FtSynthRenderer {
                     masterVolume = 127;
                     masterPan = 0;
                 }
-                break;
+                return;
             default:
-                break;
+                return;
+        }
+        for (Voice voice : active) {
+            applyGain(voice.synth, voice.lane, voice.lane.velocity(voice.velocity, voice.key, voice.percussion));
         }
     }
 
@@ -521,7 +554,7 @@ final class FtSynthRenderer {
     }
 
     private static final class Voice {
-        final long frame;
+        long frame;
         final long micros;
         final int channel;
         final int key;
@@ -529,6 +562,7 @@ final class FtSynthRenderer {
         final boolean percussion;
         final int tone;
         final FtSynthVoice synth;
+        final Lane lane;
         final int route;
         int modulation;
         boolean held;
@@ -537,7 +571,7 @@ final class FtSynthRenderer {
         int length;
 
         Voice(long frame, long micros, int channel, int key, int velocity, boolean percussion,
-                int tone, int modulation, FtSynthVoice synth, int route) {
+                int tone, Lane lane, FtSynthVoice synth, int route) {
             this.frame = frame;
             this.micros = micros;
             this.channel = channel;
@@ -545,7 +579,8 @@ final class FtSynthRenderer {
             this.velocity = velocity;
             this.percussion = percussion;
             this.tone = tone;
-            this.modulation = modulation;
+            this.lane = lane;
+            this.modulation = lane.modulation;
             this.synth = synth;
             this.route = route;
         }
@@ -556,7 +591,20 @@ final class FtSynthRenderer {
             released = true;
         }
 
-        void renderBlock() {
+        void discardBefore(long start) {
+            int skip = 2 * (int)Math.min(length / 2, Math.max(0, start - frame));
+            if (skip == 0) return;
+            System.arraycopy(buffer, skip, buffer, 0, length - skip);
+            frame += skip / 2;
+            length -= skip;
+        }
+
+        void renderBlock(long blockFrame, long discardBefore) {
+            if (blockFrame + BLOCK <= discardBefore) {
+                for (int i = 0; i < BLOCK; i++) synth.nextFrame((i + 120) & (BLOCK - 1));
+                return;
+            }
+            if (length == 0) frame = blockFrame;
             int size = length + BLOCK * 2;
             if (size > buffer.length) buffer = Arrays.copyOf(buffer, Math.max(size, buffer.length * 2));
             for (int i = 0; i < BLOCK; i++) {

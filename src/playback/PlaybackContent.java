@@ -1,8 +1,11 @@
 package playback;
 
+import java.util.function.IntPredicate;
+
 import audio.AudioPlaybackSource;
 import midi.MidiPlan;
 import mld.semantic.MelodyProgram;
+import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
 /** Immutable media participants and native timing needed by one shared playback session. */
@@ -32,9 +35,11 @@ public final class PlaybackContent {
         for (MidiPlan.CompiledNote note : midi.notes) {
             if (!isRenderedByPcm(note.startOrder)) return true;
         }
-        if (audio.rendersContinuingNormalSynth()) {
-            for (MelodyProgram.NoteAction note : program.nativeLoop.openRuntime().nextCycle().program.melody.noteActions) {
-                if (note.noteOn && note.normalReplacementKey < 0) return true;
+        if (program.nativeLoop != null) {
+            NativeLoopRuntime.Cycle cycle = program.nativeLoop.openRuntime().nextCycle();
+            IntPredicate owns = audio.liveSynthNotes().apply(cycle);
+            for (MelodyProgram.NoteAction note : cycle.program.melody.noteActions) {
+                if (note.noteOn && !owns.test(note.startOrder)) return true;
             }
         }
         return false;
