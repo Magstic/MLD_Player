@@ -8,8 +8,11 @@ import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import mld.compile.MldCompilation;
+import mld.compile.MldCompiler;
 import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
+import mld.decode.NoteEvent;
 import mld.decode.ReservedEvent;
 import mld.decode.ResourceEvent;
 import mld.decode.TrackDecoder;
@@ -28,6 +31,7 @@ public final class FormatDecodeFoundationAudit {
         expectReadFailure("declared size beyond physical EOF",withDeclaredSize(source,(source.length-8)+1));
         expectReadFailure("chunk may not cross logical end",withDeclaredSize(source,(source.length-8)-1));
         auditOpaqueCodeChunk(source);
+        auditCuePointPlayback();
         eq("first note chunk wins",1,document.noteExtraBytes); eq("info chunk view",4,document.infoChunks().size()); eq("last title text","Second",clean(document.lastInfoText("titl")));
         byte originalMagic=document.copyRawBytes()[0]; source[0]=0; eq("input mutation isolation",originalMagic&0xFF,document.copyRawBytes()[0]&0xFF);
         byte[] rawCopy=document.copyRawBytes(); rawCopy[0]=0; eq("raw copy isolation",originalMagic&0xFF,document.copyRawBytes()[0]&0xFF);
@@ -38,6 +42,56 @@ public final class FormatDecodeFoundationAudit {
         MachineDependentEvent machine=require(decoded.events,1,MachineDependentEvent.class); eq("machine payload length",2,machine.payloadLength()); eq("machine payload prefix",0x71,machine.payloadByte(0)); byte[] machinePayload=machine.copyPayload(); machinePayload[0]=0; eq("machine payload isolation",0x71,machine.payloadByte(0));
         assertNoPublicByteArrays(MldDocument.class,TopLevelChunk.class,TrackChunk.class,ResourceEvent.class,MachineDependentEvent.class,ReservedEvent.class);
         System.out.println("FormatDecodeFoundationAudit: PASS");
+    }
+
+    private static void auditCuePointPlayback() throws Exception {
+        MldCompilation playback = new MldCompiler().compile(cuePointFixture(11));
+        List<DecodedTrack> tracks = playback.getDecodedTracks();
+        eq("cue leaves track numbering intact", 3, tracks.size());
+        NoteEvent cueNote = require(tracks.get(0).events, 0, NoteEvent.class);
+        eq("cue skips earlier configuration and notes", 2, tracks.get(0).events.size());
+        eq("cue retains the source event index", 3, cueNote.eventIndex);
+        eq("cue starts with the first event's own delta", 3, cueNote.rawTick);
+        eq("inactive cue track stays empty", 0, tracks.get(1).events.size());
+        eq("zero cue starts at the beginning", 2, tracks.get(2).events.get(0).rawTick);
+        eq("only active cue notes are projected to MIDI", 2, playback.getMidiPlan().notes.size());
+        eq("only active cue notes are compiled", 2, playback.getNativeProgram().melody.notes.size());
+        for (int offset : new int[] {10, 18, 40}) {
+            try {
+                new MldCompiler().compile(cuePointFixture(offset));
+                fail("cue offset " + offset, "expected an invalid cue point");
+            } catch (IOException expected) {
+                if (!expected.getMessage().contains("Invalid cue point")) throw expected;
+            }
+        }
+    }
+
+    private static byte[] cuePointFixture(int offset) throws Exception {
+        ByteArrayOutputStream chunks = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(chunks);
+        ByteArrayOutputStream cue = new ByteArrayOutputStream();
+        DataOutputStream offsets = new DataOutputStream(cue);
+        offsets.writeInt(offset);
+        offsets.writeInt(-1);
+        offsets.writeInt(0);
+        writeBe16Chunk(out, "cuep", cue.toByteArray());
+        writeBe32Chunk(out, "trac", new byte[] {
+                0, (byte)0xFF, (byte)0xC3, 70,
+                30, 5, 10,
+                0, (byte)0xFF, (byte)0xDC, 1,
+                3, 9, 6,
+                6, (byte)0xFF, (byte)0xDF, 0
+        });
+        writeBe32Chunk(out, "trac", new byte[] {0, 20, 3, 3, (byte)0xFF, (byte)0xDF, 0});
+        writeBe32Chunk(out, "trac", new byte[] {2, 15, 2, 2, (byte)0xFF, (byte)0xDF, 0});
+        ByteArrayOutputStream file = new ByteArrayOutputStream();
+        DataOutputStream data = new DataOutputStream(file);
+        data.writeBytes("melo");
+        data.writeInt(chunks.size() + 5);
+        data.writeShort(21);
+        data.write(new byte[] {1, 1, 3});
+        chunks.writeTo(data);
+        return file.toByteArray();
     }
 
     private static void auditOpaqueCodeChunk(byte[] source) throws IOException {

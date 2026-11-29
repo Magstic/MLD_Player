@@ -3,6 +3,7 @@ package mld.decode;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +27,12 @@ public final class TrackDecoder {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
         List<String> warnings = new ArrayList<String>();
         byte[] payload = track.copyPayload();
+        long cue = track.index < file.cuePointOffsets.size() ? file.cuePointOffsets.get(track.index) : 0L;
+        if (cue == 0xFFFFFFFFL) {
+            return new DecodedTrack(track.index, payload.length, 0, 0, 0, 0, 0,
+                    Collections.emptyList(), Collections.emptyList());
+        }
+        if (cue != 0 && cue >= payload.length) throw invalidCuePoint(track, cue);
         int offset = 0;
         int rawTick = 0;
         int pendingExtendedDelta = 0;
@@ -36,6 +43,17 @@ public final class TrackDecoder {
         int machineCount = 0;
 
         while (offset < payload.length) {
+            if (cue != 0 && offset >= cue) {
+                if (offset != cue) throw invalidCuePoint(track, cue);
+                cue = 0;
+                events.clear();
+                rawTick = 0;
+                pendingExtendedDelta = 0;
+                noteCount = 0;
+                resourceCount = 0;
+                systemCount = 0;
+                machineCount = 0;
+            }
             if (offset + 2 > payload.length) {
                 throw new IOException("Truncated event in track " + track.index + " at 0x" + Integer.toHexString(offset));
             }
@@ -162,7 +180,7 @@ public final class TrackDecoder {
                         part,
                         timebase));
                 systemCount += 1;
-                if (command == 0xDF) {
+                if (command == 0xDF && cue == 0) {
                     break;
                 }
                 continue;
@@ -212,6 +230,7 @@ public final class TrackDecoder {
             noteCount += 1;
         }
 
+        if (cue != 0) throw invalidCuePoint(track, cue);
         return new DecodedTrack(
                 track.index,
                 payload.length,
@@ -222,6 +241,10 @@ public final class TrackDecoder {
                 machineCount,
                 events,
                 warnings);
+    }
+
+    private static IOException invalidCuePoint(TrackChunk track, long cue) {
+        return new IOException("Invalid cue point in track " + track.index + " at 0x" + Long.toHexString(cue));
     }
 
     public static String commandName(int command) {

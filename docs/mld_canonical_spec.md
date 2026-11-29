@@ -130,8 +130,9 @@ The layered parser consumes its payload and stores no dedicated metadata object.
 - entry order follows the declared track order
 - `0xFFFFFFFF` means that the corresponding track is inactive during cue-point
   playback
-- cue-point offsets are byte positions inside track event streams
-- ordinary full playback begins every track event stream at byte offset `0`
+- cue-point offsets select the first event by its byte position inside each track event stream
+- playback starts from the cue-point table when present
+- playback begins at byte offset `0` on every track when the table is absent
 
 ### `titl`, `copy`, `prot`, `auth`
 
@@ -245,13 +246,14 @@ Special status families:
 
 All remaining ordinary status values are note-family events.
 
-Ordinary full-playback start model:
+Track playback start model:
 
-- each `trac` event stream starts at byte offset `0`
+- each active `trac` event stream starts at its cue-point offset or the beginning of the stream
 - each track's raw timeline starts at raw tick `0`
 - the first event's delta advances from that origin
 - tracks align by accumulated raw ticks
-- `cuep` supplies alternate per-track start offsets for cue-point playback
+- track events before the cue point contribute no playback state or time
+- cue-point offsets must fall on an event boundary within the track
 
 ## Delta and Timing
 
