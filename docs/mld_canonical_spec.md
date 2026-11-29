@@ -665,9 +665,9 @@ Handlers `0` and `1` consume one packed byte:
 - handler `0` uses layered audio backend slot `+0x38`
 - handler `1` uses layered audio backend slot `+0x3C`
 
-Layered handlers `0` and `1` require `context+0x1C14 < 0x30340000` and `arg4 == 0`.
+Layered handlers `0` and `1` apply on track `0` with a version below `04xx`. An absent version uses the legacy behavior.
 
-`41 81` and `71 81` both update the logical-channel level of active sampled voices.
+Level and pan changes update active sampled voices on the packed logical channel.
 
 Handlers `0x104` and `0x105` use the same payload and backend actions. Runtime phase value `1` suppresses these wrappers.
 
@@ -787,7 +787,7 @@ Without pending state, `0x109/0x106` with bit0 `1` and incoming operation other 
 - `3/4`: low5 slot + low7 level; start the cached slot with its cached duration
 - `5`: low5 slot; stop the matching channel+slot voice without unloading the slot
 - `6`: skip one byte, then pan; `0..63 -> 2*value`, `0x80/0xFF -> 64`; other raw values are no-op
-- `7`: separate backend control and remains outside sampled rendering
+- `7`: synthesizer sustain on the packed channel. The next byte turns sustain off below `0x40` and on at `0x40` or above.
 
 `31 10` handler `0x402` uses code `7` for `0x400` load, `9/15` for start, `10` for stop, `11` for pan, and `12` for backend control `+0x48`.
 
@@ -809,7 +809,7 @@ For lane `i`:
 - class A `0/2` retains the route flag
 - class B is stored in the per-lane route class table
 
-Layered runtime phase `1` returns before parsing or route-state writes. Otherwise layered families can invoke backend slot `+0x44` under the native route gate; monolithic families retain the route-state writes.
+Layered runtime phase `1` returns before parsing or route-state writes. With nonzero transport transposition, class B `1` and route flag `0` cancel the transposition on that synth lane. Standard playback retains the lane state. Monolithic families retain the route-state writes.
 
 ### Mixed `31 10` Dispatcher
 

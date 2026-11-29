@@ -60,6 +60,7 @@ public final class AudioRendererAudit {
         auditZeroDurationSampledStart();
         auditMachine8001TwoBitRuntime();
         auditMachineLiveControls();
+        auditLegacyMachineControlVersionGate();
         auditLightweightLinearDuration();
         auditVoiceStartStateAndTiming();
         auditUnverifiedControlDoesNotPolluteVerifiedMix();
@@ -1218,10 +1219,8 @@ public final class AudioRendererAudit {
                 0, 0, 0, 128, repeatedEncoded(128)));
         crossTrackMachineLevel.get(2).add(mdOnTrack(2, 0, 1, 0x71, 0x81, 0x00));
         NativeProgram crossTrackMachineLevelProgram = compileTracks(crossTrackMachineLevel, 2);
-        AudioProgram.AudioAction crossTrackLevel = crossTrackMachineLevelProgram.audio.actions.get(1);
-        eq("71:81 channel comes from packed high2", 0, crossTrackLevel.logicalChannel);
         StereoPcm crossTrackMachineLevelPcm = new AudioRenderer().render(crossTrackMachineLevelProgram);
-        assertSilentRange("cross-track 71:81 updates native machine channel 0",
+        assertSignalInRange("71:81 outside track zero leaves the sample sounding",
                 crossTrackMachineLevelPcm, controlFrame(crossTrackMachineLevelProgram, 1),
                 crossTrackMachineLevelPcm.getFrameCount());
 
@@ -1619,17 +1618,25 @@ public final class AudioRendererAudit {
                 baseline, mutedPcm,
                 controlFrame(channelProgram, 1));
 
-        mutedByChannel.set(1, md(1, 1, 0x41, 0x81, 0x00));
-        eqShorts("41:81 applies the same live channel level as 71:81",
-                mutedPcm.copyInterleavedPcm16(),
-                new AudioRenderer().render(compile(mutedByChannel, 2)).copyInterleavedPcm16());
+        for (int manufacturer : new int[] {0x21, 0x31, 0x41, 0x61}) {
+            mutedByChannel.set(1, md(1, 1, manufacturer, 0x81, 0x00));
+            eqShorts("machine aliases apply the same live channel level as 71:81",
+                    mutedPcm.copyInterleavedPcm16(),
+                    new AudioRenderer().render(compile(mutedByChannel, 2)).copyInterleavedPcm16());
+        }
 
         List<TrackEvent> pannedByChannel = new ArrayList<TrackEvent>();
         pannedByChannel.add(start);
         pannedByChannel.add(md(1, 1, 0x71, 0x82, 0x00));
         NativeProgram channelPanProgram = compile(pannedByChannel, 2);
-        assertLeftSilentAfter("71:82 updates an active machine voice",
-                new AudioRenderer().render(channelPanProgram), controlFrame(channelPanProgram, 1));
+        StereoPcm pannedPcm = new AudioRenderer().render(channelPanProgram);
+        assertLeftSilentAfter("71:82 updates an active machine voice", pannedPcm, controlFrame(channelPanProgram, 1));
+        for (int manufacturer : new int[] {0x21, 0x31, 0x41, 0x61}) {
+            pannedByChannel.set(1, md(1, 1, manufacturer, manufacturer == 0x41 ? 0x80 : 0x82, 0x00));
+            eqShorts("machine aliases apply the same live channel pan as 71:82",
+                    pannedPcm.copyInterleavedPcm16(),
+                    new AudioRenderer().render(compile(pannedByChannel, 2)).copyInterleavedPcm16());
+        }
 
         List<TrackEvent> mutedByResource = new ArrayList<TrackEvent>();
         mutedByResource.add(start);
@@ -1856,6 +1863,23 @@ public final class AudioRendererAudit {
         }
     }
 
+    private static void auditLegacyMachineControlVersionGate() {
+        byte[] encoded = repeatedEncoded(192);
+        List<TrackEvent> events = Arrays.<TrackEvent>asList(
+                compact8002Load(0, 0, 0, 0x00, 8000, encoded),
+                compact8002Control(1, 0, 0x03, 0, 127),
+                md(2, 0, 0x61, 0x81, 0));
+        TopLevelChunk version = new TopLevelChunk("vers", 13, 4, 2, "info",
+                new byte[] {'0', '4', '0', '1'}, "0401");
+        MldDocument document = new MldDocument(
+                new byte[0], "melo", 0, 13, 0, 0, 1, 0, 0,
+                Collections.emptyList(), Collections.singletonList(version), Collections.emptyList());
+        AudioRenderer renderer = new AudioRenderer();
+        assertSilent("legacy machine level applies before MFi 4", renderer.render(compile(events, 0)));
+        StereoPcm modern = renderer.render(compile(document, events, 0));
+        assertSignalInRange("MFi 4 ignores the legacy machine level", modern, 0, modern.getFrameCount());
+    }
+
     private static void auditFractionalLoopFramePhase() {
         AudioPcmTimeline timeline = new AudioPcmTimeline(
                 16000,
@@ -1915,16 +1939,6 @@ public final class AudioRendererAudit {
             fail("raw-1 incoming op3 forced load", "compact start did not reach loaded 0x8001");
         }
 
-        List<TrackEvent> unverifiedControl = new ArrayList<TrackEvent>();
-        unverifiedControl.add(compact8002Load(
-                0, 0, 0, 0x00, 8000, new byte[] {0x12, 0x34}));
-        unverifiedControl.add(compact8002Control(1, 0, 0x03, 0x00, 0x7F));
-        unverifiedControl.add(md(2, 1, 0x21, 0x82, 0x10));
-        NativeProgram unverifiedPan = compile(unverifiedControl, 1);
-        if (new AudioRenderer().hasRenderableAudio(unverifiedPan)) {
-            fail("unverified machine pan", "legacy handler 0x001 was silently accepted");
-        }
-        assertPrepareRejected("unverified machine pan fail-closed", unverifiedPan);
     }
 
 

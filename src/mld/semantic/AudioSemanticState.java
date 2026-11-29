@@ -49,6 +49,7 @@ final class AudioSemanticState {
     private final int[] routeClasses = filled(16, -1);
     private final MachineDescriptorMatcher descriptorMatcher = new MachineDescriptorMatcher();
     private final LegacyNecAudioState legacyNec;
+    private final boolean legacyChannelControls;
     private final List<String> warnings;
     private final Set<String> warningKeys;
     private AudioProgram.AudioType loadedCodec = AudioProgram.AudioType.NONE;
@@ -60,6 +61,7 @@ final class AudioSemanticState {
         this.warnings = warnings;
         this.warningKeys = warningKeys;
         this.legacyNec = LegacyNecAudioState.appliesTo(document) ? new LegacyNecAudioState() : null;
+        this.legacyChannelControls = AudioState.allowsLegacyChannelControls(document);
         boolean directAdat = AudioState.declaresDirectAdat(document);
         this.catalog = AudioState.buildCatalog(document, directAdat, warnings, warningKeys);
         this.initialConfigs = directAdat ? Collections.<AudioProgram.InitialChannelConfig>emptyList()
@@ -174,7 +176,7 @@ final class AudioSemanticState {
             return;
         }
         AudioProgram.AudioAction action =
-                MachineAudioInterpreter.interpret(event, match, order, diagnostics);
+                MachineAudioInterpreter.interpret(event, match, order, legacyChannelControls, diagnostics);
         if (action == null) {
             return;
         }

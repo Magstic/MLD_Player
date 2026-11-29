@@ -47,7 +47,7 @@ public final class OrdinaryNoteSemanticsAudit {
 
     private static void auditMachineSustain() throws Exception {
         DecodedTrack track = decode(1, 0, new byte[] {
-            0, (byte)0xFF, (byte)0xFF, 0, 4, 0x31, 0x10, (byte)0x8C, 0x40,
+            0, (byte)0xFF, (byte)0xFF, 0, 5, 0x11, 0x01, (byte)0xF1, (byte)0x87, 0x40,
             0, (byte)0x85, 1, 0x20,
             2, (byte)0xFF, (byte)0xFF, 0, 4, 0x31, 0x10, (byte)0x8C, 0x3F
         });

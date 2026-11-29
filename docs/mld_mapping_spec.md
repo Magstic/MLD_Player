@@ -387,7 +387,7 @@ All resource-state entries produce zero MIDI messages.
 
 ## Machine-Dependent State Mapping
 
-`31 10` dispatch code `12` projects synth sustain to CC64 on its packed logical channel. Values below `0x40` emit `0`. Values from `0x40` emit `127`.
+`31 10` dispatch code `12` and `11 01 F1` opcode `7` project synth sustain to CC64 on the packed logical channel. Values below `0x40` emit `0`. Values from `0x40` emit `127`.
 
 The bridge preserves:
 

@@ -70,8 +70,11 @@ public final class MachineSynthCommand {
         MachineDescriptorMatcher.SynthRequest request = match.synthRequest(payload);
         if (request == null) {
             int body = match.bodyOffset;
-            if (match.handlerId != 0x402 || payload.length - body < 2
-                    || (payload[body] & 63) != 12) return null;
+            if (payload.length - body < 2) return null;
+            int command = u8(payload, body);
+            boolean sustain = (match.handlerId == 0x402 && (command & 63) == 12)
+                    || (match.handlerId == 0x401 && (command & 15) == 7);
+            if (!sustain) return null;
             return new MachineSynthCommand(event.trackIndex, event.eventIndex, event.rawTick, -1,
                     match.handlerId, -1, u8(payload, body) >> 6, u8(payload, body + 1) >= 64 ? 127 : 0,
                     Collections.<PatchRegistration>emptyList(), FtEffect.NONE, null,

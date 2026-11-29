@@ -14,22 +14,19 @@ final class MachineAudioInterpreter {
             MachineDependentEvent event,
             MachineDescriptorMatcher.Match match,
             int order,
+            boolean legacyChannelControls,
             List<Diagnostic> diagnostics) {
         if (event == null || match == null) return null;
         byte[] payload = event.copyPayload();
         switch (match.handlerId) {
             case 0x000:
-                return MachineControlInterpreter.channelControl(
-                        event, match, order, payload, false, true, diagnostics);
             case 0x001:
-                return MachineControlInterpreter.channelControl(
-                        event, match, order, payload, false, false, diagnostics);
             case 0x104:
-                return MachineControlInterpreter.channelControl(
-                        event, match, order, payload, true, true, diagnostics);
             case 0x105:
+                if (!legacyChannelControls || event.trackIndex != 0) return null;
                 return MachineControlInterpreter.channelControl(
-                        event, match, order, payload, true, false, diagnostics);
+                        event, match, order, payload, match.handlerId >= 0x104,
+                        match.handlerId == 0x000 || match.handlerId == 0x104, diagnostics);
             case 0x002:
                 return MachineSlotInterpreter.slot8000(event, match, order, payload, false, diagnostics);
             case 0x003:

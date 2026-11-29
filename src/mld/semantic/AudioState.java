@@ -20,6 +20,14 @@ final class AudioState {
     private AudioState() {
     }
 
+    static boolean allowsLegacyChannelControls(MldDocument file) {
+        TopLevelChunk version = firstHeaderChunk(file, "vers");
+        if (version == null) return true;
+        if (version.payloadLength() != 4) return false;
+        int prefix = version.payloadByte(0) << 8 | version.payloadByte(1);
+        return prefix < ('0' << 8 | '4');
+    }
+
     static boolean declaresDirectAdat(MldDocument file) {
         TopLevelChunk version = firstHeaderChunk(file, "vers");
         if (version == null || version.payloadLength() != 4
