@@ -54,8 +54,8 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     SwingPlayerController(String[] startupArgs) {
         this.startupArgs = startupArgs == null ? new String[0] : startupArgs.clone();
         List<MidiOutput> outputs = MidiOutputCatalog.availableOutputs();
-        midiOutput = outputs.get(0);
-        view = new SwingPlayerView(this, masterVolume.getValue(), outputs, midiOutput);
+        view = new SwingPlayerView(this, masterVolume.getValue(), outputs);
+        midiOutput = view.midiOutput();
         view.setLoopMode(playlist.loopMode());
     }
 

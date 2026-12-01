@@ -189,6 +189,27 @@ static final class ExportButton extends ControlButton {
     }
 }
 
+static final class ToneLibraryButton extends ControlButton {
+    private static final long serialVersionUID = 1L;
+
+    ToneLibraryButton() {
+        super("Tone Library");
+    }
+
+    @Override
+    protected void paintIcon(Graphics2D g2d) {
+        if (isFocusOwner()) {
+            g2d.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 8, 8);
+        }
+        g2d.drawRoundRect(6, 13, 20, 13, 3, 3);
+        for (int x = 11; x <= 21; x += 5) {
+            g2d.drawLine(x, 19, x, 25);
+            g2d.fillRoundRect(x - 1, 14, 3, 7, 1, 1);
+        }
+        g2d.drawPolyline(new int[] {8, 12, 15, 19, 22, 24}, new int[] {8, 8, 5, 10, 7, 7}, 6);
+    }
+}
+
 static final class VolumeIcon extends JComponent {
     private static final long serialVersionUID = 1L;
 

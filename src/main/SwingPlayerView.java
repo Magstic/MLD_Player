@@ -103,20 +103,20 @@ final class SwingPlayerView {
     private SearchTextField playlistSearchField;
     private int lastVisiblePlaylistCount;
     private int lastTotalPlaylistCount;
-    private JComboBox<MidiOutput> outputCombo;
-    private boolean changingMidiOutput;
-    private MidiOutput currentMidiOutput;
+    private SoundSettingsDialog soundSettings;
     private PlaylistState.Entry activeEntry;
 
     SwingPlayerView(
             Listener listener,
             int initialVolume,
-            List<MidiOutput> outputs,
-            MidiOutput initialOutput) {
+            List<MidiOutput> outputs) {
         this.listener = listener;
         this.initialVolume = Math.max(0, Math.min(127, initialVolume));
-        this.currentMidiOutput = initialOutput;
         buildUi(outputs);
+    }
+
+    MidiOutput midiOutput() {
+        return soundSettings.output();
     }
 
     void show() {
@@ -309,6 +309,7 @@ final class SwingPlayerView {
     private void buildUi(List<MidiOutput> outputs) {
         frame = new JFrame("MLD Player");
         frame.setDefaultCloseOperation(javax.swing.WindowConstants.DISPOSE_ON_CLOSE);
+        soundSettings = new SoundSettingsDialog(frame, outputs);
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
@@ -400,20 +401,12 @@ final class SwingPlayerView {
         controls.add(volumeSlider);
         controls.add(Box.createHorizontalGlue());
 
-        List<MidiOutput> safeOutputs = outputs == null ? new ArrayList<MidiOutput>() : outputs;
-        outputCombo = new JComboBox<MidiOutput>(safeOutputs.toArray(new MidiOutput[safeOutputs.size()]));
-        if (currentMidiOutput != null) {
-            outputCombo.setSelectedItem(currentMidiOutput);
-        }
-        outputCombo.setBackground(PLAYLIST_SURFACE_COLOR);
-        outputCombo.setForeground(PLAYLIST_HEADER_COLOR);
-        outputCombo.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 12));
-        outputCombo.setMaximumSize(new Dimension(210, 30));
-        outputCombo.setPreferredSize(new Dimension(210, 30));
-        outputCombo.setToolTipText("MIDI output / tone library");
-        outputCombo.getAccessibleContext().setAccessibleName("MIDI output");
-        outputCombo.addActionListener(e -> handleOutputSelection());
-        controls.add(outputCombo);
+        SwingPlayerWidgets.ToneLibraryButton toneButton = new SwingPlayerWidgets.ToneLibraryButton();
+        toneButton.addActionListener(event -> {
+            soundSettings.open();
+            listener.onMidiOutputSelected(soundSettings.output());
+        });
+        controls.add(toneButton);
         controls.add(Box.createHorizontalStrut(8));
 
         exportButton = new SwingPlayerWidgets.ExportButton();
@@ -514,53 +507,6 @@ final class SwingPlayerView {
         frame.pack();
         frame.setMinimumSize(new Dimension(500, 480));
         frame.setLocationRelativeTo(null);
-    }
-
-    private void handleOutputSelection() {
-        if (changingMidiOutput) {
-            return;
-        }
-        MidiOutput selected = (MidiOutput) outputCombo.getSelectedItem();
-        if (selected == null || selected == currentMidiOutput) {
-            return;
-        }
-        if (selected.needsSoundFont()) {
-            JFileChooser chooser = new JFileChooser();
-            chooser.setDialogTitle("Choose a SoundFont for FluidSynth");
-            chooser.setFileFilter(new FileNameExtensionFilter("SoundFont (SF2 / SF3)", "sf2", "sf3"));
-            chooser.setAcceptAllFileFilterUsed(false);
-            if (chooser.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION || chooser.getSelectedFile() == null) {
-                restoreOutputSelection();
-                return;
-            }
-            try {
-                selected = selected.withSoundFont(chooser.getSelectedFile().toPath());
-            } catch (IllegalArgumentException ex) {
-                showError(ex.getMessage(), "Invalid SoundFont");
-                restoreOutputSelection();
-                return;
-            }
-            int selectedIndex = outputCombo.getSelectedIndex();
-            changingMidiOutput = true;
-            try {
-                outputCombo.removeItemAt(selectedIndex);
-                outputCombo.insertItemAt(selected, selectedIndex);
-                outputCombo.setSelectedIndex(selectedIndex);
-            } finally {
-                changingMidiOutput = false;
-            }
-        }
-        currentMidiOutput = selected;
-        listener.onMidiOutputSelected(selected);
-    }
-
-    private void restoreOutputSelection() {
-        changingMidiOutput = true;
-        try {
-            outputCombo.setSelectedItem(currentMidiOutput);
-        } finally {
-            changingMidiOutput = false;
-        }
     }
 
     void updatePlaylistChrome(int visibleCount, int totalCount) {

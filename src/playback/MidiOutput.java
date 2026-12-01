@@ -5,7 +5,7 @@ import java.nio.file.Path;
 
 /** Immutable selectable MIDI output configuration. */
 public final class MidiOutput {
-    enum Backend {
+    public enum Backend {
         JAVA_SYNTH,
         MIDI_DEVICE,
         FLUIDSYNTH
@@ -30,8 +30,12 @@ public final class MidiOutput {
         this.soundFont = soundFont;
     }
 
-    public boolean needsSoundFont() {
-        return backend == Backend.FLUIDSYNTH && soundFont == null;
+    public Backend backend() {
+        return backend;
+    }
+
+    public Path soundFont() {
+        return soundFont;
     }
 
     public MidiOutput withSoundFont(Path path) {

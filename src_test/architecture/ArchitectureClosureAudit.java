@@ -238,7 +238,8 @@ public final class ArchitectureClosureAudit {
     }
 
     private static void auditDeviceOwnership(Path sourceRoot, List<Path> sources) throws IOException {
-        assertExclusiveToken(sourceRoot, sources, "ProcessBuilder", "playback/FluidSynthBackend.java");
+        assertExclusiveToken(sourceRoot, sources, "ProcessBuilder",
+                "playback/FluidSynthBackend.java", "playback/MidiOutputCatalog.java");
         assertExclusiveToken(sourceRoot, sources, "MidiSystem.getMidiDeviceInfo", "playback/MidiOutputCatalog.java");
         assertExclusiveToken(
                 sourceRoot, sources, "import javax.sound.sampled.SourceDataLine;", "playback/PcmOutputConnection.java");
@@ -251,6 +252,7 @@ public final class ArchitectureClosureAudit {
             "main/SwingPlayerController.java",
             "main/SwingPlayerView.java",
             "main/SwingPlayerWidgets.java",
+            "main/SoundSettingsDialog.java",
             "main/PlaylistState.java"
         };
         String[] forbiddenImports = {
