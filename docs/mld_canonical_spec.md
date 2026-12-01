@@ -78,13 +78,12 @@ The layered parser consumes its payload and stores no dedicated metadata object.
 
 ### `vers`
 
-- ASCII text
-- accepted version windows:
-  - `0201/0301` -> `2..3`
-  - `0201/0301/0401` -> `2..4`
-  - `0401` -> `4..4`
-  - `0501` -> `5..5`
-- `0601` is rejected
+- four ASCII bytes
+- the legacy track loader accepts a prefix from `01` through `05` followed by two decimal digits
+- the layered track-header check rejects a two-byte prefix greater than `05` and does not validate the last two bytes as decimal digits
+- both track loaders accept `0100`, `0200/0201`, `0300/0301`, `0400/0401`, and `0500/0501`
+- both track loaders reject `0601`
+- the layered direct sampled-audio header requires prefix `04`
 
 ### `sorc`
 
@@ -219,6 +218,33 @@ Direct playback starts the first `adat` as resource `0` on logical channel `0` a
 
 Codec profiles are defined in `mld_audio_effects_spec.md`.
 
+## Version-Specific Melody Rules
+
+Ordinary track playback accepts a declared count of `1..4` tracks across
+versions `1..5`. Each track supplies four local voices. The default lane
+mapping addresses 16 logical channels.
+
+The legacy melody path applies the following version guards. Other event-specific
+conditions still apply.
+
+| Rule | MFi 1 | MFi 2 | MFi 3–5 |
+|---|---|---|---|
+| Ordinary note attributes | forced to `note = 0` | uses header `note` | uses header `note` |
+| `DC` extended delta | inactive | inactive | active |
+| `B0/B1/BA/BC/BD/BE/BF/DD` and `E1/E3/E5/E6` | inactive | active | active |
+| `E4/E7/E8/E9/EA` | inactive | inactive | active |
+
+Legacy MFi 1 initialization uses a one-byte body for short extended events.
+The layered melody path uses the header's `note` value and applies ordinary
+controls without these legacy version guards.
+
+A single-track `0100` melody can omit both `note` and `exst`. Ordinary
+notes use the three-byte `delta, status, gate` layout.
+
+The layered gate scheduler allocates 127 active-note records. The normal
+synthesizer uses a 64-voice pool and can replace a voice when the pool is full.
+These limits belong to the scheduler and synthesizer, respectively.
+
 ## Track Event Stream
 
 In track playback, each `trac` payload is an event stream.
@@ -247,6 +273,10 @@ Track playback start model:
 ## Delta and Timing
 
 Default delta is one byte.
+
+A delay longer than 255 ticks can be split into `FF DE 00` no-op events
+with delta `255` followed by the remaining delta on the timed event.
+This encoding works in versions where `DC` is inactive.
 
 `0xFF 0xDC value` is an extended-delta prefix:
 
@@ -304,10 +334,20 @@ Native note state:
 - mode `1` pitch base: `35`
 - modes `0,2..7` pitch base: `45`
 - native note: `base + pitch + octave_offset`
-- backend velocity: `2 * velocity_field`
+- layered backend velocity: `2 * velocity_field`
+- legacy backend velocity: `2 * velocity_field + 1`
 - active-note key: `(resolved_channel, native_note)`
 
-Gate scheduler:
+Encoded pitch ranges before synthesizer processing:
+
+| Note attributes | Melodic base `45` | Drum base `35` |
+|---|---|---|
+| `note = 0` | `45..107` | `35..97` |
+| `note > 0` | `21..119` | `11..109` |
+
+The same pitch field and octave table apply across versions.
+
+Layered gate scheduler:
 
 - raw expiry tick: `raw_start + gate`
 - same-key event before expiry: gate refresh
@@ -315,7 +355,10 @@ Gate scheduler:
 - expiry at raw tick `T` precedes track-event dispatch at `T`
 - `gate = 0` permits same-tick expiry
 
-Patch-helper suppression state:
+The legacy path suppresses melodic note dispatch when the gate byte is zero.
+Drum dispatch accepts a zero gate.
+
+Layered patch-helper suppression state:
 
 - initial `noteOnSuppressed = 0`
 - helper result for mode `0/1`: `noteOnSuppressed = 0`
@@ -326,8 +369,6 @@ Patch-helper suppression state:
 - `0xBA` with mode `0,2..7`: suppression flag retained
 - active gate insertion precedes the suppression branch
 - suppressed note start creates a silent active gate node
-
-Both branch families share these ordinary-note rules.
 
 ## Ordinary System Events
 

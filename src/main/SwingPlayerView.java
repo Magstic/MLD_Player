@@ -29,7 +29,6 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
-import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
@@ -49,7 +48,6 @@ import javax.swing.event.DocumentListener;
 import javax.swing.border.EmptyBorder;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
-import export.ExportMode;
 import playback.MidiOutput;
 
 /** Swing widget construction and presentation only. */
@@ -59,7 +57,6 @@ final class SwingPlayerView {
         void onSeekDragStarted();
         void onSeekRequested(double fraction);
         void onLoopModeToggleRequested();
-        void onExportRequested();
         void onMidiOutputSelected(MidiOutput output);
         void onMasterVolumeChanged(int value);
         void onPlaylistEntryActivated(PlaylistState.Entry entry);
@@ -96,15 +93,12 @@ final class SwingPlayerView {
     private SwingPlayerWidgets.ProgressBar progressBar;
     private JLabel playlistCountLabel;
     private SwingPlayerWidgets.LoopButton loopButton;
-    private SwingPlayerWidgets.ExportButton exportButton;
     private JList<PlaylistState.Entry> playlistList;
     private DefaultListModel<PlaylistState.Entry> playlistModel;
     private final PlaylistCellRenderer playlistRenderer = new PlaylistCellRenderer();
     private CardLayout playlistCardLayout;
     private JPanel playlistContentPanel;
     private SearchTextField playlistSearchField;
-    private int lastVisiblePlaylistCount;
-    private int lastTotalPlaylistCount;
     private SoundSettingsDialog soundSettings;
 
     SwingPlayerView(
@@ -146,34 +140,6 @@ final class SwingPlayerView {
             paths.add(chooser.getSelectedFile().toPath().toAbsolutePath().normalize());
         }
         return paths;
-    }
-
-    ExportSelection chooseExportSelection() {
-        JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Export playlist");
-        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-        chooser.setAcceptAllFileFilterUsed(false);
-
-        JPanel accessory = new JPanel();
-        accessory.setLayout(new BoxLayout(accessory, BoxLayout.Y_AXIS));
-        accessory.setBorder(new EmptyBorder(8, 8, 8, 8));
-        JLabel formatLabel = new JLabel("Format");
-        JComboBox<ExportMode> modeCombo = new JComboBox<ExportMode>(ExportMode.values());
-        modeCombo.setSelectedItem(ExportMode.AUTO);
-        formatLabel.setAlignmentX(JComponent.LEFT_ALIGNMENT);
-        modeCombo.setAlignmentX(JComponent.LEFT_ALIGNMENT);
-        accessory.add(formatLabel);
-        accessory.add(Box.createVerticalStrut(4));
-        accessory.add(modeCombo);
-        chooser.setAccessory(accessory);
-
-        if (chooser.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION || chooser.getSelectedFile() == null) {
-            return null;
-        }
-        ExportMode mode = (ExportMode) modeCombo.getSelectedItem();
-        return new ExportSelection(
-                chooser.getSelectedFile().toPath().toAbsolutePath().normalize(),
-                mode == null ? ExportMode.AUTO : mode);
     }
 
     void setPlaylistEntries(List<PlaylistState.Entry> entries) {
@@ -272,39 +238,12 @@ final class SwingPlayerView {
         titleLabel.setText("Playback Failed");
     }
 
-    void setExporting(boolean exporting, int trackCount) {
-        exportButton.setEnabled(!exporting);
-        if (exporting) {
-            playlistCountLabel.setText("Exporting " + trackCount + "...");
-        } else {
-            updatePlaylistChrome(lastVisiblePlaylistCount, lastTotalPlaylistCount);
-        }
-    }
-
     void showInformation(String message, String title) {
         JOptionPane.showMessageDialog(frame, message, title, JOptionPane.INFORMATION_MESSAGE);
     }
 
-    void showExportResult(String message, boolean hasFailures) {
-        JOptionPane.showMessageDialog(
-                frame,
-                message,
-                "Export complete",
-                hasFailures ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);
-    }
-
     void showError(String message, String title) {
         JOptionPane.showMessageDialog(frame, message, title, JOptionPane.ERROR_MESSAGE);
-    }
-
-    static final class ExportSelection {
-        final Path directory;
-        final ExportMode mode;
-
-        ExportSelection(Path directory, ExportMode mode) {
-            this.directory = directory;
-            this.mode = mode;
-        }
     }
 
     private void buildUi(List<MidiOutput> outputs) {
@@ -410,9 +349,9 @@ final class SwingPlayerView {
         controls.add(toneButton);
         controls.add(Box.createHorizontalStrut(8));
 
-        exportButton = new SwingPlayerWidgets.ExportButton();
-        exportButton.addActionListener(e -> listener.onExportRequested());
-        controls.add(exportButton);
+        SwingPlayerWidgets.ConvertButton convertButton = new SwingPlayerWidgets.ConvertButton();
+        convertButton.addActionListener(event -> new ConversionDialog(frame).setVisible(true));
+        controls.add(convertButton);
         top.add(controls);
         root.add(top, BorderLayout.NORTH);
 
@@ -511,8 +450,6 @@ final class SwingPlayerView {
     }
 
     void updatePlaylistChrome(int visibleCount, int totalCount) {
-        lastVisiblePlaylistCount = visibleCount;
-        lastTotalPlaylistCount = totalCount;
         if (playlistCountLabel != null) {
             if (totalCount <= 0) {
                 playlistCountLabel.setText("0 tracks");

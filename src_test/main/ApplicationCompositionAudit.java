@@ -144,7 +144,6 @@ public final class ApplicationCompositionAudit {
             eq("loop initial", PlaylistState.LoopMode.SINGLE_TRACK, playlist.loopMode());
             eq("loop toggled", PlaylistState.LoopMode.PLAYLIST, playlist.toggleLoopMode());
             eq("loop toggled back", PlaylistState.LoopMode.SINGLE_TRACK, playlist.toggleLoopMode());
-            eq("input path count", 2, playlist.inputPaths().size());
         } finally {
             Files.deleteIfExists(base);
         }

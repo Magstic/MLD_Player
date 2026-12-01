@@ -1,8 +1,10 @@
 package export;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -22,7 +24,7 @@ import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
 import mld.semantic.NativeProgram;
 
-/** User-facing MIDI and PCM export. */
+/** User-facing melody conversion and PCM export. */
 public final class ExportService {
     public static final String OUTPUT_DIRECTORY_NAME = "MFiExport";
 
@@ -49,15 +51,17 @@ public final class ExportService {
         return exportPreparedToRoot(program, midi, outputDir, fileStem(inputPath), normalizedMode(mode));
     }
 
-    public BatchArtifacts exportBatch(
+    /** Converts MIDI to the selected MFi version, or MLD to MIDI when the version is null. */
+    public BatchArtifacts convertMelodies(
             List<Path> inputPaths,
             Path selectedDirectory,
-            ExportMode mode) throws IOException {
-        Path outputDir = exportRoot(selectedDirectory);
+            MfiVersion version) throws IOException {
+        Path outputDir = outputRoot(selectedDirectory, "Conv");
         Files.createDirectories(outputDir);
-        ExportMode actualMode = normalizedMode(mode);
         List<String> failures = new ArrayList<String>();
+        List<String> warnings = new ArrayList<String>();
         Set<String> usedStems = new HashSet<String>();
+        boolean toMidi = version == null;
         int exportedCount = 0;
 
         List<Path> paths = inputPaths == null ? Collections.<Path>emptyList() : inputPaths;
@@ -66,12 +70,20 @@ public final class ExportService {
                 failures.add("(invalid path)");
                 continue;
             }
-            String stem = uniqueStem(fileStem(inputPath), outputDir, usedStems);
+            String stem = uniqueStem(fileStem(inputPath), outputDir, usedStems, toMidi);
             try {
-                MldCompilation compilation = compiler.compile(inputPath);
-                NativeProgram program = compilation.getNativeProgram();
-                MidiPlan midi = compilation.getMidiPlan();
-                exportPreparedToRoot(program, midi, outputDir, stem, actualMode);
+                if (toMidi) {
+                    MldCompilation compilation = compiler.compile(inputPath);
+                    exportPreparedToRoot(compilation.getNativeProgram(), compilation.getMidiPlan(),
+                            outputDir, stem, ExportMode.MIDI);
+                } else {
+                    MidiMelodyEncoder encoder = new MidiMelodyEncoder(version);
+                    byte[] melody = encoder.encode(MidiSystem.getSequence(inputPath.toFile()));
+                    writeMelody(outputDir.resolve(stem + ".mld"), melody);
+                    for (String warning : encoder.warnings()) {
+                        warnings.add(inputPath.getFileName() + ": " + warning);
+                    }
+                }
                 exportedCount++;
             } catch (IOException | InvalidMidiDataException | IllegalArgumentException e) {
                 String message = e.getMessage();
@@ -81,7 +93,7 @@ public final class ExportService {
                                 : message));
             }
         }
-        return new BatchArtifacts(outputDir, exportedCount, failures);
+        return new BatchArtifacts(outputDir, exportedCount, failures, warnings);
     }
 
     private ExportArtifacts exportPreparedToRoot(
@@ -164,10 +176,14 @@ public final class ExportService {
     }
 
     private static Path exportRoot(Path selectedDirectory) {
+        return outputRoot(selectedDirectory, OUTPUT_DIRECTORY_NAME);
+    }
+
+    private static Path outputRoot(Path selectedDirectory, String folder) {
         if (selectedDirectory == null) {
             throw new IllegalArgumentException("Export directory is required.");
         }
-        return selectedDirectory.toAbsolutePath().normalize().resolve(OUTPUT_DIRECTORY_NAME);
+        return selectedDirectory.toAbsolutePath().normalize().resolve(folder);
     }
 
     private static ExportMode normalizedMode(ExportMode mode) {
@@ -193,21 +209,33 @@ public final class ExportService {
                 MidiSequenceEncoder.TrackNames.exportSegment(segmentName)), 1, path.toFile());
     }
 
-    private static String uniqueStem(String baseStem, Path outputDir, Set<String> usedStems) {
+    private static void writeMelody(Path path, byte[] melody) throws IOException {
+        boolean created = false;
+        try (OutputStream output = Files.newOutputStream(path, StandardOpenOption.CREATE_NEW)) {
+            created = true;
+            output.write(melody);
+        } catch (IOException e) {
+            if (created) {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException cleanupFailure) {
+                    e.addSuppressed(cleanupFailure);
+                }
+            }
+            throw e;
+        }
+    }
+
+    private static String uniqueStem(String baseStem, Path outputDir, Set<String> usedStems, boolean toMidi) {
         String stem = baseStem;
         int suffix = 2;
-        while (usedStems.contains(stem.toLowerCase(Locale.ROOT)) || anyOutputExists(outputDir, stem)) {
+        while (usedStems.contains(stem.toLowerCase(Locale.ROOT))
+                || Files.exists(outputDir.resolve(stem + (toMidi ? ".mid" : ".mld")))
+                || (toMidi && Files.exists(outputDir.resolve(stem)))) {
             stem = baseStem + " (" + suffix++ + ")";
         }
         usedStems.add(stem.toLowerCase(Locale.ROOT));
         return stem;
-    }
-
-    private static boolean anyOutputExists(Path outputDir, String stem) {
-        return Files.exists(outputDir.resolve(stem))
-                || Files.exists(outputDir.resolve(stem + ".mid"))
-                || Files.exists(outputDir.resolve(stem + ".wav"))
-                || Files.exists(outputDir.resolve(stem + ".sfx.wav"));
     }
 
     private static String fileStem(Path inputPath) {
@@ -234,11 +262,13 @@ public final class ExportService {
         public final Path outputDir;
         public final int exportedCount;
         public final List<String> failures;
+        public final List<String> warnings;
 
-        BatchArtifacts(Path outputDir, int exportedCount, List<String> failures) {
+        BatchArtifacts(Path outputDir, int exportedCount, List<String> failures, List<String> warnings) {
             this.outputDir = outputDir;
             this.exportedCount = exportedCount;
             this.failures = Collections.unmodifiableList(new ArrayList<String>(failures));
+            this.warnings = Collections.unmodifiableList(new ArrayList<String>(warnings));
         }
     }
 }

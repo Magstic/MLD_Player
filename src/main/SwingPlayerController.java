@@ -15,7 +15,6 @@ import java.util.Map;
 
 import javax.swing.SwingWorker;
 
-import export.ExportService;
 import playback.MasterVolume;
 import playback.MidiOutput;
 import playback.MidiOutputCatalog;
@@ -23,7 +22,7 @@ import playback.PlaybackContent;
 import playback.PlaybackMonitor;
 import playback.PlaybackSession;
 
-/** Swing application controller; owns playlist/load/export/playback orchestration. */
+/** Swing application controller; owns playlist, loading, and playback. */
 final class SwingPlayerController implements SwingPlayerView.Listener {
     private static final boolean DEBUG_LOG = Boolean.getBoolean("mld.gui.debug");
 
@@ -109,11 +108,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     public void onLoopModeToggleRequested() {
         view.setLoopMode(playlist.toggleLoopMode());
         restartCurrentPlayback();
-    }
-
-    @Override
-    public void onExportRequested() {
-        exportPlaylist();
     }
 
     @Override
@@ -327,54 +321,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         if (autoPlayFirst) {
             openPlaylistEntry(firstEntry);
         }
-    }
-
-    private void exportPlaylist() {
-        if (playlist.isEmpty()) {
-            view.showInformation("Add MLD / MFi files to the playlist first.", "Nothing to export");
-            return;
-        }
-        final SwingPlayerView.ExportSelection selection = view.chooseExportSelection();
-        if (selection == null) {
-            return;
-        }
-        final List<Path> inputPaths = playlist.inputPaths();
-        view.setExporting(true, inputPaths.size());
-        SwingWorker<ExportService.BatchArtifacts, Void> worker =
-                new SwingWorker<ExportService.BatchArtifacts, Void>() {
-            @Override
-            protected ExportService.BatchArtifacts doInBackground() throws Exception {
-                return new ExportService().exportBatch(inputPaths, selection.directory, selection.mode);
-            }
-
-            @Override
-            protected void done() {
-                view.setExporting(false, inputPaths.size());
-                try {
-                    ExportService.BatchArtifacts result = get();
-                    String message = "Exported " + result.exportedCount + " of " + inputPaths.size()
-                            + " tracks to:\n" + result.outputDir;
-                    if (!result.failures.isEmpty()) {
-                        message += "\n\nFailed:\n" + String.join("\n", result.failures);
-                    }
-                    view.showExportResult(message, !result.failures.isEmpty());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    debugException("Export interrupted", e);
-                    view.showError("Export interrupted.", "Export failed");
-                } catch (Exception e) {
-                    Throwable cause = e.getCause() == null ? e : e.getCause();
-                    String message = cause.getMessage();
-                    debugException("Export failed", e);
-                    view.showError(
-                            message == null || message.trim().isEmpty()
-                                    ? cause.getClass().getSimpleName()
-                                    : message,
-                            "Export failed");
-                }
-            }
-        };
-        worker.execute();
     }
 
     private void requestLoad(final PlaylistState.Entry entry) {

@@ -171,21 +171,26 @@ static final class LoopButton extends ControlButton {
     }
 }
 
-static final class ExportButton extends ControlButton {
+static final class ConvertButton extends ControlButton {
     private static final long serialVersionUID = 1L;
 
-    ExportButton() {
-        super("Export playlist as MIDI");
+    ConvertButton() {
+        super("Convert MLD / MIDI");
     }
 
     @Override
     protected void paintIcon(Graphics2D g2d) {
-        g2d.drawLine(6, 9, 13, 9);
-        g2d.drawLine(6, 15, 13, 15);
-        g2d.drawLine(6, 21, 13, 21);
-        g2d.drawLine(17, 15, 26, 15);
-        g2d.drawLine(22, 10, 26, 15);
-        g2d.drawLine(22, 20, 26, 15);
+        if (isFocusOwner()) {
+            g2d.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 8, 8);
+        }
+        g2d.drawPolyline(new int[] {5, 5, 21, 27, 27}, new int[] {24, 4, 4, 10, 18}, 5);
+        g2d.drawPolyline(new int[] {21, 21, 27}, new int[] {4, 10, 10}, 3);
+        g2d.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 8));
+        g2d.drawString("MLD", 7, 17);
+        g2d.drawPolyline(new int[] {26, 24, 13, 10}, new int[] {22, 21, 21, 24}, 4);
+        g2d.drawPolyline(new int[] {10, 10, 14}, new int[] {20, 24, 24}, 3);
+        g2d.drawPolyline(new int[] {11, 13, 24, 27}, new int[] {27, 28, 28, 25}, 4);
+        g2d.drawPolyline(new int[] {27, 27, 23}, new int[] {29, 25, 25}, 3);
     }
 }
 

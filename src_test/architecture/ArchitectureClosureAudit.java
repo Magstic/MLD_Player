@@ -253,6 +253,7 @@ public final class ArchitectureClosureAudit {
             "main/SwingPlayerView.java",
             "main/SwingPlayerWidgets.java",
             "main/SoundSettingsDialog.java",
+            "main/ConversionDialog.java",
             "main/PlaylistState.java"
         };
         String[] forbiddenImports = {

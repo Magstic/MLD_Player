@@ -8,12 +8,18 @@ import java.util.Collections;
 import java.util.List;
 
 import javax.sound.midi.MidiSystem;
+import javax.sound.midi.MetaMessage;
+import javax.sound.midi.MidiEvent;
 import javax.sound.midi.Sequence;
+import javax.sound.midi.ShortMessage;
+import javax.sound.midi.Track;
 
 import audio.AudioRenderer;
 import audio.StereoPcm;
 import midi.MidiPlan;
 import midi.MidiProjector;
+import mld.compile.MldCompilation;
+import mld.compile.MldCompiler;
 import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
 import mld.decode.NoteEvent;
@@ -37,7 +43,84 @@ public final class ExportSystemAudit {
         auditFiniteLoopMidiLinearExport();
         auditInfiniteLoopMidiSegmentExport();
         auditWavUsesSemanticFiniteLoopTimeline();
+        auditMelodyConversions();
         System.out.println("ExportSystemAudit: PASS");
+    }
+
+    private static void auditMelodyConversions() throws Exception {
+        Path parent = Files.createTempDirectory("mld-conversion-");
+        try {
+            Sequence source = new Sequence(Sequence.PPQ, 480);
+            Track timing = source.createTrack();
+            MetaMessage tempo = new MetaMessage();
+            tempo.setMessage(0x51, new byte[] {0x06, 0x1A, (byte) 0x80}, 3); // 150 BPM
+            timing.add(new MidiEvent(tempo, 9600));
+            Track melody = source.createTrack();
+            addMidi(melody, 0, ShortMessage.PROGRAM_CHANGE, 24, 0);
+            addMidi(melody, 480, ShortMessage.PITCH_BEND, 0, 72);
+            addMidi(melody, 480, ShortMessage.CONTROL_CHANGE, 1, 78);
+            addMidi(melody, 480, ShortMessage.NOTE_ON, 60, 126);
+            addMidi(melody, 480, ShortMessage.NOTE_ON, 60, 126);
+            addMidi(melody, 4800, ShortMessage.NOTE_OFF, 60, 0);
+            addMidi(melody, 4800, ShortMessage.NOTE_OFF, 60, 0);
+            addMidi(melody, 9600, ShortMessage.NOTE_ON, 67, 126);
+            addMidi(melody, 10080, ShortMessage.NOTE_ON, 67, 0);
+            Path midi = parent.resolve("melody.MID");
+            MidiSystem.write(source, 1, midi.toFile());
+
+            Path output = parent.resolve("Conv");
+            ExportService service = new ExportService();
+            String[] versionHeaders = {"0100", "0200", "0300", "0301"};
+            MfiVersion[] profiles = MfiVersion.values();
+            eq("melody target count", versionHeaders.length, profiles.length);
+            for (int index = 0; index < profiles.length; index++) {
+                MfiVersion version = profiles[index];
+                boolean mfi3 = index >= 2;
+                ExportService.BatchArtifacts result =
+                        service.convertMelodies(Collections.singletonList(midi), parent, version);
+                eqPath("melody conversion output folder", output, result.outputDir);
+                eq("MIDI to MLD converted count " + result.failures, 1, result.exportedCount);
+                eq("pitch control warnings " + result.warnings, mfi3 ? 0 : 2, result.warnings.size());
+                Path mld = output.resolve("melody.mld");
+                MldCompilation roundTrip = new MldCompiler().compile(mld);
+                yes("written generation " + versionHeaders[index],
+                        versionHeaders[index].equals(roundTrip.getDocument().lastInfoText("vers")));
+                MidiPlan plan = roundTrip.getMidiPlan();
+                eq("round-trip notes with a duplicated note pair in the source", 2, plan.notes.size());
+                eq("round-trip pitch", 60, plan.notes.get(0).midiNote);
+                eq("round-trip velocity of the duplicated note", 126, plan.notes.get(0).velocity);
+                eqLong("leading rest", MidiPlan.MIDI_PPQ, plan.notes.get(0).midiStartTick);
+                eqLong("a long note ends without a reattack", 10L * MidiPlan.MIDI_PPQ, plan.notes.get(0).midiEndTick);
+                eqLong("long rest after a note", 20L * MidiPlan.MIDI_PPQ, plan.notes.get(1).midiStartTick);
+                eqLong("velocity-zero note off", 21L * MidiPlan.MIDI_PPQ, plan.notes.get(1).midiEndTick);
+                eq("SMF default tempo", 120, plan.tempoPoints.get(0).tempo);
+                eq("timebase", mfi3 ? 480 : 48, plan.tempoPoints.get(0).timebase);
+                eq("round-trip tempo change", 150, plan.tempoPoints.get(plan.tempoPoints.size() - 1).tempo);
+                yes("round-trip guitar program", plan.mappedControls.stream().anyMatch(
+                        control -> control.status == ShortMessage.PROGRAM_CHANGE && control.data1 == 24));
+                if (mfi3) {
+                    yes("round-trip pitch bend", plan.mappedControls.stream().anyMatch(control ->
+                            control.status == ShortMessage.PITCH_BEND && control.data1 == 0 && control.data2 == 72));
+                    yes("round-trip modulation", plan.mappedControls.stream().anyMatch(control ->
+                            control.status == ShortMessage.CONTROL_CHANGE && control.data1 == 1 && control.data2 == 78));
+                }
+                ExportService.BatchArtifacts reverse =
+                        service.convertMelodies(Collections.singletonList(mld), parent, null);
+                eq("MLD to MIDI converted count " + reverse.failures, 1, reverse.exportedCount);
+                Track[] roundTripTracks = MidiSystem.getSequence(output.resolve("melody.mid").toFile()).getTracks();
+                yes("converted MIDI contains timing and melody tracks", roundTripTracks.length >= 2);
+                Files.delete(mld);
+                Files.delete(output.resolve("melody.mid"));
+            }
+        } finally {
+            deleteTree(parent);
+        }
+    }
+
+    private static void addMidi(Track melody, long tick, int command, int data1, int data2) throws Exception {
+        ShortMessage message = new ShortMessage();
+        message.setMessage(command, 0, data1, data2);
+        melody.add(new MidiEvent(message, tick));
     }
 
     private static void auditAutoNamingAndWavEncoding() throws Exception {

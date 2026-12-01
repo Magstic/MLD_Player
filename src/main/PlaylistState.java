@@ -78,15 +78,6 @@ final class PlaylistState {
         return entries.size();
     }
 
-
-    List<Path> inputPaths() {
-        List<Path> paths = new ArrayList<Path>(entries.size());
-        for (Entry entry : entries) {
-            paths.add(entry.inputPath);
-        }
-        return paths;
-    }
-
     LoopMode loopMode() {
         return loopMode;
     }
