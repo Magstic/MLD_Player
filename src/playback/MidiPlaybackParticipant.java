@@ -5,9 +5,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.function.Consumer;
 
 import javax.sound.midi.InvalidMidiDataException;
-import javax.sound.midi.Receiver;
 import javax.sound.midi.ShortMessage;
 
 import midi.MidiLiveProjector;
@@ -24,7 +24,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     private static final int MAX_IMMEDIATE_MESSAGES = 256;
     private static final int[] PITCH_RANGE_CONTROLS = {101, 100, 6, 38};
 
-    private final Receiver receiver;
+    private final Consumer<List<ShortMessage>> sendBatch;
     private final TransportTimeline timeline;
     private final int mode;
     private final List<Event> linearEvents;
@@ -47,13 +47,13 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     private boolean closed;
 
     private MidiPlaybackParticipant(
-            Receiver receiver,
+            Consumer<List<ShortMessage>> sendBatch,
             TransportTimeline timeline,
             int mode,
             List<Event> linearEvents,
             List<Event> nativeInitialEvents,
             PlaybackContent content) {
-        this.receiver = receiver;
+        this.sendBatch = sendBatch;
         this.timeline = timeline;
         this.mode = mode;
         this.linearEvents = linearEvents;
@@ -65,10 +65,10 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     static MidiPlaybackParticipant open(
             PlaybackContent content,
             TransportTimeline timeline,
-            Receiver receiver) {
-        if (content == null || !content.hasMidi() || timeline == null || receiver == null) {
+            Consumer<List<ShortMessage>> sendBatch) {
+        if (content == null || !content.hasMidi() || timeline == null || sendBatch == null) {
             throw new IllegalArgumentException(
-                    "MIDI playback requires plan, native program, transport, and receiver.");
+                    "MIDI playback requires plan, native program, transport, and output.");
         }
         NativeProgram program = content.program;
         if (timeline.nativeLoop) {
@@ -78,7 +78,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                         "Native infinite transport requires a continuing semantic loop plan.");
             }
             return new MidiPlaybackParticipant(
-                    receiver,
+                    sendBatch,
                     timeline,
                     MODE_NATIVE_LOOP,
                     Collections.<Event>emptyList(),
@@ -86,7 +86,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                     content);
         }
         return new MidiPlaybackParticipant(
-                receiver,
+                sendBatch,
                 timeline,
                 MODE_LINEAR,
                 buildEvents(content, Long.MAX_VALUE),
@@ -104,6 +104,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         }
 
         List<ShortMessage> due = new ArrayList<ShortMessage>();
+        int messageCount = 0;
         while (true) {
             Scheduled scheduled = nextScheduled();
             if (scheduled == null || scheduled.transportMicros > now) break;
@@ -111,13 +112,20 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                 ShortMessage message = message(scheduled.event);
                 due.add(message);
                 trackState(message);
+                messageCount++;
             }
             advance();
-            if (due.size() > MAX_IMMEDIATE_MESSAGES) {
+            if (messageCount > MAX_IMMEDIATE_MESSAGES) {
                 sendOutputReset();
                 fastForwardRemainder(now);
                 sendStateSnapshot();
                 return;
+            }
+            if (mode == MODE_NATIVE_LOOP && nativeInitialIndex == nativeInitialEvents.size()
+                    && nativeCycleIndex == nativeCycleEvents.size() && !due.isEmpty()) {
+                // Projecting the next cycle can take longer than the current MIDI deadline.
+                dispatch(due);
+                due.clear();
             }
         }
         dispatch(due);
@@ -337,24 +345,21 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     }
 
     private void releaseActiveNotes() {
+        List<ShortMessage> messages = new ArrayList<ShortMessage>();
         for (int channel = 0; channel < 16; channel++) {
             for (int note = 0; note < 128; note++) {
                 if (activeNotes[channel][note] > 0) {
-                    sendCleanup(ShortMessage.NOTE_OFF, channel, note, 0);
+                    messages.add(shortMessage(ShortMessage.NOTE_OFF, channel, note, 0));
                     activeNotes[channel][note] = 0;
                 }
             }
-            sendCleanup(ShortMessage.CONTROL_CHANGE, channel, 64, 0);
+            messages.add(shortMessage(ShortMessage.CONTROL_CHANGE, channel, 64, 0));
         }
-    }
-
-    private void sendCleanup(int command, int channel, int data1, int data2) {
-        receiver.send(shortMessage(command, channel, data1, data2), -1L);
+        dispatch(messages);
     }
 
     private void dispatch(List<ShortMessage> messages) {
-        if (messages == null || messages.isEmpty()) return;
-        for (ShortMessage message : messages) receiver.send(message, -1L);
+        if (!messages.isEmpty()) sendBatch.accept(messages);
     }
 
     private static ShortMessage shortMessage(

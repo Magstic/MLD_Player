@@ -34,7 +34,7 @@ public final class PlaybackSession {
                 midi = MidiPlaybackParticipant.open(
                         content,
                         timeline,
-                        midiConnection.receiver());
+                        midiConnection::sendBatch);
             }
             if (content.hasPcm()) {
                 AudioPcmTimeline pcmTimeline = content.audio.forTransport(
@@ -101,16 +101,8 @@ public final class PlaybackSession {
                 }
                 if (!paused && timeline.isComplete(transportMicros)) break;
 
-                long sleepMicros = DEFAULT_POLL_MICROS;
-                if (!paused && midi != null) {
-                    sleepMicros = Math.min(
-                            sleepMicros,
-                            midi.microsUntilNextEvent(transportMicros));
-                }
-                long boundaryMillis = timeline.pollSleepMillis(
-                        transportMicros, Math.max(1L, DEFAULT_POLL_MICROS / 1000L));
-                sleepMicros = Math.min(sleepMicros, boundaryMillis * 1000L);
-                sleepMicros(sleepMicros);
+                long delay = pollDelayMicros(timeline, midi, clock, transportMicros, paused);
+                sleepMicros(delay);
             }
 
             clock.pause();
@@ -135,10 +127,22 @@ public final class PlaybackSession {
         }
     }
 
+    static long pollDelayMicros(TransportTimeline timeline, MidiPlaybackParticipant midi,
+            MonotonicTransportClock clock, long lastSyncMicros, boolean paused) {
+        long delay = timeline.pollSleepMillis(lastSyncMicros, DEFAULT_POLL_MICROS / 1000L) * 1000L;
+        if (!paused && midi != null) {
+            delay = Math.min(delay, midi.microsUntilNextEvent(lastSyncMicros));
+        }
+        long elapsed = clock.positionMicros() - lastSyncMicros;
+        return Math.max(0L, delay - elapsed);
+    }
+
     private static void sleepMicros(long requestedMicros) throws InterruptedException {
-        long micros = requestedMicros == Long.MAX_VALUE
-                ? DEFAULT_POLL_MICROS
-                : Math.max(MIN_SLEEP_MICROS, Math.min(DEFAULT_POLL_MICROS, requestedMicros));
+        if (requestedMicros == 0L) {
+            if (Thread.interrupted()) throw new InterruptedException();
+            return;
+        }
+        long micros = Math.max(MIN_SLEEP_MICROS, requestedMicros);
         long millis = micros / 1000L;
         int nanos = (int) ((micros % 1000L) * 1000L);
         Thread.sleep(millis, nanos);

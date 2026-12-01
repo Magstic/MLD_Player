@@ -169,15 +169,16 @@ final class FluidSynthBackend {
         return null;
     }
 
-    private static final class FluidSynthReceiver
+    static final class FluidSynthReceiver
             implements Receiver, MasterVolumeTarget, PlaybackReceiverHealth {
         private final Process process;
         private final BufferedWriter writer;
+        private final Path readlineConfig;
         private volatile IOException failure;
         private volatile String diagnostic;
         private volatile boolean closed;
 
-        FluidSynthReceiver(String command, Path soundFont) throws IOException {
+        private FluidSynthReceiver(String command, Path soundFont) throws IOException {
             ProcessBuilder builder = new ProcessBuilder(
                     command,
                     "-n",
@@ -188,7 +189,16 @@ final class FluidSynthBackend {
                     "-c", "8",
                     soundFont.toAbsolutePath().normalize().toString());
             builder.redirectErrorStream(true);
-            process = builder.start();
+            // Readline saves each stdin command and scans the growing history when reading the next one.
+            readlineConfig = Files.createTempFile("mld-fluidsynth-", ".inputrc");
+            try {
+                Files.write(readlineConfig, "set history-size 0\n".getBytes(StandardCharsets.US_ASCII));
+                builder.environment().put("INPUTRC", readlineConfig.toAbsolutePath().toString());
+                process = builder.start();
+            } catch (IOException | RuntimeException e) {
+                removeReadlineConfig();
+                throw e;
+            }
             writer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
             startDiagnosticDrainer();
         }
@@ -225,6 +235,19 @@ final class FluidSynthBackend {
             }
         }
 
+        synchronized void sendBatch(List<ShortMessage> messages) {
+            if (closed || failure != null) return;
+            try {
+                for (ShortMessage message : messages) {
+                    String command = commandFor(message);
+                    if (command != null) writeLine(command);
+                }
+                writer.flush();
+            } catch (IOException e) {
+                fail(e);
+            }
+        }
+
         @Override
         public synchronized void setMasterVolume(int masterVolume) {
             if (!closed && failure == null) {
@@ -250,13 +273,21 @@ final class FluidSynthBackend {
 
         private void writeCommand(String command) {
             try {
-                writer.write(command);
-                writer.newLine();
+                writeLine(command);
                 writer.flush();
             } catch (IOException e) {
-                failure = e;
-                process.destroy();
+                fail(e);
             }
+        }
+
+        private void writeLine(String command) throws IOException {
+            writer.write(command);
+            writer.newLine();
+        }
+
+        private void fail(IOException problem) {
+            failure = problem;
+            process.destroy();
         }
 
         @Override
@@ -266,10 +297,8 @@ final class FluidSynthBackend {
             }
             closed = true;
             try {
-                writer.write("reset");
-                writer.newLine();
-                writer.write("quit");
-                writer.newLine();
+                writeLine("reset");
+                writeLine("quit");
                 writer.flush();
             } catch (IOException ignored) {
                 // The process may already have exited after an audio-driver failure.
@@ -281,6 +310,15 @@ final class FluidSynthBackend {
                 }
             }
             stopProcess();
+            removeReadlineConfig();
+        }
+
+        private void removeReadlineConfig() {
+            try {
+                Files.deleteIfExists(readlineConfig);
+            } catch (IOException ignored) {
+                readlineConfig.toFile().deleteOnExit();
+            }
         }
 
         private void stopProcess() {

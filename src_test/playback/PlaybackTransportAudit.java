@@ -4,9 +4,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
-import javax.sound.midi.MidiMessage;
-import javax.sound.midi.Receiver;
 import javax.sound.midi.ShortMessage;
 
 import audio.AudioPcmTimeline;
@@ -30,6 +29,8 @@ import mld.semantic.NativeProgram;
 public final class PlaybackTransportAudit {
     public static void main(String[] args) throws Exception {
         auditMonotonicPauseClock();
+        auditPollDelayAccountsForElapsedWork();
+        auditDispatchBeforeNativeCycleProjection();
         auditFiniteNativeLoopTimeline();
         auditInfiniteNativeLoopTimeline();
         auditNativeLoopProgressRewinds();
@@ -71,6 +72,72 @@ public final class PlaybackTransportAudit {
         clock.resume();
         nanos.addAndGet(1000000L);
         eqLong("clock continues from seek target", 10000L, clock.positionMicros());
+    }
+
+    private static void auditPollDelayAccountsForElapsedWork() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(system(0, 0, 0xDD, 0));
+        events.add(note(1, 1, 1, 0));
+        events.add(system(2, 5, 0xDD, 1));
+        NativeProgram program = compile(events, 5);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        TransportTimeline timeline = TransportTimeline.from(content, 0);
+        RecordingReceiver receiver = new RecordingReceiver();
+        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, receiver::sendBatch);
+        AtomicLong nanos = new AtomicLong();
+        MonotonicTransportClock clock = new MonotonicTransportClock(nanos::get);
+        try {
+            clock.start();
+            participant.sync(0L);
+            long nextNote = program.timing.rawTickToMicros(1);
+            nanos.set((nextNote - 3000L) * 1000L);
+            eqLong("work before the next note shortens the wait", 3000L,
+                    PlaybackSession.pollDelayMicros(timeline, participant, clock, 0L, false));
+
+            nanos.set((nextNote + 1000L) * 1000L);
+            eqLong("an overdue note is dispatched without another wait", 0L,
+                    PlaybackSession.pollDelayMicros(timeline, participant, clock, 0L, false));
+            participant.sync(clock.positionMicros());
+            eq("the scheduled note reaches the receiver", 1, receiver.activeNotes());
+        } finally {
+            participant.close();
+        }
+    }
+
+    private static void auditDispatchBeforeNativeCycleProjection() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(system(0, 0, 0xDD, 0));
+        events.add(note(1, 0, 4, 0));
+        events.add(system(2, 4, 0xDD, 1));
+        NativeProgram program = compile(events, 4);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        TransportTimeline timeline = TransportTimeline.from(content, 0);
+        List<Integer> noteBatches = new ArrayList<Integer>();
+        Consumer<List<ShortMessage>> recordNoteBatch = messages -> {
+            for (ShortMessage message : messages) {
+                int command = message.getCommand();
+                if (command == ShortMessage.NOTE_ON || command == ShortMessage.NOTE_OFF) {
+                    noteBatches.add(command);
+                    break;
+                }
+            }
+        };
+        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, recordNoteBatch);
+        try {
+            long end = program.nativeLoop.initialEndMicros();
+            for (long time = 0; time < end; time += program.timing.rawTickToMicros(4)) {
+                participant.sync(time);
+            }
+            noteBatches.clear();
+            participant.sync(end);
+            eq("loop-boundary note batches", 2, noteBatches.size());
+            eq("final note-off is sent before projecting the next cycle",
+                    ShortMessage.NOTE_OFF, noteBatches.get(0));
+            eq("next cycle begins with a separate note-on",
+                    ShortMessage.NOTE_ON, noteBatches.get(1));
+        } finally {
+            participant.close();
+        }
     }
 
     private static void auditFiniteNativeLoopTimeline() throws Exception {
@@ -271,7 +338,7 @@ public final class PlaybackTransportAudit {
 
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                content, timeline, receiver);
+                content, timeline, receiver::sendBatch);
         long eventMicros = midiProgram.timing.rawTickToMicros(1);
         participant.sync(eventMicros);
         int firstPassMessages = receiver.messages.size();
@@ -303,7 +370,7 @@ public final class PlaybackTransportAudit {
         eqBool("ordinary note keeps the MIDI participant", true, content.hasMidi());
         TransportTimeline timeline = TransportTimeline.from(content, 0);
         RecordingReceiver receiver = new RecordingReceiver();
-        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, receiver);
+        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, receiver::sendBatch);
         try {
             long cycleEnd = program.timing.rawTickToMicros(program.nativeLoop.initialEndRawTick());
             participant.sync(cycleEnd - 1);
@@ -344,7 +411,7 @@ public final class PlaybackTransportAudit {
                                 new PlaybackContent(midi, null, program), 0);
                         RecordingReceiver receiver = new RecordingReceiver();
                         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                                new PlaybackContent(midi, null, program), timeline, receiver);
+                                new PlaybackContent(midi, null, program), timeline, receiver::sendBatch);
                         try {
                             long cycleMicros = program.timing.rawTickToMicros(2);
                             for (int pass = 0; pass < (looping ? 4 : 1); pass++) {
@@ -373,7 +440,7 @@ public final class PlaybackTransportAudit {
         RecordingReceiver receiver = new RecordingReceiver();
         PlaybackContent content = new PlaybackContent(midi, null, program);
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                content, TransportTimeline.from(content, 0), receiver);
+                content, TransportTimeline.from(content, 0), receiver::sendBatch);
         try {
             participant.sync(program.timing.rawTickToMicros(1));
             eq("level remains unchanged before reset", 20, receiver.lastControlValue(0, 7));
@@ -409,7 +476,7 @@ public final class PlaybackTransportAudit {
 
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                new PlaybackContent(midi, null, program), timeline, receiver);
+                new PlaybackContent(midi, null, program), timeline, receiver::sendBatch);
         long loopNotePhase = program.timing.rawTickToMicros(15)
                 - program.timing.rawTickToMicros(10);
 
@@ -460,7 +527,7 @@ public final class PlaybackTransportAudit {
                 new PlaybackContent(midi, null, program), 0);
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                new PlaybackContent(midi, null, program), timeline, receiver);
+                new PlaybackContent(midi, null, program), timeline, receiver::sendBatch);
 
         participant.sync(program.timing.rawTickToMicros(1));
         eq("held note starts", 1, receiver.count(ShortMessage.NOTE_ON, midiNote));
@@ -481,7 +548,7 @@ public final class PlaybackTransportAudit {
         MidiPlan midi = new MidiProjector().project(program);
         RecordingReceiver receiver = new RecordingReceiver();
         TransportTimeline timeline = TransportTimeline.from(new PlaybackContent(midi, null, program), 0);
-        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(new PlaybackContent(midi, null, program), timeline, receiver);
+        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(new PlaybackContent(midi, null, program), timeline, receiver::sendBatch);
         long first = program.timing.rawTickToMicros(4);
         long target = program.timing.rawTickToMicros(10);
         int oldNote = midiNoteAt(midi, 4);
@@ -542,7 +609,7 @@ public final class PlaybackTransportAudit {
                 new PlaybackContent(midi, null, program), 0);
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
-                new PlaybackContent(midi, null, program), timeline, receiver);
+                new PlaybackContent(midi, null, program), timeline, receiver::sendBatch);
 
         participant.sync(60000000L);
         if (receiver.messages.size() > 256) {
@@ -553,18 +620,13 @@ public final class PlaybackTransportAudit {
         participant.close();
     }
 
-    private static final class RecordingReceiver implements Receiver {
+    private static final class RecordingReceiver {
         final List<ShortMessage> messages = new ArrayList<ShortMessage>();
 
-        @Override
-        public void send(MidiMessage message, long timeStamp) {
-            if (message instanceof ShortMessage) {
+        void sendBatch(List<ShortMessage> batch) {
+            for (ShortMessage message : batch) {
                 messages.add((ShortMessage) message.clone());
             }
-        }
-
-        @Override
-        public void close() {
         }
 
         int activeNotes() {

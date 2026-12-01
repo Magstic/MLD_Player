@@ -1,9 +1,12 @@
 package playback;
 
+import java.util.List;
+
 import javax.sound.midi.MidiDevice;
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.MidiUnavailableException;
 import javax.sound.midi.Receiver;
+import javax.sound.midi.ShortMessage;
 import javax.sound.midi.Synthesizer;
 
 /** Owns one opened playback output and its receiver/volume lifecycle. */
@@ -55,8 +58,13 @@ final class MidiOutputConnection implements AutoCloseable {
                 opened.output);
     }
 
-    Receiver receiver() {
-        return receiver;
+    void sendBatch(List<ShortMessage> messages) {
+        if (rawReceiver instanceof FluidSynthBackend.FluidSynthReceiver) {
+            // FluidSynth applies the master gain in the backend.
+            ((FluidSynthBackend.FluidSynthReceiver) rawReceiver).sendBatch(messages);
+        } else {
+            for (ShortMessage message : messages) receiver.send(message, -1L);
+        }
     }
 
     String description() {

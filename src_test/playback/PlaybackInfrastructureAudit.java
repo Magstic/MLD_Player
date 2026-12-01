@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -154,14 +155,24 @@ public final class PlaybackInfrastructureAudit {
                 throw new AssertionError("Cannot execute fake FluidSynth launcher");
             }
             Files.write(soundFont, new byte[0]);
-            Receiver receiver = FluidSynthBackend.openReceiver(new MidiOutput(
-                    "test", MidiOutput.Backend.FLUIDSYNTH, null, launcher.toString(), soundFont));
-            try {
-                receiver.send(shortMessage(ShortMessage.NOTE_ON, 0, 60, 90), -1L);
-            } finally {
-                receiver.close();
+            MidiOutput output = new MidiOutput(
+                    "test", MidiOutput.Backend.FLUIDSYNTH, null, launcher.toString(), soundFont);
+            try (MidiOutputConnection connection = MidiOutputConnection.open(output, new MasterVolume(64))) {
+                connection.sendBatch(Arrays.asList(
+                        shortMessage(ShortMessage.CONTROL_CHANGE, 0, 7, 100),
+                        shortMessage(ShortMessage.NOTE_ON, 0, 60, 90),
+                        shortMessage(ShortMessage.NOTE_ON, 1, 64, 87),
+                        shortMessage(ShortMessage.NOTE_OFF, 0, 60, 0)));
             }
             List<String> lines = Files.readAllLines(record, StandardCharsets.UTF_8);
+            String inputrc = lines.get(0);
+            if ("null".equals(inputrc) || inputrc.equals(System.getenv("INPUTRC"))
+                    || !"set history-size 0".equals(lines.get(1))) {
+                throw new AssertionError("FluidSynth child must disable Readline history in its own inputrc");
+            }
+            if (Files.exists(Paths.get(inputrc))) {
+                throw new AssertionError("FluidSynth inputrc was not removed after close");
+            }
             int periodSize = optionValue(lines, "-z", 64);
             int periods = optionValue(lines, "-c", 16);
             long periodMicros = periodSize * 1000000L / 44100L;
@@ -170,9 +181,12 @@ public final class PlaybackInfrastructureAudit {
                 throw new AssertionError("FluidSynth output lacks scheduling margin: period="
                         + periodMicros + "us, buffer=" + bufferMicros + "us");
             }
-            if (!lines.contains(soundFont.toString()) || !lines.contains("noteon 0 60 90")
-                    || !lines.contains("quit")) {
-                throw new AssertionError("FluidSynth launch/send/close lifecycle lost arguments or commands");
+            int firstCommand = lines.indexOf(FluidSynthBackend.gainCommand(64));
+            List<String> commands = Arrays.asList(FluidSynthBackend.gainCommand(64), "cc 0 7 100",
+                    "noteon 0 60 90", "noteon 1 64 87", "noteoff 0 60", "reset", "quit");
+            if (!lines.contains(soundFont.toString()) || firstCommand < 0
+                    || !commands.equals(lines.subList(firstCommand, lines.size()))) {
+                throw new AssertionError("FluidSynth launch/send/close lifecycle lost or reordered commands");
             }
         } finally {
             Files.deleteIfExists(record);
@@ -194,6 +208,13 @@ public final class PlaybackInfrastructureAudit {
     private static void runFakeFluidSynth(String[] args) throws Exception {
         try (PrintWriter record = new PrintWriter(Files.newBufferedWriter(Paths.get(args[1]), StandardCharsets.UTF_8));
                 BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            String inputrc = System.getenv("INPUTRC");
+            record.println(inputrc);
+            if (inputrc != null) {
+                for (String setting : Files.readAllLines(Paths.get(inputrc), StandardCharsets.US_ASCII)) {
+                    record.println(setting);
+                }
+            }
             for (int index = 2; index < args.length; index++) record.println(args[index]);
             String line;
             while ((line = input.readLine()) != null) {
