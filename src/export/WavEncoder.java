@@ -26,7 +26,6 @@ public final class WavEncoder {
         if (dataSizeLong > 0xFFFFFFFFL - 36L) {
             throw new IOException("PCM data is too large for RIFF/WAVE.");
         }
-        int dataSize = (int) dataSizeLong;
         int sampleRate = pcm.getSampleRate();
         long byteRateLong = (long) sampleRate * BLOCK_ALIGN;
         if (byteRateLong > 0xFFFFFFFFL) {

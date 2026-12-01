@@ -6,9 +6,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-import mld.decode.MachineDependentEvent;
-import mld.decode.NoteEvent;
-import mld.decode.ResourceEvent;
 import mld.decode.SystemEvent;
 import mld.decode.TrackEvent;
 import mld.format.MldDocument;
@@ -20,7 +17,6 @@ import mld.format.MldDocument;
 public final class NativeLoopRuntime {
     private final int sourceTrackCount;
     private final List<TrackEvent> repeatEvents;
-    private final LoopModel loop;
     private final int parserCycleStartRawTick;
     private final int cycleRawTicks;
     private final List<String> warnings = new ArrayList<String>();
@@ -41,7 +37,6 @@ public final class NativeLoopRuntime {
             long initialEndMicros) {
         sourceTrackCount = document.trackCount;
         this.repeatEvents = repeatEvents;
-        this.loop = loop;
         parserCycleStartRawTick = loop.infiniteRegion.parserCycleStartRawTick;
         cycleRawTicks = loop.infiniteRegion.parserCycleEndRawTick - parserCycleStartRawTick;
         if (cycleRawTicks <= 0) {
@@ -50,7 +45,7 @@ public final class NativeLoopRuntime {
         melody = new MelodyState(Math.max(16, document.trackCount * 4), warnings, warningKeys);
         audio = new AudioSemanticState(document, warnings, warningKeys);
         for (TrackEvent event : initialEvents) {
-            process(event);
+            NativeCompiler.executeEvent(event, order++, melody, audio, timing);
         }
         nextTransportMicros = initialEndMicros;
         nextRawTick = initialEndRawTick;
@@ -77,7 +72,7 @@ public final class NativeLoopRuntime {
                 throw new IllegalStateException("Native parser-cycle event lies outside its cycle bounds.");
             }
             TrackEvent event = NativeEventScheduler.copyAt(template, cycleStart + phase);
-            process(event);
+            NativeCompiler.executeEvent(event, order++, melody, audio, timing);
             if (event instanceof SystemEvent && TimingState.isEffectiveTimingEvent((SystemEvent)event)) {
                 points.add(new TimingModel.Point(phase, timing.timebase, timing.tempo, false));
             }
@@ -104,36 +99,9 @@ public final class NativeLoopRuntime {
         return cycle;
     }
 
-    private void process(TrackEvent event) {
-        melody.flushExpired(event.rawTick);
-        audio.advance(event.rawTick);
-        if (event instanceof NoteEvent) {
-            melody.processNote((NoteEvent) event, audio);
-            order++;
-        } else if (event instanceof ResourceEvent) {
-            audio.handleResource((ResourceEvent) event, order, melody.voiceMap(), timing);
-            order++;
-        } else if (event instanceof MachineDependentEvent) {
-            NativeCompiler.applyMachine((MachineDependentEvent) event, order++, melody, audio);
-        } else if (event instanceof SystemEvent) {
-            SystemEvent system = (SystemEvent) event;
-            melody.processSystem(system);
-            audio.handleSystem(system, order++);
-            TimingState.apply(timing, system);
-        } else {
-            order++;
-        }
-    }
-
     private static long safeAdd(long left, long right) {
         if (right > 0L && left > Long.MAX_VALUE - right) return Long.MAX_VALUE;
         return left + right;
-    }
-
-    String stateFingerprint() {
-        return timing.timebase + ":" + timing.tempo + "|"
-                + melody.runtimeFingerprint(nextRawTick) + "|"
-                + audio.runtimeFingerprint(nextRawTick);
     }
 
     private static NativeProgram cycleProgram(
@@ -183,7 +151,6 @@ public final class NativeLoopRuntime {
             machineCommands.add(command.atRawTick(command.rawTick - rawStart));
         }
         MelodyProgram melody = new MelodyProgram(
-                source.ordinaryModel,
                 Collections.<MelodyProgram.NativeNote>emptyList(),
                 noteActions,
                 Collections.<MelodyProgram.GateSchedule>emptyList(),

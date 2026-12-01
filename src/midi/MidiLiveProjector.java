@@ -17,8 +17,7 @@ import mld.semantic.NativeProgram;
 
 /** Projects one continuing native semantic cycle into direct-playback MIDI events. */
 public final class MidiLiveProjector {
-    private final int[] outputChannels = new int[16];
-    private final List<String> warnings = new ArrayList<String>();
+    private final int[] outputChannels;
     private final MidiProjectionState state;
     private final Set<Integer> nativeStarts = new HashSet<Integer>();
     private final IntPredicate initialPcmNotes;
@@ -31,14 +30,8 @@ public final class MidiLiveProjector {
         }
         this.initialPcmNotes = initialPcmNotes;
         this.livePcmNotes = livePcmNotes;
-        for (int channel = 0; channel < outputChannels.length; channel++) {
-            outputChannels[channel] = channel;
-        }
-        for (MidiPlan.OutputLaneAudit lane : basePlan.outputLanePlan) {
-            if (lane.logicalChannel < 0 || lane.logicalChannel >= outputChannels.length) continue;
-            outputChannels[lane.logicalChannel] = lane.midiChannel;
-        }
-        state = new MidiProjectionState(new MidiTimingMapper(baseProgram.timing), warnings);
+        outputChannels = basePlan.copyOutputChannels();
+        state = new MidiProjectionState(new MidiTimingMapper(baseProgram.timing), null);
         state.project(baseProgram);
         state.discardProjectedOutput();
     }
@@ -75,7 +68,7 @@ public final class MidiLiveProjector {
             result.add(new Event(
                     cycle.transportMicrosAtRawTick(cycle.rawStartTick + action.rawTick),
                     action.noteOn ? 2 : 0,
-                    outputChannels[logical],
+                    outputChannel(logical, logical),
                     action.noteOn ? ShortMessage.NOTE_ON : ShortMessage.NOTE_OFF,
                     note,
                     action.noteOn ? clamp(1, 127, action.velocity) : 0,

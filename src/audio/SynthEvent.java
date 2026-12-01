@@ -24,35 +24,36 @@ final class SynthEvent {
     final TimingModel timing;
 
     private SynthEvent(long micros, int tick, int order, MachineSynthCommand machine,
-            MelodyProgram.NoteAction note, MelodyProgram.NativeControl control, TimingModel timing) {
+            MelodyProgram.NoteAction note, MelodyProgram.NativeControl control,
+            TimingModel timing, boolean ft) {
         this.tick = tick;
         this.order = order;
         this.micros = micros;
-        frame = ftFrameAt(micros);
+        frame = ft ? ftFrameAt(micros) : normalFrameAt(micros);
         this.machine = machine;
         this.note = note;
         this.control = control;
         this.timing = timing;
     }
 
-    static List<SynthEvent> timeline(NativeProgram program, boolean includeFtCommands,
+    static List<SynthEvent> timeline(NativeProgram program, boolean ft,
             long startMicros, int lastRawTick) {
         List<SynthEvent> events = new ArrayList<SynthEvent>();
-        if (includeFtCommands) {
+        if (ft) {
             for (MachineSynthCommand command : program.melody.machineSynthCommands) {
                 if (command.rawTick <= lastRawTick && command.ftEffect != MachineSynthCommand.FtEffect.NONE) {
                     events.add(new SynthEvent(microsAt(program, startMicros, command.rawTick),
-                            command.rawTick, command.order, command, null, null, program.timing));
+                            command.rawTick, command.order, command, null, null, program.timing, true));
                 }
             }
         }
         for (MelodyProgram.NoteAction note : program.melody.noteActions) {
             if (note.rawTick <= lastRawTick) events.add(new SynthEvent(microsAt(program, startMicros, note.rawTick),
-                    note.rawTick, note.order, null, note, null, program.timing));
+                    note.rawTick, note.order, null, note, null, program.timing, ft));
         }
         for (MelodyProgram.NativeControl control : program.melody.controls) {
             if (control.rawTick <= lastRawTick) events.add(new SynthEvent(microsAt(program, startMicros, control.rawTick),
-                    control.rawTick, control.order, null, null, control, program.timing));
+                    control.rawTick, control.order, null, null, control, program.timing, ft));
         }
         events.sort(Comparator.comparingInt((SynthEvent event) -> event.tick).thenComparingInt(event -> event.order));
         return events;
@@ -63,7 +64,7 @@ final class SynthEvent {
     }
 
     // The normal backend dispatches through the end of the next DSP block before rendering it.
-    static long normalFrameAt(long micros) {
+    private static long normalFrameAt(long micros) {
         return Math.max(0L, micros - 1L) / BLOCK_MICROS * BLOCK_FRAMES;
     }
 

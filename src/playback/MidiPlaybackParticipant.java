@@ -176,10 +176,6 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                 content.audio == null ? cycle -> order -> false : content.audio.liveSynthNotes());
     }
 
-    void stop() {
-        if (!closed) releaseActiveNotes();
-    }
-
     private Scheduled nextScheduled() {
         return mode == MODE_NATIVE_LOOP ? nextNativeScheduled() : nextLinearScheduled();
     }

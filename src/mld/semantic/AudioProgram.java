@@ -83,19 +83,13 @@ public final class AudioProgram {
     }
 
     public enum AudioType {
-        NONE(0),
-        RESOURCE_ADAT(-1),
-        MFI_8000(0x8000),
-        MFI_8001(0x8001),
-        MFI_8002(0x8002),
-        MFI_8003(0x8003),
-        NEC_LEGACY_ADPCM(-2);
-
-        public final int nativeSelector;
-
-        AudioType(int nativeSelector) {
-            this.nativeSelector = nativeSelector;
-        }
+        NONE,
+        RESOURCE_ADAT,
+        MFI_8000,
+        MFI_8001,
+        MFI_8002,
+        MFI_8003,
+        NEC_LEGACY_ADPCM
     }
 
     public enum RendererSupport {

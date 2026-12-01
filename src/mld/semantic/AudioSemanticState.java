@@ -165,18 +165,19 @@ final class AudioSemanticState {
         if (legacyNec != null) legacyNec.advance(rawTick, executionActions);
     }
 
-    void handleMachine(MachineDependentEvent event, MachineDescriptorMatcher.Match match, int order) {
+    void handleMachine(MachineDependentEvent event, MachineDescriptorMatcher.Match match,
+            byte[] payload, int order) {
         if (match == null) {
             if (legacyNec != null) {
                 MachineDescriptorMatcher.LegacyNecCommand command = descriptorMatcher.matchLegacyNec(event);
                 if (command != null) {
-                    legacyNec.handle(event, command, order, actions, executionActions, diagnostics);
+                    legacyNec.handle(event, command, payload, order, actions, executionActions, diagnostics);
                 }
             }
             return;
         }
         AudioProgram.AudioAction action =
-                MachineAudioInterpreter.interpret(event, match, order, legacyChannelControls, diagnostics);
+                MachineAudioInterpreter.interpret(event, match, payload, order, legacyChannelControls, diagnostics);
         if (action == null) {
             return;
         }
@@ -307,73 +308,6 @@ final class AudioSemanticState {
         executionActions.clear();
         diagnostics.clear();
         return result;
-    }
-
-    String runtimeFingerprint(int rawOrigin) {
-        StringBuilder out = new StringBuilder();
-        out.append(masterVolume).append(',')
-                .append(resourceLevel).append(',')
-                .append(resourcePan).append(',')
-                .append(loadedCodec).append('|');
-        if (legacyNec != null) legacyNec.appendFingerprint(out, rawOrigin);
-        for (Map.Entry<Integer, MutableChannelState> entry : channels.entrySet()) {
-            MutableChannelState state = entry.getValue();
-            out.append(entry.getKey()).append(':')
-                    .append(state.levelKnown ? 1 : 0).append(',')
-                    .append(state.level).append(',')
-                    .append(state.levelPhaseGated ? 1 : 0).append(',')
-                    .append(state.panKnown ? 1 : 0).append(',')
-                    .append(state.pan).append(',')
-                    .append(state.panPhaseGated ? 1 : 0).append(',')
-                    .append(state.routeKnown ? 1 : 0).append(',')
-                    .append(state.route).append(';');
-        }
-        out.append('|');
-        for (Map.Entry<Integer, MutableSlotState> entry : slots.entrySet()) {
-            MutableSlotState state = entry.getValue();
-            AudioProgram.AudioAction action = state.action;
-            out.append(entry.getKey()).append(':')
-                    .append(action.kind).append(',')
-                    .append(action.cacheAware ? 1 : 0).append(',')
-                    .append(action.audioType).append(',')
-                    .append(action.formatCode).append(',')
-                    .append(action.sampleRate).append(',')
-                    .append(action.codedBits).append(',')
-                    .append(action.channelCount).append(',')
-                    .append(action.controlFlag).append(',')
-                    .append(action.durationByteCount).append(',')
-                    .append(action.durationMs).append(',')
-                    .append(java.util.Base64.getEncoder().encodeToString(state.encodedPayload));
-            out.append(',').append(state.followsChannelRoute);
-            if (state.cachedSample != null) {
-                out.append(',').append(state.cachedSample.sampleRate).append(',')
-                        .append(state.cachedSample.codedBits).append(',')
-                        .append(state.cachedSample.channelCount).append(',')
-                        .append(java.util.Base64.getEncoder().encodeToString(state.cachedSample.copyEncodedPayload()));
-            }
-            out.append(';');
-        }
-        out.append('|');
-        for (Map.Entry<Integer, SharedSlotCache> entry : sharedSlotCaches.entrySet()) {
-            SharedSlotCache state = entry.getValue();
-            out.append(entry.getKey()).append(':')
-                    .append(state.pending ? 1 : 0).append(',')
-                    .append(state.operation).append(',')
-                    .append(state.formatCode).append(',')
-                    .append(state.logicalChannel).append(',')
-                    .append(state.durationMs).append(';');
-        }
-        out.append('|');
-        for (Map.Entry<String, AudioProgram.ConfigBinding> entry : configs.entrySet()) {
-            out.append(entry.getKey()).append(':')
-                    .append(entry.getValue().route).append(';');
-        }
-        out.append('|');
-        for (int value : routeFlags) out.append(value).append(',');
-        out.append('|');
-        for (int value : routeClasses) out.append(value).append(',');
-        for (boolean registered : registeredResourceSlots) out.append(registered ? '1' : '0');
-        return out.toString();
     }
 
     private AudioProgram.AudioAction resourceAction(

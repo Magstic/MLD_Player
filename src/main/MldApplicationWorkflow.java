@@ -22,7 +22,7 @@ final class MldApplicationWorkflow {
         Path normalizedPath = inputPath.toAbsolutePath().normalize();
         MldCompilation compilation = compiler.compile(normalizedPath);
         MidiPlan midi = compilation.getMidiPlan();
-        boolean renderableAudio = audioRenderer.hasRenderableAudio(compilation.getNativeProgram());
+        boolean renderableAudio = audioRenderer.hasPlayableAudio(compilation.getNativeProgram());
         long durationMillis = estimateDurationMillis(midi);
         if (renderableAudio) {
             durationMillis = Math.max(

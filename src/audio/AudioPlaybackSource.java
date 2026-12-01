@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
@@ -17,34 +18,25 @@ import mld.semantic.NativeProgram;
 public final class AudioPlaybackSource {
     public static final int NATIVE_SAMPLE_RATE = 32000;
 
-    private final LoopModel loop;
-    private final long loopStartMicros;
-    private final long loopEndMicros;
     private final List<Voice> voices;
     private final Set<Integer> replacedNoteOrders;
     private final long linearFrameCount;
     private final Auxiliary3dTimeline spatial;
     private final NativeProgram continuingProgram;
-    private final AudioRenderer.SynthBackend synth;
+    private final boolean playFt;
 
     AudioPlaybackSource(
             long semanticEndMicros,
-            LoopModel loop,
-            long loopStartMicros,
-            long loopEndMicros,
             List<Voice> voices,
             Set<Integer> replacedNoteOrders,
             Auxiliary3dTimeline spatial,
             NativeProgram continuingProgram,
-            AudioRenderer.SynthBackend synth) {
-        this.loop = loop;
-        this.loopStartMicros = Math.max(0L, loopStartMicros);
-        this.loopEndMicros = Math.max(this.loopStartMicros + 1L, loopEndMicros);
+            boolean playFt) {
         this.voices = Collections.unmodifiableList(new ArrayList<Voice>(voices));
         this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
         this.spatial = spatial;
         this.continuingProgram = continuingProgram;
-        this.synth = synth;
+        this.playFt = playFt;
         long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
             end = Math.max(end, safeAdd(voice.startFrame, voice.frameCount));
@@ -61,14 +53,7 @@ public final class AudioPlaybackSource {
     }
 
     public Function<NativeLoopRuntime.Cycle, IntPredicate> liveSynthNotes() {
-        if (continuingProgram == null || synth == AudioRenderer.SynthBackend.NONE) return cycle -> order -> false;
-        if (synth == AudioRenderer.SynthBackend.NORMAL) {
-            return cycle -> {
-                Set<Integer> notes = new HashSet<Integer>();
-                NormalSynthRenderer.collectReplacedOrders(cycle.program, notes);
-                return notes::contains;
-            };
-        }
+        if (continuingProgram == null || !playFt) return cycle -> order -> false;
         FtSynthRenderer probe = new FtSynthRenderer(null);
         int initialEnd = continuingProgram.nativeLoop.initialEndRawTick();
         probe.addEvents(continuingProgram, 0, initialEnd);
@@ -86,12 +71,7 @@ public final class AudioPlaybackSource {
         return frameToMicrosCeil(linearFrameCount, NATIVE_SAMPLE_RATE);
     }
 
-    boolean hasVoices() {
-        return !voices.isEmpty();
-    }
-
-    public StereoPcm renderLinear() {
-        if (continuingProgram != null) return new AudioRenderer().render(continuingProgram);
+    StereoPcm renderLinear() {
         if (linearFrameCount > (Integer.MAX_VALUE / 2L) - 8L) {
             throw new IllegalArgumentException("rendered MLD PCM is too large");
         }
@@ -112,16 +92,12 @@ public final class AudioPlaybackSource {
 
     public AudioPcmTimeline forTransport(int requestedLoopCount, long wholePassMicros) {
         return new AudioPcmTimeline(
-                NATIVE_SAMPLE_RATE,
                 voices,
-                loop != null && loop.hasInfiniteLoop(),
-                loopStartMicros,
-                loopEndMicros,
                 requestedLoopCount,
-                Math.max(1L, wholePassMicros),
+                wholePassMicros,
                 linearFrameCount,
                 spatial,
-                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, synth));
+                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, playFt));
     }
 
     public long transportDurationMicros(int requestedLoopCount, long wholePassMicros) {
@@ -226,6 +202,18 @@ public final class AudioPlaybackSource {
         }
     }
 
+    static void mixFinishedVoices(List<Voice> voices, MfiAudioMixer.Buses buses,
+            long start, long end, long firstVoiceMicros) {
+        for (Iterator<Voice> iterator = voices.iterator(); iterator.hasNext();) {
+            Voice voice = iterator.next();
+            if (voice.startFrame + voice.frameCount <= start) {
+                iterator.remove();
+            } else if (voice.startMicros >= firstVoiceMicros) {
+                mixVoice(buses, start, end, voice, voice.startFrame);
+            }
+        }
+    }
+
     static void mixVoice(
             MfiAudioMixer.Buses buses,
             long chunkStartFrame,
@@ -309,10 +297,6 @@ public final class AudioPlaybackSource {
         long micros = whole * 1000000L;
         long fractional = remainder * 1000000L;
         return micros + (fractional + sampleRate - 1L) / sampleRate;
-    }
-
-    static int clamp(int value, int min, int max) {
-        return value < min ? min : (value > max ? max : value);
     }
 
     static long safeMultiply(long left, long right) {

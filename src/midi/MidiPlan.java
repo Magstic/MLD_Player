@@ -1,6 +1,7 @@
 package midi;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -10,26 +11,23 @@ public final class MidiPlan {
 
     public final List<TempoPoint> tempoPoints;
     public final LoopInfo loopInfo;
-    public final List<ChannelAssignment> channelAssignments;
-    public final List<OutputLaneAudit> outputLanePlan;
     public final List<CompiledNote> notes;
     public final List<MappedControlEvent> mappedControls;
     public final long totalMidiTicks;
     public final List<String> warnings;
+    private final int[] outputChannels;
 
     public MidiPlan(
             List<TempoPoint> tempoPoints,
             LoopInfo loopInfo,
-            List<ChannelAssignment> channelAssignments,
-            List<OutputLaneAudit> outputLanePlan,
+            int[] outputChannels,
             List<CompiledNote> notes,
             List<MappedControlEvent> mappedControls,
             long totalMidiTicks,
             List<String> warnings) {
         this.tempoPoints = immutableCopy(tempoPoints);
         this.loopInfo = loopInfo;
-        this.channelAssignments = immutableCopy(channelAssignments);
-        this.outputLanePlan = immutableCopy(outputLanePlan);
+        this.outputChannels = Arrays.copyOf(outputChannels, outputChannels.length);
         this.notes = immutableCopy(notes);
         this.mappedControls = immutableCopy(mappedControls);
         this.totalMidiTicks = Math.max(0L, totalMidiTicks);
@@ -38,6 +36,10 @@ public final class MidiPlan {
 
     private static <T> List<T> immutableCopy(List<T> source) {
         return Collections.unmodifiableList(new ArrayList<T>(source));
+    }
+
+    int[] copyOutputChannels() {
+        return Arrays.copyOf(outputChannels, outputChannels.length);
     }
 
     public static final class TempoPoint {
@@ -61,80 +63,12 @@ public final class MidiPlan {
     /** Host transport metadata for one proven native infinite execution cycle. */
     public static final class LoopInfo {
         public final boolean hasLoop;
-        public final int loopSlot;
-        public final int loopStartRawTick;
-        public final int loopEndRawTick;
         public final long loopStartMidiTick;
         public final long loopEndMidiTick;
-        public final List<String> warnings;
-
-        public LoopInfo(
-                boolean hasLoop,
-                int loopSlot,
-                int loopStartRawTick,
-                int loopEndRawTick,
-                long loopStartMidiTick,
-                long loopEndMidiTick,
-                List<String> warnings) {
+        public LoopInfo(boolean hasLoop, long loopStartMidiTick, long loopEndMidiTick) {
             this.hasLoop = hasLoop;
-            this.loopSlot = loopSlot;
-            this.loopStartRawTick = loopStartRawTick;
-            this.loopEndRawTick = loopEndRawTick;
             this.loopStartMidiTick = loopStartMidiTick;
             this.loopEndMidiTick = loopEndMidiTick;
-            this.warnings = immutableCopy(warnings);
-        }
-
-        public long loopBodyTickLength() {
-            return Math.max(1L, loopEndMidiTick - loopStartMidiTick);
-        }
-    }
-
-    public static final class ChannelAssignment {
-        public final int trackIndex;
-        public final int voice;
-        public final int logicalChannel;
-        public final int midiChannel;
-        public final int midiTrackIndex;
-        public final boolean outputRemapped;
-
-        public ChannelAssignment(
-                int trackIndex,
-                int voice,
-                int logicalChannel,
-                int midiChannel,
-                int midiTrackIndex,
-                boolean outputRemapped) {
-            this.trackIndex = trackIndex;
-            this.voice = voice;
-            this.logicalChannel = logicalChannel;
-            this.midiChannel = midiChannel;
-            this.midiTrackIndex = midiTrackIndex;
-            this.outputRemapped = outputRemapped;
-        }
-    }
-
-    public static final class OutputLaneAudit {
-        public final int logicalChannel;
-        public final boolean active;
-        public final boolean authoritativeMaskKnown;
-        public final boolean authoritativeSpecialLane;
-        public final int midiChannel;
-        public final boolean outputRemapped;
-
-        public OutputLaneAudit(
-                int logicalChannel,
-                boolean active,
-                boolean authoritativeMaskKnown,
-                boolean authoritativeSpecialLane,
-                int midiChannel,
-                boolean outputRemapped) {
-            this.logicalChannel = logicalChannel;
-            this.active = active;
-            this.authoritativeMaskKnown = authoritativeMaskKnown;
-            this.authoritativeSpecialLane = authoritativeSpecialLane;
-            this.midiChannel = midiChannel;
-            this.outputRemapped = outputRemapped;
         }
     }
 

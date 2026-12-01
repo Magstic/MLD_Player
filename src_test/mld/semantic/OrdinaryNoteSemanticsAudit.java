@@ -55,7 +55,7 @@ public final class OrdinaryNoteSemanticsAudit {
         eq("machine sustain addresses the packed lane", 2,
                 result.program.melody.machineSynthCommands.get(0).logicalChannel);
         int channel = result.midi.notes.get(0).midiChannel;
-        Track midiTrack = new MidiSequenceEncoder().encode(result.midi).sequence.getTracks()[channel + 1];
+        Track midiTrack = new MidiSequenceEncoder().encode(result.midi).getTracks()[channel + 1];
         List<Integer> sequence = new ArrayList<Integer>();
         for (int i = 0; i < midiTrack.size(); i++) {
             MidiEvent event = midiTrack.get(i);

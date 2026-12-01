@@ -56,7 +56,7 @@ public final class MldMidiPlayback {
         if (index < 0 || index >= segments.size()) {
             throw new IndexOutOfBoundsException("MIDI segment " + index);
         }
-        return new MidiSequenceEncoder().encode(segments.get(index)).sequence;
+        return new MidiSequenceEncoder().encode(segments.get(index));
     }
 
     private static boolean hasUsableLoop(MidiPlan source) {

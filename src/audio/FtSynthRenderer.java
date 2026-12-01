@@ -88,12 +88,7 @@ final class FtSynthRenderer {
         discardBefore = start;
         for (Voice voice : active) voice.discardBefore(start);
         advance(end, false, null);
-        for (Iterator<AudioPlaybackSource.Voice> it = rendered.iterator(); it.hasNext();) {
-            AudioPlaybackSource.Voice voice = it.next();
-            if (voice.startFrame + voice.frameCount <= start) it.remove();
-            else if (voice.startMicros >= firstVoiceMicros)
-                AudioPlaybackSource.mixVoice(buses, start, end, voice, voice.startFrame);
-        }
+        AudioPlaybackSource.mixFinishedVoices(rendered, buses, start, end, firstVoiceMicros);
         for (Voice voice : active) {
             long first = Math.max(start, voice.frame);
             long last = Math.min(end, voice.frame + voice.length / 2);
@@ -330,6 +325,7 @@ final class FtSynthRenderer {
         }
         if (patch == null) return false;
         if (aux == null && noteOrders != null) noteOrders.add(note.order);
+        // A scan with no output buffer stops at the first playable note or collects MIDI ownership.
         if (rendered == null) return noteOrders == null;
         for (Voice voice : active) {
             if (voice.channel == channel && voice.key == key && !voice.released) voice.release(true);

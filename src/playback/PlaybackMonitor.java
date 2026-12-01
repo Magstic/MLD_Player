@@ -55,10 +55,6 @@ public interface PlaybackMonitor {
         public final double seekFraction;
         public final String label;
 
-        public Progress(long position, long total, double fraction, String label) {
-            this(position, total, fraction, label, fraction);
-        }
-
         Progress(long position, long total, double fraction, String label, double seekFraction) {
             this.position = position;
             this.total = total;

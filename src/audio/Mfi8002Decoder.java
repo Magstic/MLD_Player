@@ -6,18 +6,9 @@ import mld.semantic.SampledAudioFormat;
 public final class Mfi8002Decoder {
     private Mfi8002Decoder() {}
 
-    public static boolean supports(int sampleRate, int codedBits, int channels) {
-        return SampledAudioFormat.supports8002(sampleRate, codedBits, channels, Integer.MAX_VALUE);
-    }
-
-    static boolean supportsPayloadLength(int encodedBytes, int channels) {
-        return (channels == 1 || channels == 2) && encodedBytes >= 81 * channels;
-    }
-
     static long decodedFrameCount(
             int encodedBytes, int sampleRate, int codedBits, int channels) {
-        if (!supports(sampleRate, codedBits, channels)
-                || !supportsPayloadLength(encodedBytes, channels)) {
+        if (!SampledAudioFormat.supports8002(sampleRate, codedBits, channels, encodedBytes)) {
             throw new IllegalArgumentException("unsupported MFiAudio 0x8002 profile");
         }
         return MfiPcmCache.frameCount((long)encodedBytes * 2L, sampleRate);
@@ -26,11 +17,8 @@ public final class Mfi8002Decoder {
     public static DecodedSampledResource decode(
             byte[] encoded, int sampleRate, int codedBits, int channels) {
         if (encoded == null) throw new IllegalArgumentException("encoded == null");
-        if (!supports(sampleRate, codedBits, channels)) {
+        if (!SampledAudioFormat.supports8002(sampleRate, codedBits, channels, encoded.length)) {
             throw new IllegalArgumentException("unsupported MFiAudio 0x8002 profile");
-        }
-        if (!supportsPayloadLength(encoded.length, channels)) {
-            throw new IllegalArgumentException("MFiAudio 0x8002 payload is below the native AWC2 minimum");
         }
 
         short[] source = channels == 1 ? decodeAwc2Mono(encoded) : decodeAwc2Stereo(encoded);

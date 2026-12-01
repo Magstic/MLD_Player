@@ -46,7 +46,7 @@ public final class ExportService {
         }
         Path outputDir = exportRoot(selectedDirectory);
         Files.createDirectories(outputDir);
-        return exportPreparedToRoot(program, midi, inputPath, outputDir, fileStem(inputPath), normalizedMode(mode));
+        return exportPreparedToRoot(program, midi, outputDir, fileStem(inputPath), normalizedMode(mode));
     }
 
     public BatchArtifacts exportBatch(
@@ -71,7 +71,7 @@ public final class ExportService {
                 MldCompilation compilation = compiler.compile(inputPath);
                 NativeProgram program = compilation.getNativeProgram();
                 MidiPlan midi = compilation.getMidiPlan();
-                exportPreparedToRoot(program, midi, inputPath, outputDir, stem, actualMode);
+                exportPreparedToRoot(program, midi, outputDir, stem, actualMode);
                 exportedCount++;
             } catch (IOException | InvalidMidiDataException | IllegalArgumentException e) {
                 String message = e.getMessage();
@@ -87,7 +87,6 @@ public final class ExportService {
     private ExportArtifacts exportPreparedToRoot(
             NativeProgram program,
             MidiPlan midi,
-            Path inputPath,
             Path outputDir,
             String stem,
             ExportMode mode) throws IOException, InvalidMidiDataException {
@@ -189,10 +188,9 @@ public final class ExportService {
 
     private void writeMidi(MidiPlan midi, Path path, String segmentName)
             throws IOException, InvalidMidiDataException {
-        MidiSequenceEncoder.EncodedSequence encoded = midiEncoder.encode(
+        MidiSystem.write(midiEncoder.encode(
                 midi,
-                MidiSequenceEncoder.TrackNames.exportSegment(segmentName));
-        MidiSystem.write(encoded.sequence, 1, path.toFile());
+                MidiSequenceEncoder.TrackNames.exportSegment(segmentName)), 1, path.toFile());
     }
 
     private static String uniqueStem(String baseStem, Path outputDir, Set<String> usedStems) {

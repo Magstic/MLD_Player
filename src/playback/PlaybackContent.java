@@ -13,6 +13,7 @@ public final class PlaybackContent {
     public final MidiPlan midi;
     public final AudioPlaybackSource audio;
     public final NativeProgram program;
+    private final boolean hasMidi;
 
     public PlaybackContent(
             MidiPlan midi,
@@ -27,9 +28,14 @@ public final class PlaybackContent {
         this.midi = midi;
         this.audio = audio;
         this.program = program;
+        this.hasMidi = needsMidiOutput();
     }
 
     public boolean hasMidi() {
+        return hasMidi;
+    }
+
+    private boolean needsMidiOutput() {
         if (midi == null) return false;
         if (audio == null || midi.notes.isEmpty()) return true;
         for (MidiPlan.CompiledNote note : midi.notes) {

@@ -7,9 +7,7 @@ import java.util.List;
 /**
  * Host MIDI output adaptation after native semantic compilation.
  *
- * Owns output-lane assignment and the final logical-channel to MIDI-channel
- * remap. Native event state is
- * complete before this layer runs.
+ * Assigns host MIDI channels after native event compilation.
  */
 final class MidiLaneMapper {
     private static final int MIDI_CHANNEL_COUNT = 16;
@@ -32,14 +30,11 @@ final class MidiLaneMapper {
                 mappedControls, notes, tempoPoints, loopInfo, totalMidiTicks);
         long finalTicks = Math.max(totalMidiTicks, maxMappedControlTick(chased));
         int[] outputChannelMap = buildHostOutputChannelMap(laneTracker);
-        List<MidiPlan.OutputLaneAudit> outputLanePlan = createOutputLanePlan(laneTracker, outputChannelMap);
-        List<MidiPlan.ChannelAssignment> channelAssignments =
-                createChannelAssignments(trackCount, voiceMap, warnings, outputChannelMap);
+        warnUnmappedVoices(trackCount, voiceMap, warnings);
         return new Result(
                 remapCompiledNotes(notes, outputChannelMap),
                 remapMappedControls(chased, outputChannelMap),
-                channelAssignments,
-                outputLanePlan,
+                outputChannelMap,
                 finalTicks);
     }
 
@@ -50,56 +45,22 @@ final class MidiLaneMapper {
         return clamp(0, MIDI_CHANNEL_COUNT - 1, outputChannelMap[logicalChannel]);
     }
 
-    private static List<MidiPlan.ChannelAssignment> createChannelAssignments(
-            int trackCount,
-            int[] voiceMap,
-            List<String> warnings,
-            int[] outputChannelMap) {
-        List<MidiPlan.ChannelAssignment> assignments = new ArrayList<MidiPlan.ChannelAssignment>();
+    private static void warnUnmappedVoices(int trackCount, int[] voiceMap, List<String> warnings) {
         for (int trackIndex = 0; trackIndex < trackCount; trackIndex++) {
             for (int voice = 0; voice < 4; voice++) {
                 int logicalChannel = resolveVoiceMap(voiceMap, laneIndex(trackIndex, voice));
                 if (logicalChannel >= MIDI_CHANNEL_COUNT) {
                     warnings.add("Track/voice mapping exceeds 16 MIDI channels: track=" + trackIndex + " voice=" + voice);
-                    continue;
-                }
-                if (logicalChannel < 0) {
+                } else if (logicalChannel < 0) {
                     warnings.add("Track/voice mapping resolved outside logical-channel range: track="
                             + trackIndex + " voice=" + voice + " -> " + logicalChannel);
-                    continue;
                 }
-                int midiChannel = remapMidiChannel(logicalChannel, outputChannelMap);
-                assignments.add(new MidiPlan.ChannelAssignment(
-                        trackIndex,
-                        voice,
-                        logicalChannel,
-                        midiChannel,
-                        midiChannel + 1,
-                        midiChannel != logicalChannel));
             }
         }
-        return assignments;
-    }
-
-    private static List<MidiPlan.OutputLaneAudit> createOutputLanePlan(
-            LaneTracker outputLaneTracker,
-            int[] outputChannelMap) {
-        List<MidiPlan.OutputLaneAudit> plan = new ArrayList<MidiPlan.OutputLaneAudit>(MIDI_CHANNEL_COUNT);
-        for (int logicalChannel = 0; logicalChannel < MIDI_CHANNEL_COUNT; logicalChannel++) {
-            int midiChannel = remapMidiChannel(logicalChannel, outputChannelMap);
-            plan.add(new MidiPlan.OutputLaneAudit(
-                    logicalChannel,
-                    outputLaneTracker.isActive(logicalChannel),
-                    true,
-                    outputLaneTracker.isAuthoritativeSpecial(logicalChannel),
-                    midiChannel,
-                    midiChannel != logicalChannel));
-        }
-        return plan;
     }
 
     private static int[] buildHostOutputChannelMap(LaneTracker outputLaneTracker) {
-        int[] outputChannelMap = createIdentityMap(MIDI_CHANNEL_COUNT);
+        int[] outputChannelMap = new int[MIDI_CHANNEL_COUNT];
         // Reserve channel 9 for percussion and assign melodic channels sequentially.
         int nextMelodicChannel = 0;
         int usedOutputs = 0;
@@ -185,14 +146,6 @@ final class MidiLaneMapper {
         return current + 1;
     }
 
-    private static int[] createIdentityMap(int count) {
-        int[] map = new int[count];
-        for (int i = 0; i < count; i++) {
-            map[i] = i;
-        }
-        return map;
-    }
-
     private static int laneIndex(int trackIndex, int voice) {
         return (trackIndex * 4) + voice;
     }
@@ -208,47 +161,32 @@ final class MidiLaneMapper {
     static final class Result {
         final List<MidiPlan.CompiledNote> notes;
         final List<MidiPlan.MappedControlEvent> mappedControls;
-        final List<MidiPlan.ChannelAssignment> channelAssignments;
-        final List<MidiPlan.OutputLaneAudit> outputLanePlan;
+        final int[] outputChannels;
         final long totalMidiTicks;
 
         Result(
                 List<MidiPlan.CompiledNote> notes,
                 List<MidiPlan.MappedControlEvent> mappedControls,
-                List<MidiPlan.ChannelAssignment> channelAssignments,
-                List<MidiPlan.OutputLaneAudit> outputLanePlan,
+                int[] outputChannels,
                 long totalMidiTicks) {
             this.notes = notes;
             this.mappedControls = mappedControls;
-            this.channelAssignments = channelAssignments;
-            this.outputLanePlan = outputLanePlan;
+            this.outputChannels = outputChannels;
             this.totalMidiTicks = totalMidiTicks;
         }
     }
 
     static final class LaneTracker {
-        private int activeMask = 0;
-        private int ordinaryNoteMask = 0;
-        private int percussionNoteMask = 0;
-
-        void observeActive(int logicalChannel) {
-            if (logicalChannel < 0 || logicalChannel >= MIDI_CHANNEL_COUNT) {
-                return;
-            }
-            activeMask |= (1 << logicalChannel);
-        }
+        private int noteMask;
+        private int percussionNoteMask;
 
         void observeNote(int logicalChannel, boolean percussion) {
             if (logicalChannel < 0 || logicalChannel >= MIDI_CHANNEL_COUNT) {
                 return;
             }
             int bit = 1 << logicalChannel;
-            activeMask |= bit;
-            if (percussion) {
-                percussionNoteMask |= bit;
-            } else {
-                ordinaryNoteMask |= bit;
-            }
+            noteMask |= bit;
+            if (percussion) percussionNoteMask |= bit;
         }
 
         boolean hasNoteUse(int logicalChannel) {
@@ -256,13 +194,7 @@ final class MidiLaneMapper {
                 return false;
             }
             int bit = 1 << logicalChannel;
-            return ((ordinaryNoteMask | percussionNoteMask) & bit) != 0;
-        }
-
-        boolean isActive(int logicalChannel) {
-            return logicalChannel >= 0
-                    && logicalChannel < MIDI_CHANNEL_COUNT
-                    && ((activeMask >>> logicalChannel) & 1) != 0;
+            return (noteMask & bit) != 0;
         }
 
         boolean isAuthoritativeSpecial(int logicalChannel) {

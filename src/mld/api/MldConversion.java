@@ -55,7 +55,7 @@ public final class MldConversion {
     /** Returns a new mutable Java Sound sequence; callers never receive the internal MIDI model. */
     public Sequence createMidiSequence() throws InvalidMidiDataException {
         if (!hasMidi) throw new IllegalStateException("MLD contains no renderable melody");
-        return new MidiSequenceEncoder().encode(midiPlan).sequence;
+        return new MidiSequenceEncoder().encode(midiPlan);
     }
 
     /**

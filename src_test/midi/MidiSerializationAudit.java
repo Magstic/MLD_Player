@@ -46,7 +46,7 @@ public final class MidiSerializationAudit {
         controls.add(control(ShortMessage.CONTROL_CHANGE, 7, 100, 10L, 1));
 
         MidiPlan plan = plan(noLoop(), tempos(tempo(0L, 500000)), notes, controls, 20L);
-        Sequence sequence = new MidiSequenceEncoder().encode(plan).sequence;
+        Sequence sequence = new MidiSequenceEncoder().encode(plan);
         List<ShortMessage> messages = shortMessagesAt(sequence.getTracks()[1], 10L);
 
         eq("same-tick message count", 4, messages.size());
@@ -62,7 +62,7 @@ public final class MidiSerializationAudit {
         MldCompilation patch = compile(0, 255, 224, 1, 0, 0, 10,
                 0, 255, 224, 2, 2, 255, 223, 0);
         List<ShortMessage> patchMessages = causalMessages(
-                new MidiSequenceEncoder().encode(patch.getMidiPlan()).sequence, 0L);
+                new MidiSequenceEncoder().encode(patch.getMidiPlan()), 0L);
         commands("patch follows earlier note", patchMessages,
                 ShortMessage.PROGRAM_CHANGE, ShortMessage.PROGRAM_CHANGE,
                 ShortMessage.NOTE_ON, ShortMessage.PROGRAM_CHANGE);
@@ -71,19 +71,19 @@ public final class MidiSerializationAudit {
         eq("later patch", 16, patchMessages.get(3).getData1());
 
         MldCompilation retrigger = compile(0, 0, 0, 0, 0, 2, 2, 255, 223, 0);
-        Sequence retriggerMidi = new MidiSequenceEncoder().encode(retrigger.getMidiPlan()).sequence;
+        Sequence retriggerMidi = new MidiSequenceEncoder().encode(retrigger.getMidiPlan());
         commands("zero gate expires before retrigger", causalMessages(retriggerMidi, 0L),
                 ShortMessage.PROGRAM_CHANGE, ShortMessage.NOTE_ON,
                 ShortMessage.NOTE_OFF, ShortMessage.PROGRAM_CHANGE, ShortMessage.NOTE_ON);
         balanced(retriggerMidi);
         MldCompilation finalZero = compile(5, 0, 0);
-        Sequence finalZeroMidi = new MidiSequenceEncoder().encode(finalZero.getMidiPlan()).sequence;
+        Sequence finalZeroMidi = new MidiSequenceEncoder().encode(finalZero.getMidiPlan());
         commands("final zero gate is retained", causalMessages(finalZeroMidi, 200L),
                 ShortMessage.PROGRAM_CHANGE, ShortMessage.NOTE_ON, ShortMessage.NOTE_OFF);
         balanced(finalZeroMidi);
         MldCompilation expiryAndStop = compile(0, 1, 10, 1, 4, 0,
                 0, 255, 190, 0, 2, 255, 223, 0);
-        Sequence expiryMidi = new MidiSequenceEncoder().encode(expiryAndStop.getMidiPlan()).sequence;
+        Sequence expiryMidi = new MidiSequenceEncoder().encode(expiryAndStop.getMidiPlan());
         List<ShortMessage> expiryMessages = causalMessages(expiryMidi, 40L);
         commands("expiry precedes forced release", expiryMessages, ShortMessage.PROGRAM_CHANGE,
                 ShortMessage.NOTE_ON, ShortMessage.NOTE_OFF, ShortMessage.NOTE_OFF, ShortMessage.CONTROL_CHANGE);
@@ -100,11 +100,11 @@ public final class MidiSerializationAudit {
                     Collections.addAll(bytes, 2, 255, 223, 0);
                     MldCompilation stopped = compile(ints(bytes));
                     MidiPlan plan = stopped.getMidiPlan();
-                    Sequence midi = new MidiSequenceEncoder().encode(plan).sequence;
+                    Sequence midi = new MidiSequenceEncoder().encode(plan);
                     assertStopOrder("linear stop/reset", causalMessages(midi, 0L), restart);
                     balanced(midi);
                     MidiPlan segment = new MidiPlanSegmenter().slice(plan, 0L, 80L, false);
-                    Sequence sliced = new MidiSequenceEncoder().encode(segment).sequence;
+                    Sequence sliced = new MidiSequenceEncoder().encode(segment);
                     assertStopOrder("sliced stop/reset", causalMessages(sliced, 0L), restart);
                     balanced(sliced);
 
@@ -113,7 +113,7 @@ public final class MidiSerializationAudit {
                     bytes.add(0, 0); bytes.add(1, 255); bytes.add(2, 221); bytes.add(3, 0);
                     bytes.add(4, 1); bytes.add(4, 224); bytes.add(4, 255); bytes.add(4, 0);
                     MldCompilation loop = compile(ints(bytes));
-                    Sequence loopMidi = new MidiSequenceEncoder().encode(loop.getMidiPlan()).sequence;
+                    Sequence loopMidi = new MidiSequenceEncoder().encode(loop.getMidiPlan());
                     balanced(loopMidi);
                     int noteOns = 0;
                     for (Track track : loopMidi.getTracks()) {
@@ -176,7 +176,7 @@ public final class MidiSerializationAudit {
                     ? compile(0, 255, 186, 1, 0, 0, 1, 0, 255, 229, 1,
                             0, 255, 186, 9, 0, 0, 1, 2, 255, 191, 0, 2, 255, 223, 0)
                     : compile(0, 0, 1, 2, 255, 191, 0, 2, 255, 223, 0);
-            Sequence sequence = new MidiSequenceEncoder().encode(reset.getMidiPlan()).sequence;
+            Sequence sequence = new MidiSequenceEncoder().encode(reset.getMidiPlan());
             int resetControls = 0;
             for (int channel = 0; channel < 16; channel++) {
                 List<ShortMessage> messages = shortMessagesAt(sequence.getTracks()[channel + 1], 80L);
@@ -256,8 +256,7 @@ public final class MidiSerializationAudit {
     }
 
     private static void auditInfiniteLoopEncodingBoundary() throws Exception {
-        MidiPlan.LoopInfo loop = new MidiPlan.LoopInfo(
-                true, 0, 10, 20, 100L, 200L, Collections.<String>emptyList());
+        MidiPlan.LoopInfo loop = new MidiPlan.LoopInfo(true, 100L, 200L);
         List<MidiPlan.TempoPoint> tempos = tempos(
                 tempo(0L, 500000),
                 tempo(120L, 460000),
@@ -268,9 +267,8 @@ public final class MidiSerializationAudit {
         MidiPlan source = plan(loop, tempos, notes,
                 Collections.<MidiPlan.MappedControlEvent>emptyList(), 230L);
 
-        MidiSequenceEncoder.EncodedSequence encoded = new MidiSequenceEncoder().encode(source);
-        eqLong("native infinite encoded boundary", 200L, encoded.contentEndTick);
-        eqLong("native infinite EOT", 201L, endOfTrackTick(encoded.sequence.getTracks()[0]));
+        Sequence sequence = new MidiSequenceEncoder().encode(source);
+        eqLong("native infinite EOT", 201L, endOfTrackTick(sequence.getTracks()[0]));
     }
 
     private static void auditSegmentPrimingAndClipping() throws Exception {
@@ -296,7 +294,7 @@ public final class MidiSerializationAudit {
 
         Sequence sequence = new MidiSequenceEncoder().encode(
                 segment,
-                MidiSequenceEncoder.TrackNames.exportSegment("Loop")).sequence;
+                MidiSequenceEncoder.TrackNames.exportSegment("Loop"));
         List<ShortMessage> tickZero = shortMessagesAt(sequence.getTracks()[1], 0L);
         eq("primed + boundary control + note-on", 3, tickZero.size());
         eq("primed program first", ShortMessage.PROGRAM_CHANGE, tickZero.get(0).getCommand());
@@ -377,7 +375,6 @@ public final class MidiSerializationAudit {
         int controlOnlyLane = percussion ? 9 : 0;
         MidiLaneMapper.LaneTracker lanes = new MidiLaneMapper.LaneTracker();
         lanes.observeNote(soundingLane, percussion);
-        lanes.observeActive(controlOnlyLane);
         List<MidiPlan.CompiledNote> notes = Collections.singletonList(new MidiPlan.CompiledNote(
                 0, 0, soundingLane, soundingLane, soundingLane + 1,
                 60, 100, 0, 20, 0L, 20L, 0, 4));
@@ -394,7 +391,7 @@ public final class MidiSerializationAudit {
         int output = mapped.notes.get(0).midiChannel;
         eq("sounding lane keeps compacted output", percussion ? 9 : 0, output);
         Sequence sequence = new MidiSequenceEncoder().encode(
-                plan(noLoop(), tempos, mapped.notes, mapped.mappedControls, 20L)).sequence;
+                plan(noLoop(), tempos, mapped.notes, mapped.mappedControls, 20L));
         eq("control-only lane cannot alter sounding output", 0,
                 shortMessagesAt(sequence.getTracks()[output + 1], 10L).size());
         for (MidiPlan.MappedControlEvent event : mapped.mappedControls) {
@@ -413,8 +410,7 @@ public final class MidiSerializationAudit {
         return new MidiPlan(
                 tempos,
                 loop,
-                Collections.<MidiPlan.ChannelAssignment>emptyList(),
-                Collections.<MidiPlan.OutputLaneAudit>emptyList(),
+                new int[0],
                 notes,
                 controls,
                 totalTicks,
@@ -422,7 +418,7 @@ public final class MidiSerializationAudit {
     }
 
     private static MidiPlan.LoopInfo noLoop() {
-        return new MidiPlan.LoopInfo(false, -1, -1, -1, -1L, -1L, Collections.<String>emptyList());
+        return new MidiPlan.LoopInfo(false, -1L, -1L);
     }
 
     private static MidiPlan.TempoPoint tempo(long midiTick, int mpqn) {

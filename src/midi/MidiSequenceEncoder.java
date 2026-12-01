@@ -17,11 +17,11 @@ import javax.sound.midi.Track;
 public final class MidiSequenceEncoder {
     private static final int MIDI_CHANNEL_COUNT = 16;
 
-    public EncodedSequence encode(MidiPlan plan) throws InvalidMidiDataException {
+    public Sequence encode(MidiPlan plan) throws InvalidMidiDataException {
         return encode(plan, TrackNames.playback());
     }
 
-    public EncodedSequence encode(MidiPlan plan, TrackNames trackNames) throws InvalidMidiDataException {
+    public Sequence encode(MidiPlan plan, TrackNames trackNames) throws InvalidMidiDataException {
         if (plan == null) {
             throw new IllegalArgumentException("MIDI plan is required.");
         }
@@ -48,7 +48,7 @@ public final class MidiSequenceEncoder {
             addEndOfTrack(track, contentEndTick + 1L);
         }
 
-        return new EncodedSequence(sequence, plan, contentEndTick);
+        return sequence;
     }
 
     private static long contentEndTick(MidiPlan plan) {
@@ -250,26 +250,6 @@ public final class MidiSequenceEncoder {
 
         private String channelName(int midiChannel) {
             return channelPrefix + midiChannel;
-        }
-    }
-
-    public static final class EncodedSequence {
-        public final Sequence sequence;
-        public final MidiPlan plan;
-        public final boolean hasLoop;
-        public final long loopStartTick;
-        public final long loopEndTick;
-        public final long loopBodyTickLength;
-        public final long contentEndTick;
-
-        private EncodedSequence(Sequence sequence, MidiPlan plan, long contentEndTick) {
-            this.sequence = sequence;
-            this.plan = plan;
-            this.hasLoop = plan.loopInfo.hasLoop;
-            this.loopStartTick = plan.loopInfo.loopStartMidiTick;
-            this.loopEndTick = plan.loopInfo.loopEndMidiTick;
-            this.loopBodyTickLength = plan.loopInfo.loopBodyTickLength();
-            this.contentEndTick = contentEndTick;
         }
     }
 }

@@ -9,7 +9,6 @@ import javax.sound.midi.ShortMessage;
  * Emits patches and concrete host MIDI controls, caching controller and pitch-bend values.
  */
 final class MidiControlEmitter {
-    private static final int MIDI_CHANNEL_COUNT = 16;
     private final List<MidiPlan.MappedControlEvent> out;
     private final Map<Integer, Integer> lastControls = new LinkedHashMap<Integer, Integer>();
     private final Map<Integer, Integer> lastBends = new LinkedHashMap<Integer, Integer>();

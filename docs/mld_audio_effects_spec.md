@@ -1,10 +1,8 @@
 # MLD Audio and Effects Spec
 
->The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by GPT 5.6 Sol & GPT6 Astra.
+>The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by GPT 5.6 Sol & 6 Astra & 6.2 Sol.
 
->Since this project implements playback via MIDI mapping, the above specification may contain inconsistencies with the project’s code.
-
->**NOTE: AI-generated content may contain inaccuracies. I can only do my best to iteratively validate it by leveraging multiple AI systems, in order to minimize the likelihood of such errors.**
+>**NOTE: AI-generated content may contain inaccuracies. I will make every effort to carry out repeated verifications, in order to minimize the likelihood of such errors.**
 
 ## Scope
 
@@ -415,7 +413,3 @@ The output updates positions every 4096 frames. The move advances on the block a
 The PCM renderer uses eight mono auxiliary buses, the default distance scale, and stereo position and distance gains. It clamps attenuation distance to `[0.6, 12.75]`. Other buses use the ordinary downmix. Position moves with a nonpositive step count after integer wrap are omitted. Device Doppler and speaker virtualization are outside the PCM projection.
 
 `0x7F F1..FF` consume their BE16-length bodies and perform no runtime action in the five examined families.
-
-## MIDI Boundary
-
-Sampled-audio resources, machine audio state, sampled routes, and 3D auxiliary events produce no direct MIDI messages.

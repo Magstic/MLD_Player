@@ -68,15 +68,11 @@ final class SampledVoiceScheduler {
             updateLiveVoices(frame, -1);
             return;
         }
-        if (action.kind == AudioProgram.ActionKind.CHANNEL_LEVEL) {
-            channelLevels.put(
-                    Integer.valueOf(action.logicalChannel), Integer.valueOf(action.value));
-            updateLiveVoices(frame, action.logicalChannel);
-            return;
-        }
-        if (action.kind == AudioProgram.ActionKind.CHANNEL_PAN) {
-            channelPans.put(
-                    Integer.valueOf(action.logicalChannel), Integer.valueOf(action.value));
+        if (action.kind == AudioProgram.ActionKind.CHANNEL_LEVEL
+                || action.kind == AudioProgram.ActionKind.CHANNEL_PAN) {
+            Map<Integer, Integer> controls = action.kind == AudioProgram.ActionKind.CHANNEL_LEVEL
+                    ? channelLevels : channelPans;
+            controls.put(Integer.valueOf(action.logicalChannel), Integer.valueOf(action.value));
             updateLiveVoices(frame, action.logicalChannel);
             return;
         }

@@ -10,9 +10,8 @@ import mld.semantic.NativeProgram;
 /** Continues PCM playback across parser cycles whose audio state can change. */
 final class NativePcmLoop {
     private final NativeProgram program;
-    private final AudioRenderer.SynthBackend synth;
+    private final boolean playFt;
     private SampledVoiceScheduler scheduler;
-    private NormalSynthRenderer normalSynth;
     private FtSynthRenderer ftSynth;
     private NativeLoopRuntime runtime;
     private NativeLoopRuntime.Cycle cycle;
@@ -24,9 +23,9 @@ final class NativePcmLoop {
     private long previousWindowStart;
     private long nextCycleMicros;
 
-    NativePcmLoop(NativeProgram program, AudioRenderer.SynthBackend synth) {
+    NativePcmLoop(NativeProgram program, boolean playFt) {
         this.program = program;
-        this.synth = synth;
+        this.playFt = playFt;
         reset();
     }
 
@@ -34,8 +33,8 @@ final class NativePcmLoop {
         if (start < previousWindowStart) reset();
         previousWindowStart = start;
         long scheduleEnd = end;
-        if (synth != AudioRenderer.SynthBackend.NONE) {
-            int block = NormalSynthVoice.BLOCK_FRAMES;
+        if (playFt) {
+            int block = FtSynthVoice.BLOCK_FRAMES;
             // A synth event at the end of a block must be queued before that block is rendered.
             scheduleEnd = AudioPlaybackSource.safeAdd(end, (block - end % block) % block + 1);
         }
@@ -62,7 +61,6 @@ final class NativePcmLoop {
         }
         scheduler.discardBefore(start);
         scheduler.mix(buses, start, end, firstVoiceMicros);
-        if (normalSynth != null) normalSynth.mix(buses, start, end, firstVoiceMicros);
         if (ftSynth != null) ftSynth.mix(buses, start, end, firstVoiceMicros);
         if (!spatial.isEmpty()) {
             spatial.discardBefore(start);
@@ -88,10 +86,7 @@ final class NativePcmLoop {
         runtime = null;
         cycle = null;
         actions = program.audio.executionActions;
-        if (synth == AudioRenderer.SynthBackend.NORMAL) {
-            normalSynth = new NormalSynthRenderer(new ArrayList<AudioPlaybackSource.Voice>());
-            normalSynth.enqueue(program, 0L, program.nativeLoop.initialEndRawTick());
-        } else if (synth == AudioRenderer.SynthBackend.FT) {
+        if (playFt) {
             ftSynth = new FtSynthRenderer(new ArrayList<AudioPlaybackSource.Voice>());
             ftSynth.addEvents(program, 0L, program.nativeLoop.initialEndRawTick());
         }
@@ -114,7 +109,6 @@ final class NativePcmLoop {
         }
         cycle = next;
         actions = cycle.program.audio.executionActions;
-        if (normalSynth != null) normalSynth.enqueue(cycle.program, cycle.transportStartMicros, Integer.MAX_VALUE);
         if (ftSynth != null) ftSynth.addEvents(cycle.program, cycle.transportStartMicros, Integer.MAX_VALUE);
         resourceEvents = cycle.program.audio.resourceEvents;
         actionIndex = 0;

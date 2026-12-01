@@ -28,13 +28,11 @@ public final class MidiPlanSegmenter {
         controls.addAll(sliceControls(source, segmentStart, segmentEnd));
         List<MidiPlan.CompiledNote> notes = sliceNotes(source, segmentStart, segmentEnd);
 
-        MidiPlan.LoopInfo noLoop = new MidiPlan.LoopInfo(
-                false, -1, -1, -1, -1L, -1L, source.loopInfo.warnings);
+        MidiPlan.LoopInfo noLoop = new MidiPlan.LoopInfo(false, -1L, -1L);
         return new MidiPlan(
                 tempoPoints,
                 noLoop,
-                source.channelAssignments,
-                source.outputLanePlan,
+                source.copyOutputChannels(),
                 notes,
                 controls,
                 segmentLength,

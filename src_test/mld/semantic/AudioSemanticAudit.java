@@ -760,13 +760,6 @@ public final class AudioSemanticAudit {
         fail("audio action", "missing " + source + " / " + kind);
     }
 
-    private static void containsDiagnostic(AudioProgram audio, String code) {
-        for (Diagnostic diagnostic : audio.diagnostics) {
-            if (code.equals(diagnostic.code)) return;
-        }
-        fail("diagnostic", "missing " + code);
-    }
-
     private static void eqBytes(String name, byte[] expected, byte[] actual) {
         if (!Arrays.equals(expected, actual)) {
             fail(name, "expected " + Arrays.toString(expected) + ", got " + Arrays.toString(actual));

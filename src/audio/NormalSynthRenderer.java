@@ -6,12 +6,11 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
 
 import mld.semantic.MelodyProgram;
 import mld.semantic.NativeProgram;
 
-/** Renders the factory instruments selected by normal-synth replacement keys. */
+/** Renders normal-synth factory replacements for offline PCM. */
 final class NormalSynthRenderer {
     private static final int BLOCK = NormalSynthVoice.BLOCK_FRAMES;
     private static final int CHANNELS = 16;
@@ -26,7 +25,7 @@ final class NormalSynthRenderer {
     private int masterPan;
     private long frame;
 
-    NormalSynthRenderer(List<AudioPlaybackSource.Voice> rendered) {
+    private NormalSynthRenderer(List<AudioPlaybackSource.Voice> rendered) {
         this.rendered = rendered;
         resetControls();
     }
@@ -38,21 +37,16 @@ final class NormalSynthRenderer {
         return false;
     }
 
-    static void collectReplacedOrders(NativeProgram program, Set<Integer> replacedOrders) {
-        for (MelodyProgram.NoteAction note : program.melody.noteActions) {
-            if (note.noteOn && note.normalReplacementKey >= 0) replacedOrders.add(note.order);
-        }
+    static void render(NativeProgram program, List<AudioPlaybackSource.Voice> voices) {
+        NormalSynthRenderer renderer = new NormalSynthRenderer(voices);
+        renderer.events.addAll(SynthEvent.timeline(program, false, 0L, Integer.MAX_VALUE));
+        renderer.renderAll();
     }
 
-    void enqueue(NativeProgram program, long startMicros, int lastRawTick) {
-        events.addAll(SynthEvent.timeline(program, false, startMicros, lastRawTick));
-    }
-
-    void renderUntil(long endFrame) {
-        while (frame < endFrame && (!events.isEmpty() || !active.isEmpty())) {
-            if (active.isEmpty()) frame = Math.max(frame, SynthEvent.normalFrameAt(events.getFirst().micros));
-            if (frame >= endFrame) return;
-            while (!events.isEmpty() && SynthEvent.normalFrameAt(events.getFirst().micros) <= frame) {
+    private void renderAll() {
+        while (!events.isEmpty() || !active.isEmpty()) {
+            if (active.isEmpty()) frame = Math.max(frame, events.getFirst().frame);
+            while (!events.isEmpty() && events.getFirst().frame <= frame) {
                 SynthEvent event = events.removeFirst();
                 if (event.note != null) note(event, frame);
                 else control(event.control);
@@ -65,19 +59,6 @@ final class NormalSynthRenderer {
                 }
             }
             frame += BLOCK;
-        }
-    }
-
-    void mix(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
-        renderUntil(end);
-        for (Iterator<AudioPlaybackSource.Voice> iterator = rendered.iterator(); iterator.hasNext();) {
-            AudioPlaybackSource.Voice voice = iterator.next();
-            if (voice.startFrame + voice.frameCount <= start) iterator.remove();
-            else if (voice.startMicros >= firstVoiceMicros) AudioPlaybackSource.mixVoice(
-                    buses, start, end, voice, voice.startFrame);
-        }
-        for (Voice voice : active) {
-            if (voice.micros >= firstVoiceMicros) voice.mix(buses, start, end);
         }
     }
 
@@ -280,13 +261,6 @@ final class NormalSynthRenderer {
 
         AudioPlaybackSource.Voice freeze() {
             return new AudioPlaybackSource.SynthVoice(micros, frame, BLOCK, buffer, length, route);
-        }
-
-        void mix(MfiAudioMixer.Buses buses, long start, long end) {
-            long first = Math.max(frame, start);
-            long last = Math.min(frame + length / 2, end);
-            if (last > first) AudioPlaybackSource.mixSynth(buses, buffer, route,
-                    (int)(first - frame), (int)(first - start), (int)(last - first));
         }
     }
 }

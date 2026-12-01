@@ -13,7 +13,6 @@ import javax.sound.midi.ShortMessage;
 final class MidiLiveMixChaser {
     private static final int ORDINARY_NATIVE_REPLACEMENT_OVERLAP_SAMPLES = 128;
     private static final int ORDINARY_NATIVE_RENDER_OUTPUT_RATE = 32000;
-    private static final boolean HOST_APPROXIMATE_ORDINARY_LIVE_MIX = true;
     private static final int HOST_LIVE_MIX_CHASE_STEP_COUNT = 4;
     private static final String HOST_LIVE_MIX_CHASE_SUFFIX = "_live_mix_chase";
 
@@ -48,7 +47,7 @@ final class MidiLiveMixChaser {
             List<MidiPlan.TempoPoint> tempoPoints,
             MidiPlan.LoopInfo loopInfo,
             long totalMidiTicks) {
-        if (!HOST_APPROXIMATE_ORDINARY_LIVE_MIX || mappedControls.isEmpty() || notes.isEmpty()) {
+        if (mappedControls.isEmpty() || notes.isEmpty()) {
             return mappedControls;
         }
 

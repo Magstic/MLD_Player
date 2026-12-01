@@ -21,10 +21,10 @@ However, the wide range of available SF2 SoundFonts can still provide many diffe
 | MFi | Support |
 |---|---|
 | MFi 1 | `██████████` ~99% |
-| MFi 2 | `█████████▊` ~98% |
-| MFi 3 | `█████████▎` ~93% |
-| MFi 4 | `████████▌░` ~85% |
-| MFi 5 | `███████▌░░` ~75% |
+| MFi 2 | `██████████` ~99% |
+| MFi 3 | `█████████▊` ~98% |
+| MFi 4 | `█████████▊` ~97% |
+| MFi 5 | `█████████▌` ~95% |
 
 
 ## Play

@@ -11,11 +11,9 @@ final class PcmOutputConnection implements AutoCloseable {
     static final int TARGET_BUFFER_MILLIS = 80;
 
     private final SourceDataLine line;
-    private final int sampleRate;
 
-    private PcmOutputConnection(SourceDataLine line, int sampleRate) {
+    private PcmOutputConnection(SourceDataLine line) {
         this.line = line;
-        this.sampleRate = sampleRate;
     }
 
     static PcmOutputConnection open(int sampleRate) throws LineUnavailableException {
@@ -27,7 +25,7 @@ final class PcmOutputConnection implements AutoCloseable {
         SourceDataLine line = (SourceDataLine) AudioSystem.getLine(info);
         int bufferFrames = Math.max(256, (sampleRate * TARGET_BUFFER_MILLIS) / 1000);
         line.open(format, bufferFrames * 4);
-        return new PcmOutputConnection(line, sampleRate);
+        return new PcmOutputConnection(line);
     }
 
     int availableBytes() {
@@ -56,10 +54,6 @@ final class PcmOutputConnection implements AutoCloseable {
 
     long framePosition() {
         return Math.max(0L, line.getLongFramePosition());
-    }
-
-    int sampleRate() {
-        return sampleRate;
     }
 
     String description() {

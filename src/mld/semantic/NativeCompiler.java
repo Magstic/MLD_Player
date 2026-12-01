@@ -37,27 +37,8 @@ public final class NativeCompiler {
         int semanticEnd = 0;
         int order = 0;
         for (TrackEvent event : timing.events) {
-            semanticEnd = Math.max(semanticEnd, melody.flushExpired(event.rawTick));
-            audio.advance(event.rawTick);
             linearEnd = Math.max(linearEnd, event.rawTick);
-            semanticEnd = Math.max(semanticEnd, event.rawTick);
-            if (event instanceof NoteEvent) {
-                semanticEnd = Math.max(
-                        semanticEnd, melody.processNote((NoteEvent) event, audio));
-                order++;
-            } else if (event instanceof ResourceEvent) {
-                audio.handleResource((ResourceEvent) event, order, melody.voiceMap(), timingRuntime);
-                order++;
-            } else if (event instanceof MachineDependentEvent) {
-                applyMachine((MachineDependentEvent) event, order++, melody, audio);
-            } else if (event instanceof SystemEvent) {
-                SystemEvent s = (SystemEvent) event;
-                melody.processSystem(s);
-                audio.handleSystem(s, order++);
-                TimingState.apply(timingRuntime, s);
-            } else {
-                order++;
-            }
+            semanticEnd = Math.max(semanticEnd, executeEvent(event, order++, melody, audio, timingRuntime));
         }
         semanticEnd = Math.max(semanticEnd, melody.flushExpired(Integer.MAX_VALUE));
         audio.advance(Integer.MAX_VALUE);
@@ -79,7 +60,28 @@ public final class NativeCompiler {
                 audioProgram.diagnostics);
     }
 
-    static void applyMachine(MachineDependentEvent event, int order, MelodyState melody, AudioSemanticState audio) {
+    static int executeEvent(TrackEvent event, int order, MelodyState melody,
+            AudioSemanticState audio, TimingState.Runtime timing) {
+        int end = Math.max(event.rawTick, melody.flushExpired(event.rawTick));
+        audio.advance(event.rawTick);
+        if (event instanceof NoteEvent) {
+            return Math.max(end, melody.processNote((NoteEvent) event, audio));
+        }
+        if (event instanceof ResourceEvent) {
+            audio.handleResource((ResourceEvent) event, order, melody.voiceMap(), timing);
+        } else if (event instanceof MachineDependentEvent) {
+            applyMachine((MachineDependentEvent) event, order, melody, audio);
+        } else if (event instanceof SystemEvent) {
+            SystemEvent system = (SystemEvent) event;
+            melody.processSystem(system);
+            audio.handleSystem(system, order);
+            TimingState.apply(timing, system);
+        }
+        return end;
+    }
+
+    private static void applyMachine(MachineDependentEvent event, int order,
+            MelodyState melody, AudioSemanticState audio) {
         byte[] payload = event.copyPayload();
         MachineDescriptorMatcher.Match match = MACHINE_DESCRIPTORS.match(payload);
         if (match != null) {
@@ -89,6 +91,6 @@ public final class NativeCompiler {
                 return;
             }
         }
-        audio.handleMachine(event, match, order);
+        audio.handleMachine(event, match, payload, order);
     }
 }

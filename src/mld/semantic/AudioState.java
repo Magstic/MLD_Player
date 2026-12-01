@@ -122,13 +122,17 @@ final class AudioState {
                 continue;
             }
 
-            int currentAdatIndex = "adat".equals(chunk.id) ? adatIndex++ : -1;
+            boolean adat = "adat".equals(chunk.id);
+            int currentAdatIndex = adat ? adatIndex++ : -1;
             Integer activeIndex = activeAdatIndexByOffset.get(Integer.valueOf(chunk.offset));
             int currentActiveAdatIndex = activeIndex != null ? activeIndex.intValue() : -1;
             LegacySelectorSummary legacy = null;
-            if ("adat".equals(chunk.id) || "adpm".equals(chunk.id)) {
-                legacy = extractLegacySelectorSummary(chunk.copyPayload());
-                if (legacy == null && "adat".equals(chunk.id)) {
+            AudioProgram.SampledResource sampledResource = null;
+            if (adat || "adpm".equals(chunk.id)) {
+                byte[] payload = chunk.copyPayload();
+                legacy = extractLegacySelectorSummary(payload);
+                sampledResource = buildSampledResource(legacy, payload);
+                if (legacy == null && adat) {
                     WarningSink.addOnce(
                             warnings,
                             warningKeys,
@@ -138,8 +142,6 @@ final class AudioState {
                 }
             }
 
-            byte[] chunkPayload = chunk.copyPayload();
-            AudioProgram.SampledResource sampledResource = buildSampledResource(legacy, chunkPayload);
             entries.add(new AudioProgram.ResourceCatalogEntry(
                     catalogIndex++,
                     chunk.id,
@@ -266,33 +268,30 @@ final class AudioState {
 
         switch (resourceEvent.command) {
             case 0x00:
-                if (resourceEvent.bodyLength() >= 1) {
-                    lane = (resourceEvent.bodyByte(0) >> 6) & 0x03;
-                    resourceIndex = resourceEvent.bodyByte(0) & 0x3F;
-                    logicalChannel = lane + (4 * resourceEvent.trackIndex);
-                    extraParamLow6 = resourceEvent.bodyLength() >= 2 ? resourceEvent.bodyByte(1) & 0x3F : 63;
-                    extraParam2x = 2 * extraParamLow6;
-                    AudioProgram.ResourceCatalogEntry linked = findActiveAdatByIndex(resourceCatalog, resourceIndex);
-                    if (linked != null) {
-                        linkedCatalogIndex = linked.catalogIndex;
-                        linkedChunkOffset = linked.offset;
-                    } else {
-                        WarningSink.addOnce(
-                                warnings,
-                                warningKeys,
-                                "adat_unlinked_" + resourceIndex,
-                                "Resource-start index " + resourceIndex
-                                        + " has no entry in the active ainf/adat playback table.");
-                    }
+            case 0x01: {
+                if (resourceEvent.bodyLength() == 0) break;
+                int packed = resourceEvent.bodyByte(0);
+                lane = packed >>> 6;
+                resourceIndex = packed & 0x3F;
+                logicalChannel = lane + 4 * resourceEvent.trackIndex;
+                if (resourceEvent.command == 0x01) break;
+
+                extraParamLow6 = resourceEvent.bodyLength() >= 2 ? resourceEvent.bodyByte(1) & 0x3F : 63;
+                extraParam2x = 2 * extraParamLow6;
+                AudioProgram.ResourceCatalogEntry linked = findActiveAdatByIndex(resourceCatalog, resourceIndex);
+                if (linked != null) {
+                    linkedCatalogIndex = linked.catalogIndex;
+                    linkedChunkOffset = linked.offset;
+                } else {
+                    WarningSink.addOnce(
+                            warnings,
+                            warningKeys,
+                            "adat_unlinked_" + resourceIndex,
+                            "Resource-start index " + resourceIndex
+                                    + " has no entry in the active ainf/adat playback table.");
                 }
                 break;
-            case 0x01:
-                if (resourceEvent.bodyLength() >= 1) {
-                    lane = (resourceEvent.bodyByte(0) >> 6) & 0x03;
-                    resourceIndex = resourceEvent.bodyByte(0) & 0x3F;
-                    logicalChannel = lane + (4 * resourceEvent.trackIndex);
-                }
-                break;
+            }
             case 0x80:
             case 0x81:
                 if (resourceEvent.bodyLength() >= 1) {
@@ -372,8 +371,7 @@ final class AudioState {
     private static TopLevelChunk firstHeaderChunk(MldDocument file, String id) {
         int headerEnd = resourceStageOffset(file);
         for (TopLevelChunk chunk : file.topLevelChunks) {
-            int chunkEnd = chunk.offset + 4 + chunk.lengthFieldBytes + chunk.length;
-            if (id.equals(chunk.id) && chunk.offset >= 13 && chunkEnd <= headerEnd) {
+            if (isHeaderChunk(chunk, id, headerEnd)) {
                 return chunk;
             }
         }
@@ -384,12 +382,16 @@ final class AudioState {
         int count = 0;
         int headerEnd = resourceStageOffset(file);
         for (TopLevelChunk chunk : file.topLevelChunks) {
-            int chunkEnd = chunk.offset + 4 + chunk.lengthFieldBytes + chunk.length;
-            if (id.equals(chunk.id) && chunk.offset >= 13 && chunkEnd <= headerEnd) {
+            if (isHeaderChunk(chunk, id, headerEnd)) {
                 count += 1;
             }
         }
         return count;
+    }
+
+    private static boolean isHeaderChunk(TopLevelChunk chunk, String id, int headerEnd) {
+        int chunkEnd = chunk.offset + 4 + chunk.lengthFieldBytes + chunk.length;
+        return id.equals(chunk.id) && chunk.offset >= 13 && chunkEnd <= headerEnd;
     }
 
     private static int topLevelChunkIndexAtOffset(MldDocument file, int offset) {
@@ -472,24 +474,20 @@ final class AudioState {
 
     private static AudioProgram.SampledResource buildSampledResource(
             LegacySelectorSummary legacy, byte[] payload) {
-        if (legacy == null || legacy.selectorId < 0x80 || legacy.selectorId > 0x83
-                || legacy.adpmByte0 < 0 || legacy.adpmByte1 < 0 || legacy.adpmByte2Low3 < 0) {
+        if (legacy == null || legacy.adpmByte0 < 0 || legacy.trailingPayloadLength == 0) {
             return null;
         }
-        int selectorEnd = 2 + legacy.selectorHeaderLength;
-        if (selectorEnd >= payload.length) {
-            return null;
-        }
-        byte[] encoded = new byte[payload.length - selectorEnd];
-        System.arraycopy(payload, selectorEnd, encoded, 0, encoded.length);
         AudioProgram.AudioType type;
         switch (legacy.selectorId) {
             case 0x80: type = AudioProgram.AudioType.MFI_8000; break;
             case 0x81: type = AudioProgram.AudioType.MFI_8001; break;
             case 0x82: type = AudioProgram.AudioType.MFI_8002; break;
             case 0x83: type = AudioProgram.AudioType.MFI_8003; break;
-            default: throw new AssertionError(legacy.selectorId);
+            default: return null;
         }
+        int selectorEnd = 2 + legacy.selectorHeaderLength;
+        byte[] encoded = new byte[legacy.trailingPayloadLength];
+        System.arraycopy(payload, selectorEnd, encoded, 0, encoded.length);
         return new AudioProgram.SampledResource(
                 type,
                 legacy.selectorId,

@@ -207,7 +207,6 @@ final class MidiProjectionState {
     private int prepare(MelodyProgram.NativeControl c) {
         int l = c.logicalChannel;
         if (!isProjectionChannel(l) || c.channel == null) return -1;
-        laneTracker.observeActive(l);
         if (!isHostChannel(l)) warnHostChannel(l, "control " + c.sourceName);
         return l;
     }
@@ -232,6 +231,7 @@ final class MidiProjectionState {
     }
 
     private void warnHostChannel(int l, String context) {
+        if (warnings == null) return;
         String w = "Logical channel " + l
                 + " is outside the host MIDI bridge\'s 16-channel surface"
                 + (context == null || context.isEmpty() ? "" : " for " + context)

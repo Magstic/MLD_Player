@@ -16,10 +16,6 @@ public final class DecodedSampledResource {
         this.interleavedStereo = Arrays.copyOf(interleavedStereo, interleavedStereo.length);
     }
 
-    public int getSampleRate() {
-        return SAMPLE_RATE;
-    }
-
     public int getFrameCount() {
         return interleavedStereo.length / 2;
     }

@@ -1,10 +1,8 @@
 # MLD Canonical Spec
 
->The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by GPT 5.4 & 5.6 Sol.
+>The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by GPT 5.4 & 5.6 Sol & 6.2 Sol.
 
->Since this project implements playback via MIDI mapping, the above specification may contain inconsistencies with the project’s code.
-
->**NOTE: AI-generated content may contain inaccuracies. I can only do my best to iteratively validate it by leveraging multiple AI systems, in order to minimize the likelihood of such errors.**
+>**NOTE: AI-generated content may contain inaccuracies. I will make every effort to carry out repeated verifications, in order to minimize the likelihood of such errors.**
 
 ## Scope
 
@@ -13,17 +11,8 @@ live `0x7F` resource family, and machine-dependent descriptor families.
 
 ## Branches
 
-Three behaviorally relevant branches exist:
-
-- `monolithic`
-  - used by `lib002` and `lib004`
-  - uses the shared machine-dependent descriptor profile with a monolithic handler table
-- `layered-normal`
-  - uses `MFiPluginMFi5.dll` with `MFiSynth.dll`
-  - uses the shared machine-dependent descriptor profile with layered handlers and normal-synth downstream rules
-- `layered-ft`
-  - uses `MFiPluginMFi5.dll` with `MFiSynth_ft.dll`
-  - uses the shared machine-dependent descriptor profile with layered handlers and FT-synth downstream rules
+The monolithic and layered branches share the machine-dependent descriptor profile.
+The monolithic branch uses an internal handler table. The layered branches dispatch to the audio backend and to either the normal or FT synthesizer.
 
 Parser-valid machine-dependent families may have no runtime action in a branch.
 
@@ -338,7 +327,7 @@ Patch-helper suppression state:
 - active gate insertion precedes the suppression branch
 - suppressed note start creates a silent active gate node
 
-`lib001`, `lib002`, `lib003`, `lib003ft`, and `lib004` share these ordinary-note rules.
+Both branch families share these ordinary-note rules.
 
 ## Ordinary System Events
 
@@ -459,8 +448,7 @@ The four slots may be sequential, nested, or crossing. Rewinding one slot may ru
 - Infinite playback starts when the parser state repeats. This identifies the recurring events but does not mean their results stay unchanged.
 - Tempo, volume, melody, and audio changes carry into later passes.
 - Each tempo segment is converted to elapsed microseconds as a whole.
-- Sampled audio repeats the proven parser cycle when the next pass has the same state, duration, and timed audio actions.
-- After a long stall, MIDI skips expired messages and restores the current controllers and notes.
+- Active sampled and synthesized voices carry across parser cycles.
 
 Zero-duration rule:
 
@@ -501,7 +489,7 @@ Short-form payload layouts:
   - first byte high 2 bits = local audio lane
   - first byte low 6 bits = direct stop slot/index
   - layered families dispatch the lane and slot/index to audio backend vtable `+0x34`
-  - monolithic `lib002/lib004` dispatch reaches a fixed no-op stub
+  - monolithic dispatch has no effect
   - extension bytes are consumed
 - `0x7F 80`
   - one-byte compact payload
@@ -509,14 +497,14 @@ Short-form payload layouts:
   - low 6 bits = level field
   - dispatch argument = `2 * low6`
   - layered families dispatch to audio backend vtable `+0x38`
-  - monolithic `lib002/lib004` dispatch reaches a fixed no-op stub
+  - monolithic dispatch has no effect
 - `0x7F 81`
   - one-byte compact payload
   - high 2 bits = local audio lane
   - low 6 bits = pan field
   - dispatch argument = `2 * low6`
   - layered families dispatch to audio backend vtable `+0x3C`
-  - monolithic `lib002/lib004` dispatch reaches a fixed no-op stub
+  - monolithic dispatch has no effect
 - `0x7F 90`
   - one-byte compact payload
   - high 2 bits = local lane
@@ -673,7 +661,7 @@ Level and pan changes update active sampled voices on the packed logical channel
 
 Handlers `0x104` and `0x105` use the same payload and backend actions. Runtime phase value `1` suppresses these wrappers.
 
-`lib002/lib004` keep the descriptor grammar and produce no audio backend effect for these handler IDs.
+Monolithic handlers for these IDs produce no audio backend effect.
 
 ### `0x8000` Slot Handlers
 
@@ -916,12 +904,10 @@ FT `41` uses byte `1` high2 for the channel and bit `0` for enable. Byte `2` is 
 
 The FT voice engine combines two oscillator contributions before filtering and applying the amplitude envelope and stereo gains. The second oscillator can select a noise output. A sampled oscillator uses a 12-bit fractional phase and four interpolation taps. The phase is advanced before the loop check, and a phase at or beyond the loop end wraps by the loop length. Filter modes 0, 1 and 2 select low-pass, high-pass and band-pass output. Normal and forced release use separate envelope stages. The 128-frame synthesis clock starts at phase 120. Each render call accumulates 128 frames into the configured output buses.
 
-Monolithic `lib002/lib004` map these synth-bridge handler IDs to no-op handlers.
+Monolithic synth-bridge handlers have no effect.
 
 ### Family Handler Tables
 
-The descriptor profile is shared across `lib001`, `lib002`, `lib003`, `lib003ft`, and `lib004`.
-
 Layered families route handler IDs to plugin audio handlers and synth request wrappers.
 
-Monolithic `lib002/lib004` retain native implementations for handlers `2`, `3`, `0x106`, `0x109`, `0x400`, `0x401`, `0x402`, and `0x407`. Their synth-bridge IDs and `0x103` resolve to no-op handlers. Handler IDs `0/1` parse their packed values without a persistent backend effect.
+Monolithic handlers `2`, `3`, `0x106`, `0x109`, `0x400`, `0x401`, `0x402`, and `0x407` have internal implementations. Synth-bridge IDs and `0x103` have no effect. Handler IDs `0/1` consume their packed values without changing backend state.

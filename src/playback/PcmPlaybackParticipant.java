@@ -83,7 +83,7 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
 
     void sync(long transportMicros) {
         if (!started || paused) return;
-        long targetFrame = microsToFrameFloor(Math.max(0L, transportMicros), source.getSampleRate());
+        long targetFrame = source.frameAtMicros(transportMicros);
         long actualFrame = transportFramePosition();
         if (targetFrame >= warmupFrames && absoluteDifference(actualFrame, targetFrame) > driftFrames) {
             resetBuffer(targetFrame);
@@ -93,15 +93,11 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
 
     void reposition(long transportMicros) {
         firstVoiceStartMicros = transportMicros;
-        resetBuffer(microsToFrameFloor(transportMicros, source.getSampleRate()));
+        resetBuffer(source.frameAtMicros(transportMicros));
     }
 
     void finish() {
         if (started) output.drain();
-    }
-
-    long positionMicros() {
-        return frameToMicros(transportFramePosition(), source.getSampleRate());
     }
 
     String backendDescription() {
@@ -177,22 +173,6 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
         if (volume == 0 || clampedSample == 0) return 0;
         int product = clampedSample * volume;
         return product > 0 ? (product + 63) / 127 : (product - 63) / 127;
-    }
-
-    private static long microsToFrameFloor(long micros, int sampleRate) {
-        if (micros <= 0L) return 0L;
-        long whole = micros / 1000000L;
-        long remainder = micros % 1000000L;
-        if (whole > Long.MAX_VALUE / sampleRate) return Long.MAX_VALUE;
-        return whole * sampleRate + (remainder * sampleRate) / 1000000L;
-    }
-
-    private static long frameToMicros(long frame, int sampleRate) {
-        if (frame <= 0L) return 0L;
-        long whole = frame / sampleRate;
-        long remainder = frame % sampleRate;
-        if (whole > Long.MAX_VALUE / 1000000L) return Long.MAX_VALUE;
-        return whole * 1000000L + (remainder * 1000000L) / sampleRate;
     }
 
     private static long absoluteDifference(long left, long right) {

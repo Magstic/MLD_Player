@@ -39,28 +39,27 @@ public final class MdNormalizer {
 
     private MdNormalizedEvent normalizeEvent(MachineDependentEvent event) {
         byte[] payload = event.copyPayload();
-        String rawHex = toHex(payload);
         int prefix = payload.length >= 1 ? payload[0] & 0xFF : -1;
         int selector = payload.length >= 2 ? payload[1] & 0xFF : -1;
         Map<String, Object> details = new LinkedHashMap<String, Object>();
         details.put("payloadLength", Integer.valueOf(payload.length));
 
         MachineDescriptorMatcher.Match match = DESCRIPTOR_MATCHER.match(payload);
-        if (match == null) {
-            return unknown(event, prefix, selector, rawHex, details);
+        String family = "unknown";
+        if (match != null) {
+            details.put("descriptorIndex", Integer.valueOf(match.descriptorIndex));
+            details.put("handlerId", Integer.valueOf(match.handlerId));
+            details.put("matchedPrefixLength", Integer.valueOf(match.bodyOffset));
+            details.put("bodyOffset", Integer.valueOf(match.bodyOffset));
+            details.put("bodyLength", Integer.valueOf(payload.length - match.bodyOffset));
+            details.put("matchedPrefix", toHex(payload, 0, match.bodyOffset));
+
+            MachineDescriptorMatcher.SynthRequest synth = match.synthRequest(payload);
+            if (synth != null) populateSynthBridge(payload, synth, details);
+            family = populateHandlerDetails(match.handlerId, payload, match.bodyOffset, details);
         }
-
-        details.put("descriptorIndex", Integer.valueOf(match.descriptorIndex));
-        details.put("handlerId", Integer.valueOf(match.handlerId));
-        details.put("matchedPrefixLength", Integer.valueOf(match.bodyOffset));
-        details.put("bodyOffset", Integer.valueOf(match.bodyOffset));
-        details.put("bodyLength", Integer.valueOf(payload.length - match.bodyOffset));
-        details.put("matchedPrefix", toHex(payload, 0, match.bodyOffset));
-
-        MachineDescriptorMatcher.SynthRequest synth = match.synthRequest(payload);
-        if (synth != null) populateSynthBridge(payload, synth, details);
-        String family = populateHandlerDetails(match.handlerId, payload, match.bodyOffset, details);
-        return known(event, prefix, selector, family, "high", rawHex, details);
+        return new MdNormalizedEvent(event.trackIndex, event.eventIndex, event.rawTick,
+                prefix, selector, family, match != null, toHex(payload), details);
     }
 
     private static String populateHandlerDetails(
@@ -301,16 +300,21 @@ public final class MdNormalizer {
         details.put("channel", Integer.valueOf((command >> 6) & 0x03));
         details.put("opcode", Integer.valueOf(opcode));
         details.put("phase1Ignored", Boolean.TRUE);
-        if ((opcode == 3 || opcode == 4) && has(payload, offset + 1, 2)) {
-            details.put("slot", Integer.valueOf(u8(payload, offset + 1) & 0x1F));
-            details.put("valueLow7", Integer.valueOf(u8(payload, offset + 2) & 0x7F));
-        } else if (opcode == 5 && has(payload, offset + 1, 1)) {
-            details.put("slot", Integer.valueOf(u8(payload, offset + 1) & 0x1F));
-        } else if (opcode == 6 && has(payload, offset + 1, 2)) {
-            details.put("reservedByte", Integer.valueOf(u8(payload, offset + 1)));
-            details.put("value", Integer.valueOf(u8(payload, offset + 2)));
-        } else if (opcode == 7 && has(payload, offset + 1, 1)) {
+        populateCompactOperands(payload, offset + 1, opcode, details);
+    }
+
+    private static void populateCompactOperands(byte[] payload, int offset, int opcode,
+            Map<String, Object> details) {
+        if ((opcode == 3 || opcode == 4) && has(payload, offset, 2)) {
+            details.put("slot", Integer.valueOf(u8(payload, offset) & 0x1F));
+            details.put("valueLow7", Integer.valueOf(u8(payload, offset + 1) & 0x7F));
+        } else if (opcode == 5 && has(payload, offset, 1)) {
+            details.put("slot", Integer.valueOf(u8(payload, offset) & 0x1F));
+        } else if (opcode == 6 && has(payload, offset, 2)) {
+            details.put("reservedByte", Integer.valueOf(u8(payload, offset)));
             details.put("value", Integer.valueOf(u8(payload, offset + 1)));
+        } else if (opcode == 7 && has(payload, offset, 1)) {
+            details.put("value", Integer.valueOf(u8(payload, offset)));
         }
     }
 
@@ -332,26 +336,16 @@ public final class MdNormalizer {
                 break;
             case 9:
             case 15:
-                if (has(payload, offset + 1, 2)) {
-                    details.put("slot", Integer.valueOf(u8(payload, offset + 1) & 0x1F));
-                    details.put("valueLow7", Integer.valueOf(u8(payload, offset + 2) & 0x7F));
-                }
+                populateCompactOperands(payload, offset + 1, 3, details);
                 break;
             case 10:
-                if (has(payload, offset + 1, 1)) {
-                    details.put("slot", Integer.valueOf(u8(payload, offset + 1) & 0x1F));
-                }
+                populateCompactOperands(payload, offset + 1, 5, details);
                 break;
             case 11:
-                if (has(payload, offset + 1, 2)) {
-                    details.put("reservedByte", Integer.valueOf(u8(payload, offset + 1)));
-                    details.put("value", Integer.valueOf(u8(payload, offset + 2)));
-                }
+                populateCompactOperands(payload, offset + 1, 6, details);
                 break;
             case 12:
-                if (has(payload, offset + 1, 1)) {
-                    details.put("value", Integer.valueOf(u8(payload, offset + 1)));
-                }
+                populateCompactOperands(payload, offset + 1, 7, details);
                 break;
             default:
                 break;
@@ -465,48 +459,6 @@ public final class MdNormalizer {
             default:
                 return null;
         }
-    }
-
-    private static MdNormalizedEvent known(
-            MachineDependentEvent event,
-            int prefix,
-            int selector,
-            String family,
-            String confidence,
-            String rawHex,
-            Map<String, Object> details) {
-        return new MdNormalizedEvent(
-                event.trackIndex,
-                event.eventIndex,
-                event.rawTick,
-                prefix,
-                selector,
-                family,
-                confidence,
-                true,
-                rawHex,
-                event.copyPayload(),
-                details);
-    }
-
-    private static MdNormalizedEvent unknown(
-            MachineDependentEvent event,
-            int prefix,
-            int selector,
-            String rawHex,
-            Map<String, Object> details) {
-        return new MdNormalizedEvent(
-                event.trackIndex,
-                event.eventIndex,
-                event.rawTick,
-                prefix,
-                selector,
-                "unknown",
-                "low",
-                false,
-                rawHex,
-                event.copyPayload(),
-                details);
     }
 
     private static String toHex(byte[] data) {

@@ -215,12 +215,6 @@ public final class PlaybackInfrastructureAudit {
         }
     }
 
-    private static void eqDouble(String label, double expected, double actual) {
-        if (Math.abs(expected - actual) > 0.000001) {
-            throw new AssertionError(label + ": expected " + expected + ", got " + actual);
-        }
-    }
-
     private static void eqText(String label, String expected, String actual) {
         if (expected == null ? actual != null : !expected.equals(actual)) {
             throw new AssertionError(label + ": expected " + expected + ", got " + actual);

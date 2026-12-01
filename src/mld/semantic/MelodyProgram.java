@@ -9,7 +9,6 @@ import java.util.List;
  * Immutable native ordinary-track semantic result.
  */
 public final class MelodyProgram {
-    public final OrdinaryModel ordinaryModel;
     public final List<NativeNote> notes;
     public final List<NoteAction> noteActions;
     public final List<GateSchedule> gateSchedules;
@@ -19,22 +18,20 @@ public final class MelodyProgram {
     private final int[] finalVoiceMap;
 
     MelodyProgram(
-            OrdinaryModel m,
-            List<NativeNote> n,
-            List<NoteAction> a,
-            List<GateSchedule> g,
-            List<NativeControl> c,
-            List<UnmappedControl> u,
+            List<NativeNote> notes,
+            List<NoteAction> noteActions,
+            List<GateSchedule> gateSchedules,
+            List<NativeControl> controls,
+            List<UnmappedControl> unmappedControls,
             List<MachineSynthCommand> machineSynthCommands,
-            int[] v) {
-        ordinaryModel = m;
-        notes = immutable(n);
-        noteActions = immutable(a);
-        gateSchedules = immutable(g);
-        controls = immutable(c);
-        unmappedControls = immutable(u);
+            int[] finalVoiceMap) {
+        this.notes = immutable(notes);
+        this.noteActions = immutable(noteActions);
+        this.gateSchedules = immutable(gateSchedules);
+        this.controls = immutable(controls);
+        this.unmappedControls = immutable(unmappedControls);
         this.machineSynthCommands = immutable(machineSynthCommands);
-        finalVoiceMap = Arrays.copyOf(v, v.length);
+        this.finalVoiceMap = Arrays.copyOf(finalVoiceMap, finalVoiceMap.length);
     }
 
     /** Immediate native note transition used by the live semantic transport. */
@@ -88,28 +85,8 @@ public final class MelodyProgram {
         return Arrays.copyOf(finalVoiceMap, finalVoiceMap.length);
     }
 
-    private static <T>List<T> immutable(List<T> s) {
-        return Collections.unmodifiableList(new ArrayList<T>(s));
-    }
-
-    public static final class OrdinaryModel {
-        public final boolean dualHalfVoiceState;
-        public final int replacementOverlapSamples;
-        public final String selectedHalfRule;
-        public final boolean normalReleaseDistinctFromForcedStop;
-        public final boolean liveLevelPanRefresh;
-        public final boolean livePitchRefresh;
-        public final boolean liveLookupRefresh;
-
-        public OrdinaryModel(boolean a, int b, String c, boolean d, boolean e, boolean f, boolean g) {
-            dualHalfVoiceState = a;
-            replacementOverlapSamples = b;
-            selectedHalfRule = c;
-            normalReleaseDistinctFromForcedStop = d;
-            liveLevelPanRefresh = e;
-            livePitchRefresh = f;
-            liveLookupRefresh = g;
-        }
+    private static <T> List<T> immutable(List<T> values) {
+        return Collections.unmodifiableList(new ArrayList<T>(values));
     }
 
     public static final class ChannelSnapshot {

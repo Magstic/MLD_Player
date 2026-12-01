@@ -158,7 +158,7 @@ public final class PlaybackTransportAudit {
         NativeProgram program = infiniteLoopProgram(true);
         AudioRenderer renderer = new AudioRenderer();
         AudioPlaybackSource source = renderer.preparePlayback(program);
-        StereoPcm linear = source.renderLinear();
+        StereoPcm linear = renderer.render(program);
         MidiPlan midi = new MidiProjector().project(program);
         TransportTimeline timeline = TransportTimeline.from(
                 new PlaybackContent(midi, source, program), 0);
@@ -297,8 +297,9 @@ public final class PlaybackTransportAudit {
         NativeProgram program = compile(events, 8);
         MidiPlan midi = new MidiProjector().project(program);
         AudioRenderer renderer = new AudioRenderer();
-        eqBool("synth fixture has native PCM", true, renderer.hasRenderableAudio(program));
-        PlaybackContent content = new PlaybackContent(midi, renderer.preparePlayback(program), program);
+        eqBool("FT fixture has live PCM", ft, renderer.hasPlayableAudio(program));
+        PlaybackContent content = new PlaybackContent(
+                midi, ft ? renderer.preparePlayback(program) : null, program);
         eqBool("ordinary note keeps the MIDI participant", true, content.hasMidi());
         TransportTimeline timeline = TransportTimeline.from(content, 0);
         RecordingReceiver receiver = new RecordingReceiver();
@@ -309,12 +310,17 @@ public final class PlaybackTransportAudit {
             int ordinaryNote = midiNoteAt(midi, 4);
             int replacedNote = midiNoteAt(midi, 3);
             int ordinaryStarts = receiver.count(ShortMessage.NOTE_ON, ordinaryNote);
+            int replacedStarts = receiver.count(ShortMessage.NOTE_ON, replacedNote);
             if (ordinaryStarts == 0) fail("synth fixture MIDI", "ordinary note did not play in the initial passes");
+            eq("initial replacement note ownership", ft ? 0 : ordinaryStarts, replacedStarts);
             participant.sync(cycleEnd + timeline.loopBodyMicros - 1);
             eq("ordinary note continues into the next cycle", ordinaryStarts + 1,
                     receiver.count(ShortMessage.NOTE_ON, ordinaryNote));
-            eq("native synth note-on stays in PCM", 0, receiver.count(ShortMessage.NOTE_ON, replacedNote));
-            eq("native synth note-off stays in PCM", 0, receiver.count(ShortMessage.NOTE_OFF, replacedNote));
+            int expectedStarts = ft ? 0 : replacedStarts + 1;
+            eq("replacement note-on reaches its backend", expectedStarts,
+                    receiver.count(ShortMessage.NOTE_ON, replacedNote));
+            eq("replacement note-off reaches its backend", expectedStarts,
+                    receiver.count(ShortMessage.NOTE_OFF, replacedNote));
         } finally {
             participant.close();
         }

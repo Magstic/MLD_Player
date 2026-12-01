@@ -1,7 +1,6 @@
 package mld.semantic;
 
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,7 +29,7 @@ final class LegacyNecAudioState {
                 && version.payloadByte(0) == '0' && version.payloadByte(1) == '2';
     }
 
-    void handle(MachineDependentEvent event, LegacyNecCommand command, int order,
+    void handle(MachineDependentEvent event, LegacyNecCommand command, byte[] payload, int order,
             List<AudioProgram.AudioAction> actions, List<AudioProgram.AudioAction> execution,
             List<Diagnostic> diagnostics) {
         if (event.trackIndex != 0) return;
@@ -43,7 +42,7 @@ final class LegacyNecAudioState {
                 }
                 int slot = event.payloadByte(3);
                 int rate = event.payloadByte(4) == 0 ? 4000 : 8000;
-                byte[] data = Arrays.copyOfRange(event.copyPayload(), 5, length);
+                byte[] data = Arrays.copyOfRange(payload, 5, length);
                 AudioProgram.AudioAction load = action(order, event.eventIndex, event.rawTick,
                         AudioProgram.ActionKind.SLOT_LOAD, slot, rate, -1, data,
                         AudioProgram.RendererSupport.VERIFIED_NEC_LEGACY_ADPCM);
@@ -123,21 +122,6 @@ final class LegacyNecAudioState {
         execution.add(action(voice.order, voice.eventIndex, rawTick, AudioProgram.ActionKind.SLOT_STOP,
                 voice.slot, -1, -1, null, AudioProgram.RendererSupport.CONTROL_ONLY));
         voice = null;
-    }
-
-    void appendFingerprint(StringBuilder out, int rawOrigin) {
-        out.append(level).append(':').append(voice == null ? -1 : voice.slot).append('|');
-        for (Map.Entry<Integer, AudioProgram.AudioAction> entry : samples.entrySet()) {
-            AudioProgram.AudioAction sample = entry.getValue();
-            out.append(entry.getKey()).append(':').append(sample.sampleRate).append(',')
-                    .append(Base64.getEncoder().encodeToString(sample.copyEncodedPayload())).append(';');
-        }
-        out.append('|');
-        for (Map.Entry<Integer, NavigableSet<Integer>> entry : gates.entrySet()) {
-            out.append(entry.getKey()).append(':');
-            for (int expires : entry.getValue()) out.append(expires - rawOrigin).append(',');
-            out.append(';');
-        }
     }
 
     private static AudioProgram.AudioAction action(int order, int eventIndex, int rawTick,

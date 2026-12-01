@@ -676,10 +676,6 @@ public final class SystemEventSemanticsAudit {
         if (expected != actual) fail(name, "expected " + expected + ", got " + actual);
     }
 
-    private static void eqLong(String name, long expected, long actual) {
-        if (expected != actual) fail(name, "expected " + expected + ", got " + actual);
-    }
-
     private static void eqInts(String name, int[] expected, int[] actual) {
         if (!java.util.Arrays.equals(expected, actual)) {
             fail(name, "expected " + java.util.Arrays.toString(expected)

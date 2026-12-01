@@ -1,10 +1,8 @@
 # MLD to MIDI Mapping Spec
 
->The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by GPT 5.4.
+>The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by ChatGPT 5.4, 6.2 Sol.
 
->Since this project implements playback via MIDI mapping, the above specification may contain inconsistencies with the project’s code.
-
->**NOTE: AI-generated content may contain inaccuracies. I can only do my best to iteratively validate it by leveraging multiple AI systems, in order to minimize the likelihood of such errors.**
+>**NOTE: AI-generated content may contain inaccuracies. I will make every effort to carry out repeated verifications, in order to minimize the likelihood of such errors.**
 
 ## Scope
 
@@ -353,7 +351,7 @@ Initial `thrd` state preserves:
 - logical channel
 - raw selector
 
-The sound backend owns the config-table count and base. MLD conversion preserves the selector without resolving the external table entry.
+MIDI conversion preserves the selector in native state. The PCM renderer uses the standard routing table.
 
 Active resource catalog:
 
@@ -375,13 +373,9 @@ Live resource state preserves:
 
 `0x7F F0` has no MIDI lane field. Its MLD-side dispatch candidate requires track `0` and at least six body bytes. The 3D source index selects the auxiliary route as `sourceIndex + 2`. Distance scaling and source availability are output settings.
 
-Layered families dispatch `0x7F 01/80/81` to audio backend vtable slots `+0x34/+0x38/+0x3C`. Monolithic `lib002/lib004` parse the same fields and reach fixed no-op stubs for these three commands. `0x7F 00`, `0x7F 90`, and eligible `0x7F F0` retain native backend/state effects in both family groups.
-
 `0x7F 90` synth target uses the current voice assignment. Resolved channels `16..63` suppress native config dispatch.
 
 Selector `31` carries a clear condition when the external config-table count is `31` or lower. A table containing index `31` selects that entry.
-
-The standard eight-entry table maps both targets to routes `2..9`. Synth note-on actions keep the route selected in native event order. The sampled PCM mixer applies live changes to the active routed voices.
 
 All resource-state entries produce zero MIDI messages.
 
@@ -405,7 +399,7 @@ The bridge preserves:
 
 Descriptor matching follows the native ordered profile. Raw aliases that resolve to one handler normalize to the same family. Later duplicate descriptors remain unreachable under first-match dispatch.
 
-Machine-dependent audio payloads stay outside the MIDI note/controller stream. Normal-synth replacement keys select factory voices for native PCM. FT waveforms, patch parameters and auxiliary voices also render through native PCM. Playback emits each native PCM note once. MIDI export retains the ordinary patch projection.
+Machine-dependent audio payloads stay outside the MIDI note/controller stream. Live playback and MIDI export use the ordinary patch projection for normal-synth replacement notes. WAV export renders the factory replacements. FT waveforms, patch parameters and auxiliary voices render through native PCM. During playback, each FT note rendered by PCM is emitted once.
 
 ## Non-Sounding Families
 

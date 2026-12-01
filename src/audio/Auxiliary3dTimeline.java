@@ -15,23 +15,21 @@ final strictfp class Auxiliary3dTimeline {
     private static final float MAX_DISTANCE = 12.75f;
 
     private final Source[] sources;
-    private final long repeatStart;
     private final long repeatDuration;
     private final int repeatPasses;
 
     Auxiliary3dTimeline() {
-        this(new Source[SOURCE_COUNT], 0L, 0L, 1);
+        this(new Source[SOURCE_COUNT], 0L, 1);
     }
 
-    private Auxiliary3dTimeline(Source[] sources, long repeatStart, long repeatDuration, int repeatPasses) {
+    private Auxiliary3dTimeline(Source[] sources, long repeatDuration, int repeatPasses) {
         this.sources = sources;
-        this.repeatStart = repeatStart;
         this.repeatDuration = repeatDuration;
         this.repeatPasses = repeatPasses;
     }
 
-    Auxiliary3dTimeline repeating(long startMicros, long durationMicros, int passes) {
-        return new Auxiliary3dTimeline(sources, startMicros, durationMicros, passes);
+    Auxiliary3dTimeline repeating(long durationMicros, int passes) {
+        return new Auxiliary3dTimeline(sources, durationMicros, passes);
     }
 
     boolean isEmpty() {
@@ -83,24 +81,23 @@ final strictfp class Auxiliary3dTimeline {
         long previousShift = 0L;
         int previous = -1;
         int index;
-        if (repeatDuration > 0L && cutoff > repeatStart) {
-            int first = source.lowerBound(repeatStart);
-            int limit = source.lowerBound(AudioPlaybackSource.safeAdd(repeatStart, repeatDuration));
-            index = first - 1;
-            if (first < limit) {
-                long pass = (cutoff - 1L - repeatStart) / repeatDuration;
+        if (repeatDuration > 0L && cutoff > 0L) {
+            int limit = source.lowerBound(repeatDuration);
+            index = -1;
+            if (limit > 0) {
+                long pass = (cutoff - 1L) / repeatDuration;
                 if (repeatPasses >= 0) pass = Math.min(pass, repeatPasses - 1L);
                 shift = pass * repeatDuration;
                 index = Math.min(limit, source.lowerBound(cutoff - shift)) - 1;
-                if (index < first && pass > 0L) {
+                if (index < 0 && pass > 0L) {
                     pass--;
                     shift -= repeatDuration;
                     index = limit - 1;
                 }
-                if (index == first && pass > 0L) {
+                if (index == 0 && pass > 0L) {
                     previous = limit - 1;
                     previousShift = shift - repeatDuration;
-                } else if (index > first) {
+                } else if (index > 0) {
                     previousShift = shift;
                 }
             }

@@ -23,9 +23,7 @@ final class MelodyState {
     private static final int DEFAULT_PITCH_FINE = 32;
     private static final int DEFAULT_PITCH_RANGE = 2;
     private static final int DEFAULT_MODULATION = 0;
-    private static final int ORDINARY_NATIVE_REPLACEMENT_OVERLAP_SAMPLES = 128;
     private static final int[] OCTAVE_TABLE = {0, 12, -24, -12};
-    private static final String RULE = "selected-half updates follow the currently active native half; pending replacement writes target the replacement half";
     private static final String PATH_LEVEL_PAN = "level_pan";
     private static final String PATH_PITCH = "pitch";
     private static final String PATH_LOOKUP = "lookup";
@@ -250,7 +248,6 @@ final class MelodyState {
 
     MelodyProgram finish() {
         return new MelodyProgram(
-                new MelodyProgram.OrdinaryModel(true, 128, RULE, true, true, true, true),
                 notes,
                 noteActions,
                 gateSchedules,
@@ -273,67 +270,6 @@ final class MelodyState {
 
     int[] voiceMap() {
         return voiceMap;
-    }
-
-    String runtimeFingerprint(int rawOrigin) {
-        StringBuilder out = new StringBuilder();
-        out.append(masterVolume).append('|');
-        for (Integer patch : machinePatchRegistry) out.append(patch).append(',');
-        out.append('|');
-        for (int value : voiceMap) out.append(value).append(',');
-        out.append('|');
-        for (ChannelState channel : channels) {
-            out.append(channel.mode).append(',')
-                    .append(channel.percussion ? 1 : 0).append(',')
-                    .append(channel.bank).append(',')
-                    .append(channel.program).append(',')
-                    .append(channel.level).append(',')
-                    .append(channel.pan).append(',')
-                    .append(channel.pitchCoarse).append(',')
-                    .append(channel.pitchFine).append(',')
-                    .append(channel.pitchRange).append(',')
-                    .append(channel.modulation).append(',')
-                    .append(channel.noteOnSuppressed ? 1 : 0).append(',')
-                    .append(channel.appliedPatch.kind).append(',')
-                    .append(channel.appliedPatch.sub).append(',')
-                    .append(channel.appliedPatch.value).append(';');
-        }
-        out.append('|');
-        for (Map.Entry<Integer, ActiveNote> entry : activeNotes.entrySet()) {
-            ActiveNote note = entry.getValue();
-            out.append(entry.getKey()).append(':')
-                    .append(note.sourceTrack).append(',')
-                    .append(note.sourceVoice).append(',')
-                    .append(note.logicalChannel).append(',')
-                    .append(note.nativeNote).append(',')
-                    .append(note.pitchOffset).append(',')
-                    .append(note.rawStartTick - rawOrigin).append(',')
-                    .append(note.rawEndTick - rawOrigin).append(',')
-                    .append(note.velocity).append(',')
-                    .append(note.sounding ? 1 : 0).append(',')
-                    .append(note.normalReplacementKey).append(',')
-                    .append(note.synthRoute).append(',');
-            appendSnapshot(out, note.channel).append(';');
-        }
-        return out.toString();
-    }
-
-    private static StringBuilder appendSnapshot(
-            StringBuilder out, MelodyProgram.ChannelSnapshot channel) {
-        return out.append(channel.mode).append(',')
-                .append(channel.percussion ? 1 : 0).append(',')
-                .append(channel.bank).append(',')
-                .append(channel.program).append(',')
-                .append(channel.level).append(',')
-                .append(channel.pan).append(',')
-                .append(channel.pitchCoarse).append(',')
-                .append(channel.pitchFine).append(',')
-                .append(channel.pitchRange).append(',')
-                .append(channel.modulation).append(',')
-                .append(channel.noteOnSuppressed ? 1 : 0).append(',')
-                .append(channel.nativeKind).append(',')
-                .append(channel.nativeSub).append(',')
-                .append(channel.nativeValue);
     }
 
     private void program(SystemEvent e) {

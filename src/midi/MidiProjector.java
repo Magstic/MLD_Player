@@ -10,22 +10,23 @@ import mld.semantic.NativeProgram;
  */
 public final class MidiProjector {
 
-    public MidiPlan project(NativeProgram p) {
-        if (p == null) throw new IllegalArgumentException("Native program is required.");
-        List<String> w = new ArrayList<String>();
-        MidiTimingMapper t = new MidiTimingMapper(p.timing);
-        MidiPlan.LoopInfo loop = t.projectLoop(p.loop);
-        MidiProjectionState.Result r = new MidiProjectionState(t, w).project(p);
-        MidiLaneMapper.Result out = MidiLaneMapper.finalizeOutput(
-                p.sourceTrackCount,
-                p.melody.copyFinalVoiceMap(),
-                r.laneTracker,
-                r.notes,
-                r.controls,
-                t.tempoPoints(),
+    public MidiPlan project(NativeProgram program) {
+        if (program == null) throw new IllegalArgumentException("Native program is required.");
+        List<String> warnings = new ArrayList<String>();
+        MidiTimingMapper timing = new MidiTimingMapper(program.timing);
+        MidiPlan.LoopInfo loop = timing.projectLoop(program.loop);
+        MidiProjectionState.Result projection = new MidiProjectionState(timing, warnings).project(program);
+        MidiLaneMapper.Result mapped = MidiLaneMapper.finalizeOutput(
+                program.sourceTrackCount,
+                program.melody.copyFinalVoiceMap(),
+                projection.laneTracker,
+                projection.notes,
+                projection.controls,
+                timing.tempoPoints(),
                 loop,
-                r.totalMidiTicks,
-                w);
-        return new MidiPlan(t.tempoPoints(), loop, out.channelAssignments, out.outputLanePlan, out.notes, out.mappedControls, out.totalMidiTicks, w);
+                projection.totalMidiTicks,
+                warnings);
+        return new MidiPlan(timing.tempoPoints(), loop, mapped.outputChannels,
+                mapped.notes, mapped.mappedControls, mapped.totalMidiTicks, warnings);
     }
 }

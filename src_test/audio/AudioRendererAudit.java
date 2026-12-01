@@ -68,8 +68,7 @@ public final class AudioRendererAudit {
         auditMixedUnsupportedProgramFailsClosed();
         auditSampledInfiniteLoopClock();
         auditEvolvingSampledLoop();
-        auditEvolvingSynthLoop(false);
-        auditEvolvingSynthLoop(true);
+        auditEvolvingFtSynthLoop();
         auditFractionalLoopFramePhase();
         auditStrictRendererBoundary();
         System.out.println("AudioRendererAudit: PASS");
@@ -134,11 +133,13 @@ public final class AudioRendererAudit {
             track.write(new byte[] {0, 15, 30, 120, (byte)0xFF, (byte)0xDF, 0});
             NativeProgram program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
             AudioPlaybackSource source = renderer.preparePlayback(program);
-            if (!renderer.hasRenderableAudio(program) || !source.rendersNote(program.melody.notes.get(0).order)) {
+            if (!renderer.hasRenderableAudio(program) || renderer.hasPlayableAudio(program)
+                    || source.rendersNote(program.melody.notes.get(0).order)) {
                 fail("normal synth replacement", Arrays.toString(command));
             }
+            assertSilent("normal synth playback PCM " + Arrays.toString(command), source.renderLinear());
             assertSynthPcmPrefix("normal synth factory piano " + Arrays.toString(command),
-                    source.renderLinear(), 16384, 0xB1A2C037L);
+                    renderer.render(program), 16384, 0xB1A2C037L);
         }
 
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -534,9 +535,12 @@ public final class AudioRendererAudit {
 
         int[] standardRates = {4000, 8000, 16000, 32000};
         for (int rate : standardRates) {
-            if (!Mfi8002Decoder.supports(rate, 4, 1)
-                    || !Mfi8002Decoder.supports(rate, 4, 2)) {
-                fail("0x8002 standard profile support", "rate=" + rate);
+            for (int channels = 1; channels <= 2; channels++) {
+                byte[] minimumPayload = new byte[81 * channels];
+                DecodedSampledResource decoded = Mfi8002Decoder.decode(minimumPayload, rate, 4, channels);
+                int expectedFrames = minimumPayload.length * 2 * 32000 / rate;
+                eq("0x8002 frames at " + rate + " Hz, " + channels + " channels",
+                        expectedFrames, decoded.getFrameCount());
             }
         }
         assert8002DecodeRejected("0x8002 mono 80-byte native minimum", new byte[80], 1);
@@ -667,9 +671,7 @@ public final class AudioRendererAudit {
         if (unloadedRenderer.hasRenderableAudio(unloadedStart)) {
             fail("0x8002 unloaded start", "renderer reported a missing cached slot as playable");
         }
-        if (unloadedRenderer.preparePlayback(unloadedStart).hasVoices()) {
-            fail("0x8002 unloaded start", "native no-op allocated a voice");
-        }
+        assertSilent("0x8002 unloaded start is a no-op", unloadedRenderer.render(unloadedStart));
     }
 
     private static void auditMfi8002ControlClosure() {
@@ -1496,8 +1498,6 @@ public final class AudioRendererAudit {
             events.add(resource(5, 33, 0xF0, 1, 64, 98, 128, 0, 40));
             events.add(system(6, 42, 0xDD, 0x01));
             NativeProgram infinite = compile(adat, events, 42);
-            eq("3D loop timing path", evolving ? 0 : 1,
-                    infinite.nativeLoop.isPcmTemplatePeriodic(infinite) ? 1 : 0);
             AudioPlaybackSource source = renderer.preparePlayback(infinite);
             AudioPcmTimeline transport = source.forTransport(0, source.getLinearDurationMicros());
 
@@ -1798,10 +1798,6 @@ public final class AudioRendererAudit {
         events.add(system(3, 7, 0xBD, 0x43));
         events.add(system(4, 9, 0xDD, 0x01));
         NativeProgram evolving = compile(events, 9);
-        if (evolving.nativeLoop.isPcmTemplatePeriodic(evolving)) {
-            fail("evolving PCM fixture", "relative volume produced a periodic template");
-        }
-
         events.set(4, system(4, 9, 0xDD, 0x15)); // Five finite rewinds.
         AudioRenderer renderer = new AudioRenderer();
         StereoPcm linear = renderer.render(compile(events, 9));
@@ -1828,12 +1824,9 @@ public final class AudioRendererAudit {
         }
     }
 
-    private static void auditEvolvingSynthLoop(boolean ft) throws IOException {
-        byte[] prefix = ft ? new byte[] {
+    private static void auditEvolvingFtSynthLoop() throws IOException {
+        byte[] prefix = {
                 0, (byte)0xFF, (byte)0xFF, 0, 6, 0x71, (byte)0x92, 0x41, 1, 60, 0
-        } : new byte[] {
-            0, (byte)0xFF, (byte)0xE0, 4,
-                0, (byte)0xFF, (byte)0xFF, 0, 9, 0x71, 0x12, 7, 0, 4, (byte)0x80, 0, 0, 4
         };
         byte[] loop = {
             2, (byte)0xFF, (byte)0xDD, 0,
@@ -1858,7 +1851,7 @@ public final class AudioRendererAudit {
             ByteBuffer actual = ByteBuffer.wrap(timeline.renderFrames(start, Math.min(509, end - start)))
                     .order(java.nio.ByteOrder.LITTLE_ENDIAN);
             for (int i = start * 2; actual.hasRemaining(); i++) {
-                if (expected[i] != actual.getShort()) fail("synth loop sample", ft + " / " + i);
+                if (expected[i] != actual.getShort()) fail("FT synth loop sample", Integer.toString(i));
             }
         }
     }
@@ -1881,20 +1874,23 @@ public final class AudioRendererAudit {
     }
 
     private static void auditFractionalLoopFramePhase() {
+        long passMicros = 78740L;
+        AudioPlaybackSource.Voice impulse = new AudioPlaybackSource.SynthVoice(
+                0L, 0L, 1, new int[] {6400, 6400}, 2, 0);
         AudioPcmTimeline timeline = new AudioPcmTimeline(
-                16000,
-                Collections.<AudioPlaybackSource.Voice>emptyList(),
-                true,
-                0L,
-                78740L,
+                Collections.singletonList(impulse),
                 -1,
-                78740L,
+                passMicros,
                 1L,
                 null,
                 null);
-        long expected = (78740L * 1000L * 16000L) / 1000000L;
-        eqLong("fractional frame pass 1000", expected,
-                timeline.instanceStartFrameForAudit(0L, 1000L, 78740L));
+        long frame = passMicros * 1000L * AudioPlaybackSource.NATIVE_SAMPLE_RATE / 1000000L;
+        ByteBuffer pcm = ByteBuffer.wrap(timeline.renderFrames(frame - 1, 3))
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        eq("before pass 1000", 0, pcm.getInt());
+        eq("pass 1000 starts on the absolute clock", 100, pcm.getShort());
+        eq("pass 1000 right channel", 100, pcm.getShort());
+        eq("after pass 1000", 0, pcm.getInt());
     }
 
 
@@ -2352,13 +2348,6 @@ public final class AudioRendererAudit {
             String name, short[] actual, int fromInclusive, int toExclusive) {
         for (int i = fromInclusive; i < toExclusive; i++) {
             if (actual[i] != 0) fail(name, "nonzero value " + actual[i] + " at " + i);
-        }
-    }
-
-    private static void eqInts(String name, int[] expected, int[] actual) {
-        if (!Arrays.equals(expected, actual)) {
-            fail(name, "expected " + Arrays.toString(expected)
-                    + ", got " + Arrays.toString(actual));
         }
     }
 

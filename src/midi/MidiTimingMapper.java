@@ -32,18 +32,13 @@ final class MidiTimingMapper {
 
     MidiPlan.LoopInfo projectLoop(LoopModel l) {
         if (l == null || !l.hasInfiniteLoop()) {
-            return new MidiPlan.LoopInfo(false, -1, -1, -1, -1L, -1L,
-                    l == null ? java.util.Collections.<String>emptyList() : l.warnings);
+            return new MidiPlan.LoopInfo(false, -1L, -1L);
         }
         LoopModel.InfiniteRegion r = l.infiniteRegion;
         return new MidiPlan.LoopInfo(
                 true,
-                r.slot,
-                r.loopStartRawTick,
-                r.loopEndRawTick,
                 rawToMidiTick(r.loopStartRawTick),
-                rawToMidiTick(r.loopEndRawTick),
-                l.warnings);
+                rawToMidiTick(r.loopEndRawTick));
     }
 
     private static List<MidiPlan.TempoPoint> build(TimingModel t) {

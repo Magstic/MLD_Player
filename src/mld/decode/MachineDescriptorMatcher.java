@@ -73,13 +73,6 @@ public final class MachineDescriptorMatcher {
             rule(62, 0x407, bytes(0x11), bytes(0x01, 0xF2, 0x07))
     };
 
-    public Match match(MachineDependentEvent event) {
-        if (event == null) {
-            return null;
-        }
-        return match(event.copyPayload());
-    }
-
     public Match match(byte[] payload) {
         if (payload == null) {
             return null;

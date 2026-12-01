@@ -14,7 +14,6 @@ final class TransportTimeline {
     final long loopEndMicros;
     final long loopBodyMicros;
     final long baseDurationMicros;
-    final long midiDurationMicros;
     final long totalDurationMicros;
     final int totalPasses;
     private final TimingModel timing;
@@ -29,7 +28,6 @@ final class TransportTimeline {
             long loopStartMicros,
             long loopEndMicros,
             long baseDurationMicros,
-            long midiDurationMicros,
             long totalDurationMicros,
             int totalPasses,
             TimingModel timing,
@@ -41,7 +39,6 @@ final class TransportTimeline {
         this.loopEndMicros = Math.max(this.loopStartMicros, loopEndMicros);
         this.loopBodyMicros = Math.max(1L, this.loopEndMicros - this.loopStartMicros);
         this.baseDurationMicros = Math.max(1L, baseDurationMicros);
-        this.midiDurationMicros = Math.max(0L, midiDurationMicros);
         this.totalDurationMicros = infinite ? Long.MAX_VALUE : Math.max(1L, totalDurationMicros);
         this.totalPasses = totalPasses;
         this.timing = timing;
@@ -67,7 +64,6 @@ final class TransportTimeline {
                     start,
                     end,
                     Math.max(baseDuration, end),
-                    midiDuration,
                     Long.MAX_VALUE,
                     -1,
                     timing,
@@ -82,7 +78,6 @@ final class TransportTimeline {
                     0L,
                     baseDuration,
                     baseDuration,
-                    midiDuration,
                     Long.MAX_VALUE,
                     -1,
                     timing,
@@ -101,7 +96,6 @@ final class TransportTimeline {
                     0L,
                     baseDuration,
                     baseDuration,
-                    midiDuration,
                     total,
                     passes,
                     timing,
@@ -114,7 +108,6 @@ final class TransportTimeline {
                 0L,
                 baseDuration,
                 baseDuration,
-                midiDuration,
                 baseDuration,
                 1,
                 timing,
@@ -162,7 +155,7 @@ final class TransportTimeline {
         long displayPosition;
         double fraction;
         if (loopHasSourcePlayhead()) {
-            long executedMicros = hasLoopRegion ? sourcePositionMicros(position) : position;
+            long executedMicros = midiPositionMicros(position);
             int executedRaw = timing.microsToRawTick(executedMicros);
             int sourceRaw = loop.sourceRawTickAt(executedRaw);
             displayPosition = executedMicros;

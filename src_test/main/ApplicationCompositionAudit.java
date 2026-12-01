@@ -15,6 +15,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import javax.sound.midi.MidiSystem;
+import javax.sound.midi.Sequence;
 import javax.swing.SwingUtilities;
 
 import midi.MidiPlan;
@@ -35,6 +36,7 @@ public final class ApplicationCompositionAudit {
 
     public static void main(String[] args) throws Exception {
         auditSharedLoadAndPlaybackComposition();
+        auditNormalSynthPlaybackComposition();
         auditSampledAudioDisplayDuration();
         auditPlaylistState();
         auditPlaylistFilteringHelpers();
@@ -93,6 +95,27 @@ public final class ApplicationCompositionAudit {
             byte[] directMidi = midiBytes(new MidiSequenceEncoder().encode(direct.midi));
             bytes("shared workflow MIDI serialization", directMidi, workflowMidi);
             eq("direct native notes", direct.program.melody.notes.size(), track.program.melody.notes.size());
+        } finally {
+            Files.deleteIfExists(input);
+        }
+    }
+
+    private static void auditNormalSynthPlaybackComposition() throws Exception {
+        Path input = Files.createTempFile("mld-normal-synth-", ".mld");
+        try {
+            Files.write(input, fixture(new byte[] {
+                    0, (byte)0xFF, (byte)0xE0, 4,
+                    0, (byte)0xFF, (byte)0xFF, 0, 9, 0x71, 0x12, 7, 0, 4, (byte)0x80, 0, 0, 4,
+                    0, 15, 30, 30, (byte)0xFF, (byte)0xDF, 0
+            }));
+            MldApplicationWorkflow workflow = new MldApplicationWorkflow();
+            ApplicationTrack track = workflow.load(input);
+            yes("fixture selects the normal replacement",
+                    track.program.melody.noteActions.get(0).normalReplacementKey >= 0);
+            PlaybackContent content = workflow.preparePlayback(track);
+            yes("normal replacement note uses MIDI", content.hasMidi());
+            no("normal replacement creates no PCM participant", content.hasPcm());
+            eq("normal replacement preserves the projected note", 1, content.midi.notes.size());
         } finally {
             Files.deleteIfExists(input);
         }
@@ -297,21 +320,25 @@ public final class ApplicationCompositionAudit {
         return new DirectResult(program, midi);
     }
 
-    private static byte[] midiBytes(MidiSequenceEncoder.EncodedSequence encoded) throws Exception {
+    private static byte[] midiBytes(Sequence sequence) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        MidiSystem.write(encoded.sequence, 1, out);
+        MidiSystem.write(sequence, 1, out);
         return out.toByteArray();
     }
 
     private static byte[] fixture() throws Exception {
+        return fixture(new byte[] {
+                0x00, 0x0A, 0x05,
+                0x00, (byte) 0xFF, (byte) 0xDF, 0x00
+        });
+    }
+
+    private static byte[] fixture(byte[] track) throws Exception {
         ByteArrayOutputStream chunks = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(chunks);
         writeBe16Chunk(out, "titl", "Workflow Song".getBytes(StandardCharsets.US_ASCII));
         writeBe16Chunk(out, "copy", "Round10".getBytes(StandardCharsets.US_ASCII));
-        writeBe32Chunk(out, "trac", new byte[] {
-                0x00, 0x0A, 0x05,
-                0x00, (byte) 0xFF, (byte) 0xDF, 0x00
-        });
+        writeBe32Chunk(out, "trac", track);
         out.flush();
 
         byte[] body = chunks.toByteArray();

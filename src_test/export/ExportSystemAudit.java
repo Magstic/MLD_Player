@@ -87,8 +87,10 @@ public final class ExportSystemAudit {
             MachineDependentEvent machine = new MachineDependentEvent(0, 0, 0, 0, 0xFF, command);
             Compiled synth = compile(Arrays.<TrackEvent>asList(machine, note(1, 0, 20)), 20);
             AudioRenderer renderer = new AudioRenderer();
-            yes("native voice replaces the host note during playback",
-                    renderer.preparePlayback(synth.program).rendersNote(synth.midi.notes.get(0).startOrder));
+            boolean renderedInPlayback = renderer.preparePlayback(synth.program)
+                    .rendersNote(synth.midi.notes.get(0).startOrder);
+            if (ft) yes("FT voice renders during playback", renderedInPlayback);
+            else no("normal replacement renders only in the WAV", renderedInPlayback);
 
             ExportService service = new ExportService();
             ExportService.ExportArtifacts auto = service.exportPrepared(

@@ -6,16 +6,21 @@ import java.util.List;
 import java.util.Set;
 
 import mld.semantic.AudioProgram;
-import mld.semantic.LoopModel;
 import mld.semantic.NativeProgram;
 
 /** Prepares sampled and synthesized voices for the native PCM mixer. */
 public final class AudioRenderer {
-    enum SynthBackend { NONE, FT, NORMAL }
+    private enum SynthBackend { NONE, FT, NORMAL }
 
     public boolean hasRenderableAudio(NativeProgram program) {
         return program != null && SampledVoiceScheduler.supports(program.audio)
-                && (hasResolvedStart(program) || synthBackend(program) != SynthBackend.NONE);
+                && (hasResolvedStart(program) || offlineSynthBackend(program) != SynthBackend.NONE);
+    }
+
+    /** Live playback keeps the MIDI projection for normal-synth replacement notes. */
+    public boolean hasPlayableAudio(NativeProgram program) {
+        return program != null && SampledVoiceScheduler.supports(program.audio)
+                && (hasResolvedStart(program) || FtSynthRenderer.hasFtSound(program));
     }
 
     public boolean hasRenderableSampledAudio(NativeProgram program) {
@@ -24,7 +29,7 @@ public final class AudioRenderer {
 
     public StereoPcm render(NativeProgram program) {
         requireVerifiedProgram(program);
-        return prepareNativePlayback(program, synthBackend(program), false).renderLinear();
+        return prepareNativePlayback(program, offlineSynthBackend(program), false).renderLinear();
     }
 
     /** Renders sampled resources at the requested host output rate. */
@@ -38,7 +43,8 @@ public final class AudioRenderer {
 
     public AudioPlaybackSource preparePlayback(NativeProgram program) {
         requireVerifiedProgram(program);
-        return prepareNativePlayback(program, synthBackend(program), program.nativeLoop != null);
+        SynthBackend synth = FtSynthRenderer.hasFtSound(program) ? SynthBackend.FT : SynthBackend.NONE;
+        return prepareNativePlayback(program, synth, program.nativeLoop != null);
     }
 
     /** Estimates linear duration from semantic start/stop actions without decoding sample payloads. */
@@ -137,30 +143,17 @@ public final class AudioRenderer {
                 FtSynthRenderer.render(program, voices, replacedNoteOrders);
             }
         } else if (synth == SynthBackend.NORMAL) {
-            NormalSynthRenderer.collectReplacedOrders(program, replacedNoteOrders);
-            if (!continuePcm) {
-                NormalSynthRenderer normal = new NormalSynthRenderer(voices);
-                normal.enqueue(program, 0L, Integer.MAX_VALUE);
-                normal.renderUntil(Long.MAX_VALUE);
-            }
+            NormalSynthRenderer.render(program, voices);
         }
 
         long semanticEndMicros = AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick);
-        LoopModel.InfiniteRegion infiniteLoop = program.loop.infiniteRegion;
-        long loopStartMicros = infiniteLoop == null
-                ? 0L : AudioPlaybackSource.playbackMicrosAt(program, infiniteLoop.parserCycleStartRawTick);
-        long loopEndMicros = infiniteLoop == null
-                ? semanticEndMicros : AudioPlaybackSource.playbackMicrosAt(program, infiniteLoop.parserCycleEndRawTick);
         return new AudioPlaybackSource(
                 semanticEndMicros,
-                program.loop,
-                loopStartMicros,
-                loopEndMicros,
                 voices,
                 replacedNoteOrders,
                 spatial.isEmpty() ? null : spatial,
                 continuePcm ? program : null,
-                synth);
+                synth == SynthBackend.FT);
     }
 
     private static StereoPcm resampleFinalPcm(StereoPcm input, int targetRate) {
@@ -188,7 +181,7 @@ public final class AudioRenderer {
         SampledVoiceScheduler.requireSupported(program.audio);
     }
 
-    private static SynthBackend synthBackend(NativeProgram program) {
+    private static SynthBackend offlineSynthBackend(NativeProgram program) {
         if (FtSynthRenderer.hasFtSound(program)) return SynthBackend.FT;
         return NormalSynthRenderer.hasReplacement(program) ? SynthBackend.NORMAL : SynthBackend.NONE;
     }

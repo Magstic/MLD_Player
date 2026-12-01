@@ -13,11 +13,10 @@ final class MachineAudioInterpreter {
     static AudioProgram.AudioAction interpret(
             MachineDependentEvent event,
             MachineDescriptorMatcher.Match match,
+            byte[] payload,
             int order,
             boolean legacyChannelControls,
             List<Diagnostic> diagnostics) {
-        if (event == null || match == null) return null;
-        byte[] payload = event.copyPayload();
         switch (match.handlerId) {
             case 0x000:
             case 0x001:
