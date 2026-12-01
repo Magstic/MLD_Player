@@ -10,6 +10,7 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridBagLayout;
+import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.datatransfer.DataFlavor;
@@ -98,13 +99,13 @@ final class SwingPlayerView {
     private SwingPlayerWidgets.ExportButton exportButton;
     private JList<PlaylistState.Entry> playlistList;
     private DefaultListModel<PlaylistState.Entry> playlistModel;
+    private final PlaylistCellRenderer playlistRenderer = new PlaylistCellRenderer();
     private CardLayout playlistCardLayout;
     private JPanel playlistContentPanel;
     private SearchTextField playlistSearchField;
     private int lastVisiblePlaylistCount;
     private int lastTotalPlaylistCount;
     private SoundSettingsDialog soundSettings;
-    private PlaylistState.Entry activeEntry;
 
     SwingPlayerView(
             Listener listener,
@@ -207,7 +208,7 @@ final class SwingPlayerView {
     }
 
     void setActiveEntry(PlaylistState.Entry entry) {
-        activeEntry = entry;
+        playlistRenderer.setActiveEntry(entry);
         playlistList.repaint();
     }
 
@@ -461,7 +462,7 @@ final class SwingPlayerView {
         playlistList.setFixedCellHeight(56);
         playlistList.setBackground(PLAYLIST_SURFACE_COLOR);
         playlistList.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
-        playlistList.setCellRenderer(new PlaylistCellRenderer());
+        playlistList.setCellRenderer(playlistRenderer);
         playlistList.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent event) {
@@ -660,27 +661,30 @@ final class SwingPlayerView {
         return paths;
     }
 
-    private final class PlaylistCellRenderer implements ListCellRenderer<PlaylistState.Entry> {
+    static final class PlaylistCellRenderer implements ListCellRenderer<PlaylistState.Entry> {
         private final JPanel panel = new JPanel(new BorderLayout(10, 0));
         private final JLabel title = new JLabel();
         private final JLabel duration = new JLabel();
         private final JLabel subtitle = new JLabel();
+        private PlaylistState.Entry activeEntry;
 
         PlaylistCellRenderer() {
             panel.setBorder(new EmptyBorder(8, 12, 8, 12));
-            JPanel textPanel = new JPanel();
+            JPanel textPanel = new JPanel(new GridLayout(2, 1, 0, 2));
             textPanel.setOpaque(false);
-            textPanel.setLayout(new BoxLayout(textPanel, BoxLayout.Y_AXIS));
             title.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 14));
             subtitle.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 11));
             subtitle.setForeground(PLAYLIST_SUBTEXT_COLOR);
             duration.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 12));
             duration.setForeground(PLAYLIST_SUBTEXT_COLOR);
             textPanel.add(title);
-            textPanel.add(Box.createVerticalStrut(2));
             textPanel.add(subtitle);
             panel.add(textPanel, BorderLayout.CENTER);
             panel.add(duration, BorderLayout.EAST);
+        }
+
+        void setActiveEntry(PlaylistState.Entry entry) {
+            activeEntry = entry;
         }
 
         @Override
