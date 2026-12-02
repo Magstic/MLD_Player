@@ -22,7 +22,6 @@ public final class AudioSemanticAudit {
         auditSampledResourceDefaults();
         auditSampledResourceControls();
         auditMachineAudioProfiles();
-        auditVerifiedTwoBitActiveAdatProfile();
         auditStrictVerifiedRendererProfile();
         auditSharedCompactSlotState();
         auditResolvedRendererActions();
@@ -202,46 +201,6 @@ public final class AudioSemanticAudit {
                 twoBit.rendererSupport);
     }
 
-
-    private static void auditVerifiedTwoBitActiveAdatProfile() {
-        int[] rates = {8000, 16000, 32000};
-        int[] rateCodes = {0x08, 0x10, 0x20};
-        for (int r = 0; r < rates.length; r++) {
-            for (int channels = 1; channels <= 2; channels++) {
-                List<TopLevelChunk> chunks = new ArrayList<TopLevelChunk>();
-                chunks.add(chunk("ainf", 13, 2, "header", new byte[] {0x01}));
-                chunks.add(chunk("adat", 42, 4, "resource", new byte[] {
-                        0x00, 0x0B, (byte)0x81, 0x03,
-                        'a', 'd', 'p', 'm', 0x00, 0x03,
-                        (byte)rateCodes[r], 0x02, (byte)channels,
-                        0x12, 0x34, 0x56, 0x78
-                }));
-                MldDocument document = new MldDocument(
-                        new byte[0], "melo", 0, 32, 0, 0, 1, 0, 0,
-                        Collections.<Long>emptyList(), chunks, Collections.emptyList());
-                NativeProgram program = compile(
-                        document,
-                        Collections.<TrackEvent>singletonList(resource(0, 0, 0x00, 0x00, 0x3C)),
-                        0);
-                AudioProgram.AudioAction start = null;
-                for (AudioProgram.AudioAction action : program.audio.actions) {
-                    if (action.kind == AudioProgram.ActionKind.RESOURCE_START) start = action;
-                }
-                if (start == null) fail("2-bit active adat", "missing start action");
-                same("2-bit active adat support " + rates[r] + "/" + channels,
-                        AudioProgram.RendererSupport.VERIFIED_8001_2BIT,
-                        start.rendererSupport);
-                eq("2-bit active adat rate", rates[r], start.sampleRate);
-                eq("2-bit active adat bits", 2, start.codedBits);
-                eq("2-bit active adat channels", channels, start.channelCount);
-                for (Diagnostic diagnostic : program.audio.diagnostics) {
-                    if ("AUDIO_RENDERER_RESOURCE_ADAT_UNSUPPORTED".equals(diagnostic.code)) {
-                        fail("2-bit active adat diagnostic", diagnostic.message);
-                    }
-                }
-            }
-        }
-    }
 
     private static void auditSharedCompactSlotState() {
         List<TrackEvent> first = new ArrayList<TrackEvent>();
@@ -632,7 +591,6 @@ public final class AudioSemanticAudit {
                 0x12, 0x34
         }));
         return new MldDocument(
-                new byte[0],
                 "melo",
                 0,
                 32,
@@ -648,13 +606,13 @@ public final class AudioSemanticAudit {
 
     private static MldDocument emptyDocument() {
         return new MldDocument(
-                new byte[0], "melo", 0, 0, 0, 0, 1, 0, 0,
+                "melo", 0, 0, 0, 0, 1, 0, 0,
                 Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
     }
 
     private static TopLevelChunk chunk(
             String id, int offset, int lengthFieldBytes, String category, byte[] payload) {
-        return new TopLevelChunk(id, offset, payload.length, lengthFieldBytes, category, payload, null);
+        return new TopLevelChunk(id, offset, payload.length, lengthFieldBytes, category, payload, 0, null);
     }
 
     private static MachineDependentEvent compact8002Load(

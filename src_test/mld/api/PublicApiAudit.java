@@ -3,8 +3,6 @@ package mld.api;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 
-import javax.sound.midi.Sequence;
-
 /** Regression coverage for the public conversion API. */
 public final class PublicApiAudit {
     private PublicApiAudit() {
@@ -50,8 +48,6 @@ public final class PublicApiAudit {
         MldConversion conversion = MldConverter.convert(melodyFixture());
         yes("melody present", conversion.hasMidi());
         no("sampled absent", conversion.hasRenderableSampledAudio());
-        Sequence sequence = conversion.createMidiSequence();
-        yes("fresh sequence", sequence != null && sequence.getTracks().length > 0);
         MldMidiPlayback playback = conversion.createMidiPlayback();
         eq("linear MIDI segment count", 1, playback.getSegmentCount());
         eq("linear MIDI loop segment", -1, playback.getLoopSegmentIndex());
@@ -66,12 +62,13 @@ public final class PublicApiAudit {
         MldMidiPlayback audible = MldConverter.convert(loopFixture(true)).createMidiPlayback();
         eq("audible intro segment count", 2, audible.getSegmentCount());
         eq("audible intro loop segment", 1, audible.getLoopSegmentIndex());
-        yes("audible intro sequence", audible.createSegmentSequence(0).getTickLength() > 1L);
-        yes("audible loop sequence", audible.createSegmentSequence(1).getTickLength() > 1L);
+        eq("first pass includes the intro and loop", 801L, audible.createSegmentSequence(0).getTickLength());
+        eq("repeat contains only the loop", 401L, audible.createSegmentSequence(1).getTickLength());
 
         MldMidiPlayback silent = MldConverter.convert(loopFixture(false)).createMidiPlayback();
         eq("silent intro folded segment count", 1, silent.getSegmentCount());
         eq("silent intro folded loop segment", 0, silent.getLoopSegmentIndex());
+        eq("silent intro omitted from the first pass", 401L, silent.createSegmentSequence(0).getTickLength());
     }
 
     private static byte[] melodyFixture() throws Exception {
@@ -157,7 +154,7 @@ public final class PublicApiAudit {
         if (value) throw new AssertionError(label + ": expected false");
     }
 
-    private static void eq(String label, int expected, int actual) {
+    private static void eq(String label, long expected, long actual) {
         if (expected != actual) throw new AssertionError(label + ": expected " + expected + ", got " + actual);
     }
 

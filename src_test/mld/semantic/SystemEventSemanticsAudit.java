@@ -7,7 +7,6 @@ import java.util.List;
 import javax.sound.midi.ShortMessage;
 
 import mld.format.MldDocument;
-import mld.format.TrackChunk;
 import mld.decode.MachineDependentEvent;
 import mld.decode.NoteEvent;
 import mld.decode.ReservedEvent;
@@ -22,6 +21,7 @@ public final class SystemEventSemanticsAudit {
     public static void main(String[] args) throws Exception {
         auditSystemEnvelopeFraming();
         auditDfTerminatesTrackDecode();
+        auditTempoControls();
         auditMasterVolumeForms();
         auditGlobalStopGate();
         auditSessionResetValueGate();
@@ -98,6 +98,56 @@ public final class SystemEventSemanticsAudit {
         SystemEvent df = requireSystem(decoded.events.get(0), "DF");
         eq("DF command", 0xDF, df.command);
         eq("DF value remains consumed", 0x7E, df.value);
+    }
+
+    private static void auditTempoControls() {
+        assertPoint("native default", compile(Collections.<TrackEvent>emptyList(), 48), 0, 0, 48, 125);
+
+        List<TrackEvent> sameTick = new ArrayList<TrackEvent>();
+        sameTick.add(system(0, 0, 0, 0, 0xC3, 240));
+        sameTick.add(system(0, 1, 0, 0, 0xC3, 97));
+        SemanticTestSupport sameTickTimeline = compile(sameTick, 48);
+        if (sameTickTimeline.program.timing.points.size() != 1) {
+            fail("same-tick C3 coalescing", "expected exactly one effective tempo point, got "
+                    + sameTickTimeline.program.timing.points.size());
+        }
+        assertPoint("same-tick C3 final state", sameTickTimeline, 0, 0, 48, 97);
+
+        List<TrackEvent> lowTempo = new ArrayList<TrackEvent>();
+        lowTempo.add(system(0, 0, 0, 0, 0xC4, 0));
+        assertPoint("Cx low tempo clamp", compile(lowTempo, 48), 0, 0, 96, 20);
+
+        List<TrackEvent> relativeAndReset = new ArrayList<TrackEvent>();
+        relativeAndReset.add(system(0, 0, 0, 0, 0xC4, 20));
+        relativeAndReset.add(system(0, 1, 0, 0, 0xBC, 0x7F));
+        relativeAndReset.add(system(0, 2, 0, 0, 0xBC, 0x80)); // rejected by native 7-bit gate
+        relativeAndReset.add(system(0, 3, 48, 48, 0xBF, 0));
+        SemanticTestSupport relativeTimeline = compile(relativeAndReset, 96);
+        if (relativeTimeline.program.timing.points.size() != 2) {
+            fail("BC/BF point count", "expected two effective points, got "
+                    + relativeTimeline.program.timing.points.size());
+        }
+        assertPoint("BC 7-bit relative delta", relativeTimeline, 0, 0, 96, 83);
+        assertPoint("BF preserves timebase", relativeTimeline, 1, 48, 96, 125);
+        if (relativeTimeline.midi.tempoPoints.get(1).midiTick != 960L) {
+            fail("BF midi tick", "expected 960, got " + relativeTimeline.midi.tempoPoints.get(1).midiTick);
+        }
+
+        List<TrackEvent> reservedCx = new ArrayList<TrackEvent>();
+        reservedCx.add(system(0, 0, 0, 0, 0xC7, 200));
+        assertPoint("C7 ignored", compile(reservedCx, 48), 0, 0, 48, 125);
+    }
+
+    private static void assertPoint(
+            String name, SemanticTestSupport result, int pointIndex, int rawTick, int timebase, int tempo) {
+        if (result.program.timing.points.size() <= pointIndex) {
+            fail(name, "missing tempo point " + pointIndex);
+        }
+        TimingModel.Point point = result.program.timing.points.get(pointIndex);
+        if (point.rawTick != rawTick || point.timebase != timebase || point.tempo != tempo) {
+            fail(name, "expected raw=" + rawTick + " tb=" + timebase + " tempo=" + tempo
+                    + ", got raw=" + point.rawTick + " tb=" + point.timebase + " tempo=" + point.tempo);
+        }
     }
 
     private static void auditMasterVolumeForms() {
@@ -513,7 +563,7 @@ public final class SystemEventSemanticsAudit {
 
     private static DecodedTrack decode(int noteExtraBytes, int exstSize, byte[] payload) throws Exception {
         MldDocument file = file(noteExtraBytes, exstSize);
-        return new TrackDecoder().decode(file, new TrackChunk(0, 0, payload.length, payload));
+        return new TrackDecoder().decode(file, SemanticTestSupport.track(payload));
     }
 
     private static SemanticTestSupport compile(List<TrackEvent> events, int totalRawTicks) {
@@ -554,7 +604,7 @@ public final class SystemEventSemanticsAudit {
 
     private static MldDocument file(int noteExtraBytes, int exstSize) {
         return new MldDocument(
-                new byte[0], "melo", 0, 0, 0, 0, 1, noteExtraBytes, exstSize,
+                "melo", 0, 0, 0, 0, 1, noteExtraBytes, exstSize,
                 Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
     }
 

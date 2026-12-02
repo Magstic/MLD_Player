@@ -4,6 +4,7 @@
 src/
   mld/
     format/     MldReader reads the melo container. MldDocument retains the chunks.
+                MldWriter serializes headers, resources, and encoded track payloads.
     decode/     TrackDecoder frames and decodes events. MachineDescriptorMatcher matches
                 machine-dependent payloads.
     semantic/   NativeEventScheduler orders events and resolves DD rewinds.
@@ -14,7 +15,8 @@ src/
                 projection. MldCompilation carries the results.
     api/        MldConverter and MldConversion expose the Java conversion API.
                 MldMidiPlayback provides MIDI segments. MldPcm16 holds sampled PCM.
-  midi/         MidiProjector maps native melody and controls to MidiPlan.
+  midi/         MidiProjector maps native melody and controls to MidiPlan, which
+                provides duration and loop bounds.
                 MidiLiveProjector projects continuing loop cycles for playback.
                 MidiPlanSegmenter slices export segments. MidiSequenceEncoder
                 serializes plans into Java Sound sequences.
@@ -30,9 +32,12 @@ src/
                 MidiPlaybackParticipant and PcmPlaybackParticipant drive output.
                 MidiOutputCatalog discovers MIDI devices. MidiOutputConnection,
                 FluidSynthBackend, and PcmOutputConnection manage output lifecycles.
-  export/       ExportService writes MIDI and WAV artifacts. WavEncoder writes PCM16 WAVE.
+  export/       ExportService manages output paths and writes MIDI, WAV, and MLD files.
+                MidiMelodyEncoder and SampledMldEncoder produce MLD for their targets.
+                WavDecoder reads PCM from WAVE. WavEncoder writes PCM16 to a stream.
   main/         PlayerLauncher selects the CLI or Swing. MldApplicationWorkflow
-                loads tracks and prepares playback. SwingPlayerController and
+                loads tracks and prepares playback. EmbeddedMldScanner stages tracks
+                found in outer containers. SwingPlayerController and
                 SwingPlayerView manage the player, playlist, and progress bar.
 src_test/       Format, playback, conversion, and architecture tests and fixtures.
 build/          Generated class files and test output.

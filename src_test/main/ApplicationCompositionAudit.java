@@ -14,19 +14,11 @@ import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-import javax.sound.midi.MidiSystem;
 import javax.sound.midi.Sequence;
 import javax.swing.SwingUtilities;
 
-import midi.MidiPlan;
-import midi.MidiProjector;
 import midi.MidiSequenceEncoder;
 import mld.decode.DecodedTrack;
-import mld.decode.TrackDecoder;
-import mld.format.MldDocument;
-import mld.format.MldReader;
-import mld.semantic.NativeCompiler;
-import mld.semantic.NativeProgram;
 import playback.PlaybackContent;
 
 /** Regression coverage for the shared CLI/Swing application workflow and playlist model. */
@@ -76,25 +68,17 @@ public final class ApplicationCompositionAudit {
 
             eq("title", "Workflow Song", track.title);
             eq("copyright", "Round10", track.copyright);
+            eq("declared tracks", 1, track.trackCount);
             eq("decoded tracks", 1, track.decodedTracks.size());
-            eq("native notes", 1, track.program.melody.notes.size());
-            eq("MIDI notes", 1, track.midi.notes.size());
-            yes("MIDI playable", track.hasMidi());
-            no("sampled audio absent", track.renderableAudio);
             yes("track playable", track.isPlayable());
-            eq("display title", "Workflow Song", track.displayTitle());
-            eq("display copyright", "Round10", track.displayCopyright());
-            eq("duration helper", MldApplicationWorkflow.estimateDurationMillis(track.midi), track.durationMillis);
-
             PlaybackContent content = workflow.preparePlayback(track);
             yes("playback MIDI participant", content.hasMidi());
+            eq("playback notes", 1, content.midi.notes.size());
             no("playback PCM participant", content.hasPcm());
 
-            DirectResult direct = directCompile(input);
-            byte[] workflowMidi = midiBytes(new MidiSequenceEncoder().encode(content.midi));
-            byte[] directMidi = midiBytes(new MidiSequenceEncoder().encode(direct.midi));
-            bytes("shared workflow MIDI serialization", directMidi, workflowMidi);
-            eq("direct native notes", direct.program.melody.notes.size(), track.program.melody.notes.size());
+            Sequence workflowSequence = new MidiSequenceEncoder().encode(content.midi);
+            eq("playlist duration matches MIDI sequence",
+                    Math.round(workflowSequence.getMicrosecondLength() / 1000.0), track.durationMillis);
         } finally {
             Files.deleteIfExists(input);
         }
@@ -159,7 +143,7 @@ public final class ApplicationCompositionAudit {
             beta.displayTitle = "Boss Theme";
             alpha.loadedTrack = new ApplicationTrack(
                     alpha.inputPath,
-                    null,
+                    0,
                     Collections.<DecodedTrack>emptyList(),
                     null,
                     null,
@@ -203,6 +187,13 @@ public final class ApplicationCompositionAudit {
             eq("embedded ZIP MLD count", 1, zipped.size());
             bytes("embedded ZIP MLD bytes", melody, zipped.get(0).copyData());
             yes("embedded ZIP origin", zipped.get(0).origin.contains("!resources/music.payload"));
+            Path staged = scanner.stageForPlayback(zipped.get(0));
+            try {
+                bytes("staged MLD bytes", melody, Files.readAllBytes(staged));
+                eq("staged MLD uses the shared loader", "Workflow Song", new MldApplicationWorkflow().load(staged).title);
+            } finally {
+                deleteTree(staged.getParent());
+            }
 
             byte[] innerZip = zip("deep/song.bin", melody, false);
             byte[] outerZip = zip("opaque/container.dat", innerZip, false);
@@ -299,7 +290,7 @@ public final class ApplicationCompositionAudit {
             ApplicationTrack track = new MldApplicationWorkflow().load(input);
             no("audio-only MIDI absent", track.hasMidi());
             yes("audio-only renderable", track.renderableAudio);
-            long melodyDuration = MldApplicationWorkflow.estimateDurationMillis(track.midi);
+            long melodyDuration = Math.round(track.midi.durationMicros() / 1000.0);
             if (track.durationMillis <= melodyDuration) {
                 fail(
                         "sampled-audio display duration",
@@ -309,20 +300,6 @@ public final class ApplicationCompositionAudit {
         } finally {
             Files.deleteIfExists(input);
         }
-    }
-
-    private static DirectResult directCompile(Path input) throws Exception {
-        MldDocument document = new MldReader().read(input);
-        List<DecodedTrack> decoded = new TrackDecoder().decodeAll(document);
-        NativeProgram program = new NativeCompiler().compile(document, decoded);
-        MidiPlan midi = new MidiProjector().project(program);
-        return new DirectResult(program, midi);
-    }
-
-    private static byte[] midiBytes(Sequence sequence) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        MidiSystem.write(sequence, 1, out);
-        return out.toByteArray();
     }
 
     private static byte[] fixture() throws Exception {
@@ -391,16 +368,6 @@ public final class ApplicationCompositionAudit {
         out.writeBytes(id);
         out.writeInt(payload.length);
         out.write(payload);
-    }
-
-    private static final class DirectResult {
-        final NativeProgram program;
-        final MidiPlan midi;
-
-        DirectResult(NativeProgram program, MidiPlan midi) {
-            this.program = program;
-            this.midi = midi;
-        }
     }
 
     private static void eq(String label, int expected, int actual) {

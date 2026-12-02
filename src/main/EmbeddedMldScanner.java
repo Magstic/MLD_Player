@@ -25,6 +25,8 @@ final class EmbeddedMldScanner {
     private static final long MAX_TOTAL_MLD_BYTES = 512L * 1024L * 1024L;
 
     private final MldReader reader = new MldReader();
+    private Path playbackDirectory;
+    private int playbackSequence;
 
     List<FoundMld> scan(Path input) throws IOException {
         if (input == null) {
@@ -44,6 +46,22 @@ final class EmbeddedMldScanner {
             scanBlob(mapped, normalized.getFileName().toString(), 0, state);
         }
         return state.results;
+    }
+
+    synchronized Path stageForPlayback(FoundMld found) throws IOException {
+        if (playbackDirectory == null) {
+            playbackDirectory = Files.createTempDirectory("mld-player-embedded-");
+            playbackDirectory.toFile().deleteOnExit();
+        }
+        String safeOrigin = found.origin.replaceAll("[^A-Za-z0-9._-]+", "_");
+        if (safeOrigin.length() > 72) {
+            safeOrigin = safeOrigin.substring(safeOrigin.length() - 72);
+        }
+        String name = String.format("%04d-%s.mld", ++playbackSequence, safeOrigin);
+        Path output = playbackDirectory.resolve(name);
+        output.toFile().deleteOnExit();
+        Files.write(output, found.data, StandardOpenOption.CREATE_NEW);
+        return output;
     }
 
     private void scanBlob(ByteBuffer source, String origin, int depth, ScanState state) throws IOException {
@@ -236,8 +254,8 @@ final class EmbeddedMldScanner {
         private final byte[] data;
         final String origin;
 
-        FoundMld(byte[] data, String origin) {
-            this.data = data.clone();
+        private FoundMld(byte[] data, String origin) {
+            this.data = data;
             this.origin = origin;
         }
 

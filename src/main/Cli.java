@@ -7,7 +7,6 @@ import java.util.List;
 
 import export.ExportMode;
 import export.ExportService;
-import mld.format.MldDocument;
 import mld.semantic.Diagnostic;
 import mld.semantic.NativeProgram;
 import midi.MidiPlan;
@@ -52,7 +51,7 @@ public final class Cli {
 
         MdNormalizationResult md = new MdNormalizer().normalize(track.decodedTracks);
         List<String> combinedWarnings = collectWarnings(track.program, track.midi, md);
-        System.out.print(renderSummary(track.document, track.program, track.midi, md));
+        System.out.print(renderSummary(track, md));
 
         play(workflow, track, resolvePlaybackLoopCount(arguments));
 
@@ -83,15 +82,16 @@ public final class Cli {
                 null);
     }
 
-    static String renderSummary(MldDocument file, NativeProgram program, MidiPlan midi, MdNormalizationResult md) {
-        MetadataSummary metadata = MetadataSummary.from(file);
+    private static String renderSummary(ApplicationTrack track, MdNormalizationResult md) {
+        NativeProgram program = track.program;
+        MidiPlan midi = track.midi;
         StringBuilder builder = new StringBuilder();
 
         builder.append(BOX_BORDER).append(System.lineSeparator());
-        builder.append("Title: ").append(metadata.title).append(System.lineSeparator());
-        builder.append("Copyright: ").append(metadata.copyright).append(System.lineSeparator());
+        builder.append("Title: ").append(track.title).append(System.lineSeparator());
+        builder.append("Copyright: ").append(track.copyright).append(System.lineSeparator());
         builder.append(SECTION_DIVIDER).append(System.lineSeparator());
-        builder.append("Tracks: ").append(file.tracks.size()).append(System.lineSeparator());
+        builder.append("Tracks: ").append(track.trackCount).append(System.lineSeparator());
         builder.append("Tempo points: ").append(midi.tempoPoints.size()).append(System.lineSeparator());
         builder.append("Compiled notes: ").append(midi.notes.size()).append(System.lineSeparator());
         builder.append("Mapped controls: ").append(midi.mappedControls.size()).append(System.lineSeparator());
@@ -156,23 +156,6 @@ public final class Cli {
         System.out.println("  --output <path>        optional parent directory for AUTO export into MFiExport");
         System.out.println("  --loop [<value>]       repeat the completed track; use without a value for infinite");
         System.out.println("  --help                 show this message");
-    }
-
-    private static final class MetadataSummary {
-        final String title;
-        final String copyright;
-
-        MetadataSummary(String title, String copyright) {
-            this.title = title;
-            this.copyright = copyright;
-        }
-
-        static MetadataSummary from(MldDocument file) {
-            String title = MldApplicationWorkflow.cleanInfoText(file.lastInfoText("titl"));
-            String copy = MldApplicationWorkflow.cleanInfoText(file.lastInfoText("copy"));
-            return new MetadataSummary(title, copy);
-        }
-
     }
 
     private static final class Arguments {

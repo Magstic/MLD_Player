@@ -16,7 +16,7 @@ public final class MldReader {
     private static final Charset ASCII = StandardCharsets.US_ASCII;
     private static final Charset SHIFT_JIS = Charset.forName("MS932");
 
-    private static final Set<String> INFO_CHUNK_IDS = createSet(
+    private static final Set<String> INFO_CHUNK_IDS = new HashSet<String>(Arrays.asList(
             "vers",
             "sorc",
             "prot",
@@ -27,12 +27,13 @@ public final class MldReader {
             "date",
             "note",
             "exst",
-            "supt");
-    private static final Set<String> TOP_LEVEL_BE16_CUE_CHUNK_IDS = createSet(
-            "cuep");
-    private static final Set<String> TOP_LEVEL_BE16_RESOURCE_CHUNK_IDS = createSet(
-            "thrd",
-            "ainf");
+            "supt"));
+    private static final ChunkSpec INFO = new ChunkSpec(2, "info");
+    private static final ChunkSpec CUE = new ChunkSpec(2, "cue");
+    private static final ChunkSpec HEADER_RESOURCE = new ChunkSpec(2, "resource");
+    private static final ChunkSpec AUDIO_DATA = new ChunkSpec(4, "resource");
+    private static final ChunkSpec TRACK = new ChunkSpec(4, "track");
+
     public MldDocument read(Path path) throws IOException {
         return read(Files.readAllBytes(path));
     }
@@ -67,11 +68,12 @@ public final class MldReader {
             throw new IOException("MLD file too small");
         }
 
-        int logicalEnd = containerLengthAt(ByteBuffer.wrap(data), 0);
+        ByteBuffer source = ByteBuffer.wrap(data);
+        int logicalEnd = containerLengthAt(source, 0);
         String magic = "melo";
         long sizeField = logicalEnd - 8L;
 
-        int headerLength = readBe16(data, 8);
+        int headerLength = Short.toUnsignedInt(source.getShort(8));
         int majorType = data[10] & 0xFF;
         int minorType = data[11] & 0xFF;
         int trackCount = data[12] & 0xFF;
@@ -102,28 +104,28 @@ public final class MldReader {
                 if (offset + 6 > logicalEnd) {
                     throw new IOException("Truncated top-level chunk header at 0x" + Integer.toHexString(offset));
                 }
-                payloadLength = readBe16(data, offset + 4);
+                payloadLength = Short.toUnsignedInt(source.getShort(offset + 4));
                 payloadStart = offset + 6;
             } else {
                 if (offset + 8 > logicalEnd) {
                     throw new IOException("Truncated top-level chunk header at 0x" + Integer.toHexString(offset));
                 }
-                payloadLength = (int) readBe32(data, offset + 4);
+                payloadLength = (int) readBe32(source, offset + 4);
                 payloadStart = offset + 8;
             }
 
             int payloadEnd = payloadStart + payloadLength;
             ensureRange(logicalEnd, payloadStart, payloadEnd, "top-level chunk " + chunkId);
 
-            byte[] payload = Arrays.copyOfRange(data, payloadStart, payloadEnd);
-            String decodedText = decodeTextIfUseful(chunkId, payload);
+            String decodedText = decodeTextIfUseful(chunkId, data, payloadStart, payloadLength);
             TopLevelChunk topLevelChunk = new TopLevelChunk(
                     chunkId,
                     offset,
                     payloadLength,
                     chunkSpec.lengthFieldBytes,
                     chunkSpec.category,
-                    payload,
+                    data,
+                    payloadStart,
                     decodedText);
             topLevelChunks.add(topLevelChunk);
 
@@ -132,7 +134,7 @@ public final class MldReader {
                     if (payloadLength != 2) {
                         throw new IOException("Top-level note chunk must use a 2-byte payload");
                     }
-                    noteExtraBytes = readBe16(payload, 0);
+                    noteExtraBytes = Short.toUnsignedInt(source.getShort(payloadStart));
                     noteSeen = true;
                 }
             } else if ("exst".equals(chunkId)) {
@@ -140,22 +142,21 @@ public final class MldReader {
                     if (payloadLength != 2) {
                         throw new IOException("Top-level exst chunk must use a 2-byte payload");
                     }
-                    exstSize = readBe16(payload, 0);
+                    exstSize = Short.toUnsignedInt(source.getShort(payloadStart));
                     exstSeen = true;
                 }
             } else if ("cuep".equals(chunkId)) {
-                cuePointOffsets = parseCuePointOffsets(payload, trackCount);
+                cuePointOffsets = parseCuePointOffsets(source, payloadStart, payloadLength, trackCount);
             }
 
             if ("trac".equals(chunkId)) {
-                tracks.add(new TrackChunk(tracks.size(), offset, payloadLength, payload));
+                tracks.add(new TrackChunk(tracks.size(), topLevelChunk));
             }
 
             offset = payloadEnd;
         }
 
         return new MldDocument(
-                data,
                 magic,
                 sizeField,
                 headerLength,
@@ -171,44 +172,22 @@ public final class MldReader {
 
     private static ChunkSpec specForTopLevelChunk(String chunkId) {
         if (INFO_CHUNK_IDS.contains(chunkId)) {
-            return new ChunkSpec(2, "info");
+            return INFO;
         }
-        if (TOP_LEVEL_BE16_CUE_CHUNK_IDS.contains(chunkId)) {
-            return new ChunkSpec(2, "cue");
+        switch (chunkId) {
+            case "cuep": return CUE;
+            case "thrd":
+            case "ainf": return HEADER_RESOURCE;
+            case "adat": return AUDIO_DATA;
+            case "trac": return TRACK;
+            default: return null;
         }
-        if ("adat".equals(chunkId)) {
-            return new ChunkSpec(4, "resource");
-        }
-        if (TOP_LEVEL_BE16_RESOURCE_CHUNK_IDS.contains(chunkId)) {
-            return new ChunkSpec(2, "resource");
-        }
-        if ("trac".equals(chunkId)) {
-            return new ChunkSpec(4, "track");
-        }
-        return null;
-    }
-
-    private static Set<String> createSet(String... values) {
-        Set<String> set = new HashSet<String>();
-        set.addAll(Arrays.asList(values));
-        return set;
     }
 
     private static void ensureRange(int length, int start, int end, String label) throws IOException {
         if (start < 0 || end < start || end > length) {
             throw new IOException("Invalid range for " + label);
         }
-    }
-
-    private static int readBe16(byte[] data, int offset) {
-        return ((data[offset] & 0xFF) << 8) | (data[offset + 1] & 0xFF);
-    }
-
-    private static long readBe32(byte[] data, int offset) {
-        return ((long) (data[offset] & 0xFF) << 24)
-                | ((long) (data[offset + 1] & 0xFF) << 16)
-                | ((long) (data[offset + 2] & 0xFF) << 8)
-                | ((long) (data[offset + 3] & 0xFF));
     }
 
     private static long readBe32(ByteBuffer data, int offset) {
@@ -222,18 +201,19 @@ public final class MldReader {
         return data.get(offset) & 0xFF;
     }
 
-    private static List<Long> parseCuePointOffsets(byte[] payload, int trackCount) throws IOException {
-        if (payload.length != trackCount * 4) {
+    private static List<Long> parseCuePointOffsets(ByteBuffer source, int offset, int length, int trackCount)
+            throws IOException {
+        if (length != trackCount * 4) {
             throw new IOException("Top-level cuep chunk must contain one 32-bit offset per declared track");
         }
         List<Long> offsets = new ArrayList<Long>();
         for (int i = 0; i < trackCount; i++) {
-            offsets.add(Long.valueOf(readBe32(payload, i * 4)));
+            offsets.add(Long.valueOf(readBe32(source, offset + i * 4)));
         }
         return offsets;
     }
 
-    private static String decodeTextIfUseful(String chunkId, byte[] payload) {
+    private static String decodeTextIfUseful(String chunkId, byte[] data, int offset, int length) {
         if ("titl".equals(chunkId)
                 || "copy".equals(chunkId)
                 || "date".equals(chunkId)
@@ -241,11 +221,7 @@ public final class MldReader {
                 || "supt".equals(chunkId)
                 || "auth".equals(chunkId)
                 || "prot".equals(chunkId)) {
-            try {
-                return new String(payload, SHIFT_JIS);
-            } catch (Exception ignored) {
-                return new String(payload, ASCII);
-            }
+            return new String(data, offset, length, SHIFT_JIS);
         }
         return null;
     }

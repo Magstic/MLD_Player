@@ -11,7 +11,6 @@ import javax.sound.midi.Track;
 
 import midi.MidiSequenceEncoder;
 import mld.format.MldDocument;
-import mld.format.TrackChunk;
 import mld.decode.NoteEvent;
 import mld.decode.MachineDependentEvent;
 import mld.decode.ReservedEvent;
@@ -396,7 +395,7 @@ public final class OrdinaryNoteSemanticsAudit {
 
     private static DecodedTrack decode(int noteExtraBytes, int exstSize, byte[] payload) throws Exception {
         MldDocument file = file(noteExtraBytes, exstSize);
-        return new TrackDecoder().decode(file, new TrackChunk(0, 0, payload.length, payload));
+        return new TrackDecoder().decode(file, SemanticTestSupport.track(payload));
     }
 
     private static SemanticTestSupport compile(List<TrackEvent> events, int totalRawTicks) {
@@ -414,7 +413,7 @@ public final class OrdinaryNoteSemanticsAudit {
 
     private static MldDocument file(int noteExtraBytes, int exstSize) {
         return new MldDocument(
-                new byte[0], "melo", 0, 0, 0, 0, 1, noteExtraBytes, exstSize,
+                "melo", 0, 0, 0, 0, 1, noteExtraBytes, exstSize,
                 Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
     }
 

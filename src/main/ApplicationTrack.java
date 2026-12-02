@@ -7,13 +7,12 @@ import java.util.List;
 
 import midi.MidiPlan;
 import mld.decode.DecodedTrack;
-import mld.format.MldDocument;
 import mld.semantic.NativeProgram;
 
 /** Immutable application-facing representation of one loaded MLD/MFi file. */
 final class ApplicationTrack {
     final Path inputPath;
-    final MldDocument document;
+    final int trackCount;
     final List<DecodedTrack> decodedTracks;
     final NativeProgram program;
     final MidiPlan midi;
@@ -24,7 +23,7 @@ final class ApplicationTrack {
 
     ApplicationTrack(
             Path inputPath,
-            MldDocument document,
+            int trackCount,
             List<DecodedTrack> decodedTracks,
             NativeProgram program,
             MidiPlan midi,
@@ -33,7 +32,7 @@ final class ApplicationTrack {
             long durationMillis,
             boolean renderableAudio) {
         this.inputPath = inputPath;
-        this.document = document;
+        this.trackCount = trackCount;
         this.decodedTracks = Collections.unmodifiableList(new ArrayList<DecodedTrack>(decodedTracks));
         this.program = program;
         this.midi = midi;

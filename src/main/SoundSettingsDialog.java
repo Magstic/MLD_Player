@@ -11,7 +11,6 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
-import java.awt.event.MouseEvent;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -35,7 +34,6 @@ import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
-import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JRadioButton;
@@ -60,14 +58,7 @@ final class SoundSettingsDialog extends JDialog {
     private final Map<Backend, MidiOutput> outputs = new EnumMap<Backend, MidiOutput>(Backend.class);
     private final Map<Backend, JRadioButton> radios = new EnumMap<Backend, JRadioButton>(Backend.class);
     private final DefaultListModel<Path> fonts = new DefaultListModel<Path>();
-    private final JList<Path> fontList = new JList<Path>(fonts) {
-        @Override
-        public String getToolTipText(MouseEvent event) {
-            int index = locationToIndex(event.getPoint());
-            return index >= 0 && getCellBounds(index, index).contains(event.getPoint())
-                    ? fonts.get(index).toString() : null;
-        }
-    };
+    private final SwingPlayerWidgets.PathList fontList = new SwingPlayerWidgets.PathList(fonts);
     private final JLabel emptyList = new JLabel("No SoundFonts", JLabel.CENTER);
     private final CardLayout fontCards = new CardLayout();
     private final JPanel fontContent = new JPanel(fontCards);
@@ -122,7 +113,6 @@ final class SoundSettingsDialog extends JDialog {
             fontRenderer.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
             return fontRenderer;
         });
-        fontList.setToolTipText("");
         JScrollPane scroll = new JScrollPane(fontList);
         scroll.setBorder(BorderFactory.createEmptyBorder());
         emptyList.setOpaque(true);
@@ -145,6 +135,8 @@ final class SoundSettingsDialog extends JDialog {
         root.add(actions, BorderLayout.SOUTH);
         root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "cancel");
         root.getActionMap().put("cancel", new AbstractAction() {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public void actionPerformed(ActionEvent event) {
                 setVisible(false);
@@ -178,6 +170,8 @@ final class SoundSettingsDialog extends JDialog {
 
     private void addBackend(JPanel panel, ButtonGroup group, Backend backend, String label) {
         JRadioButton radio = new JRadioButton(label) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             protected void paintComponent(Graphics graphics) {
                 if (isEnabled()) {

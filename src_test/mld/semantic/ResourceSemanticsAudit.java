@@ -18,6 +18,10 @@ import mld.decode.TrackEvent;
 public final class ResourceSemanticsAudit {
     public static void main(String[] args) throws Exception {
         auditResourceEnvelopeFraming();
+        auditLongFormFraming();
+        auditF0ThreeDimensionalState();
+        auditF0TrackAndLengthGate();
+        auditSameTickNativeTimingOrder();
         auditAinfAdatRegistrationBoundary();
         auditAinfBit40Gate();
         auditThrdInitialConfig();
@@ -27,7 +31,7 @@ public final class ResourceSemanticsAudit {
 
     private static void auditResourceEnvelopeFraming() throws Exception {
         MldDocument file = emptyFile(0, 2);
-        TrackChunk track = new TrackChunk(0, 0, 0, new byte[] {
+        TrackChunk track = SemanticTestSupport.track(new byte[] {
                 0x00, 0x7F, 0x00, 0x41, 0x22, 0x33,
                 0x01, 0x7F, 0x01, 0x42, 0x44, 0x55,
                 0x01, 0x7F, (byte) 0x80, 0x43,
@@ -44,6 +48,70 @@ public final class ResourceSemanticsAudit {
             fail("resource framing alignment", "expected trailing NoteEvent");
         }
         eq("resource framing trailing note tick", 4, decoded.events.get(4).rawTick);
+    }
+
+    private static void auditLongFormFraming() throws Exception {
+        MldDocument file = emptyFile(0, 0);
+        TrackChunk track = SemanticTestSupport.track(new byte[] {
+                0x00, 0x7F, (byte) 0xF0, 0x00, 0x06, 0x05, 0x40, 0x45, (byte) 0x80, 0x00, 0x64,
+                0x01, 0x7F, (byte) 0xF1, 0x00, 0x03, 0x11, 0x22, 0x33,
+                0x01, 0x05, 0x04
+        });
+        DecodedTrack decoded = new TrackDecoder().decode(file, track);
+        eq("long-form event count", 3, decoded.events.size());
+        ResourceEvent f0 = requireResource(decoded.events.get(0), "7FF0");
+        eq("7FF0 command", 0xF0, f0.command);
+        eq("7FF0 body length", 6, f0.bodyLength());
+        isTrue("7FF0 long-form framing", f0.longForm);
+        ResourceEvent f1 = requireResource(decoded.events.get(1), "7FF1");
+        eq("7FF1 command", 0xF1, f1.command);
+        eq("7FF1 body length", 3, f1.bodyLength());
+        isTrue("7FF1 long-form framing", f1.longForm);
+        if (!(decoded.events.get(2) instanceof NoteEvent)) {
+            fail("long-form framing alignment", "expected trailing NoteEvent");
+        }
+        eq("long-form trailing note tick", 2, decoded.events.get(2).rawTick);
+    }
+
+    private static void auditF0ThreeDimensionalState() {
+        List<TrackEvent> events = Collections.<TrackEvent>singletonList(
+                resource(0, 0, 0, 0xF0, new byte[] { (byte) 0xE5, 0x40, 0x45, (byte) 0x80, 0x00, 0x64 }));
+        NativeProgram program = compile(emptyFile(0, 0), events, 0);
+        AudioProgram.ResourceEventState state = program.audio.resourceEvents.get(0);
+        eqText("7FF0 target", "3d", state.target);
+        eq("7FF0 lane is not decoded", -1, state.lane);
+        isTrue("7FF0 MLD dispatch candidate", state.auxiliary3dDispatchCandidate);
+        eq("7FF0 auxiliary source index", 5, state.auxiliary3dSourceIndex);
+        eq("7FF0 raw distance", 64, state.auxiliary3dDistanceRaw);
+        eq("7FF0 angle A", 183, state.auxiliary3dAngleA);
+        eq("7FF0 angle B", 0, state.auxiliary3dAngleB);
+        eq("7FF0 raw duration", 100, state.auxiliary3dDurationRaw);
+        eq("7FF0 default timing duration ms", 1000, state.auxiliary3dDurationMs);
+    }
+
+    private static void auditF0TrackAndLengthGate() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(resource(1, 0, 0, 0xF0, new byte[] { 0x01, 0x02, 0x03, 0x04, 0x00, 0x01 }));
+        events.add(resource(0, 1, 1, 0xF0, new byte[] { 0x01, 0x02, 0x03, 0x04, 0x00 }));
+        NativeProgram program = compile(emptyFile(0, 0), events, 1);
+        isFalse("7FF0 track1 dispatch gate", program.audio.resourceEvents.get(0).auxiliary3dDispatchCandidate);
+        isFalse("7FF0 short payload dispatch gate", program.audio.resourceEvents.get(1).auxiliary3dDispatchCandidate);
+        eq("7FF0 gated track has no auxiliary source", -1, program.audio.resourceEvents.get(0).auxiliary3dSourceIndex);
+        eq("7FF0 gated short payload has no duration", -1, program.audio.resourceEvents.get(1).auxiliary3dDurationRaw);
+    }
+
+    private static void auditSameTickNativeTimingOrder() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        byte[] body = new byte[] { 0x00, 0x01, (byte) 0x80, (byte) 0x80, 0x00, 0x64 };
+        events.add(resource(0, 0, 0, 0xF0, body));
+        events.add(tempo(0, 1, 0, 0xC3, 100, 48));
+        events.add(resource(0, 2, 0, 0xF0, body));
+        events.add(tempo(0, 3, 0, 0xC4, 100, 96));
+        events.add(resource(0, 4, 0, 0xF0, body));
+        NativeProgram program = compile(emptyFile(0, 0), events, 0);
+        eq("7FF0 before same-tick tempo", 1000, program.audio.resourceEvents.get(0).auxiliary3dDurationMs);
+        eq("7FF0 after same-tick tempo", 1250, program.audio.resourceEvents.get(1).auxiliary3dDurationMs);
+        eq("7FF0 after same-tick timebase", 625, program.audio.resourceEvents.get(2).auxiliary3dDurationMs);
     }
 
     private static void auditAinfAdatRegistrationBoundary() {
@@ -182,12 +250,12 @@ public final class ResourceSemanticsAudit {
             List<TopLevelChunk> chunks,
             int noteExtraBytes) {
         return new MldDocument(
-                new byte[0], "melo", 0, headerLength, 1, 1, trackCount, noteExtraBytes, exstSize,
+                "melo", 0, headerLength, 1, 1, trackCount, noteExtraBytes, exstSize,
                 Collections.<Long>emptyList(), chunks, Collections.emptyList());
     }
 
     private static TopLevelChunk chunk(String id, int offset, int lengthFieldBytes, String category, byte[] payload) {
-        return new TopLevelChunk(id, offset, payload.length, lengthFieldBytes, category, payload, null);
+        return new TopLevelChunk(id, offset, payload.length, lengthFieldBytes, category, payload, 0, null);
     }
 
     private static ResourceEvent resource(
@@ -208,6 +276,12 @@ public final class ResourceSemanticsAudit {
             int value) {
         int part = command >= 0xE0 && command <= 0xEF ? ((value >> 6) & 0x03) : -1;
         return new SystemEvent(trackIndex, eventIndex, 0, rawTick, command, value, TrackDecoder.commandName(command), part, -1);
+    }
+
+    private static SystemEvent tempo(
+            int trackIndex, int eventIndex, int rawTick, int command, int value, int timebase) {
+        return new SystemEvent(
+                trackIndex, eventIndex, 0, rawTick, command, value, TrackDecoder.commandName(command), -1, timebase);
     }
 
     private static AudioProgram.ResourceCatalogEntry catalogAt(NativeProgram program, int offset) {

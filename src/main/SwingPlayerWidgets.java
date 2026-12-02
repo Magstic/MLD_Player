@@ -11,11 +11,14 @@ import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.MouseEvent;
+import java.nio.file.Path;
 import java.util.function.DoubleConsumer;
 
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JList;
 import javax.swing.JSlider;
+import javax.swing.ListModel;
 import javax.swing.SwingUtilities;
 import javax.swing.event.MouseInputAdapter;
 import javax.swing.plaf.basic.BasicSliderUI;
@@ -44,6 +47,23 @@ final class SwingPlayerWidgets {
             }
         }
         return new Font(Font.SANS_SERIF, style, size);
+    }
+
+    static final class PathList extends JList<Path> {
+        private static final long serialVersionUID = 1L;
+
+        PathList(ListModel<Path> paths) {
+            super(paths);
+            setToolTipText("");
+        }
+
+        @Override
+        public String getToolTipText(MouseEvent event) {
+            int index = locationToIndex(event.getPoint());
+            Rectangle bounds = index < 0 ? null : getCellBounds(index, index);
+            return bounds != null && bounds.contains(event.getPoint())
+                    ? getModel().getElementAt(index).toString() : null;
+        }
     }
 
 static final class PlayButton extends JButton {

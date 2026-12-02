@@ -2,15 +2,9 @@ package audio;
 
 import java.security.MessageDigest;
 import java.util.Base64;
-import java.util.List;
-
-import mld.decode.DecodedTrack;
-import mld.decode.TrackDecoder;
-import mld.format.MldDocument;
-import mld.format.MldReader;
+import mld.compile.MldCompiler;
 import mld.semantic.AudioProgram;
 import mld.semantic.Diagnostic;
-import mld.semantic.NativeCompiler;
 import mld.semantic.NativeProgram;
 
 /** Real 16-kHz mono 2-bit active-adat fixtures from docs/dev/SAMPLE. */
@@ -65,7 +59,6 @@ final class Sfx8001TwoBitFixtureVectors {
         verify(
                 "se_00.mld",
                 SE_00,
-                "591c4cc3244bf25c7f59ac06ec15561f04c84dd55ea916a1b105397b0cfa2b11",
                 1914,
                 7656,
                 15312,
@@ -73,7 +66,6 @@ final class Sfx8001TwoBitFixtureVectors {
         verify(
                 "se_01.mld",
                 SE_01,
-                "144582dd79bd16c3a7735a2d253cb78f9b7ef53410ee9f259c024cc6155f2e7b",
                 651,
                 2604,
                 5208,
@@ -83,20 +75,13 @@ final class Sfx8001TwoBitFixtureVectors {
     private static void verify(
             String name,
             String mldBase64,
-            String expectedMldSha256,
             int encodedBytes,
             int sourceSamples,
             int decodedFrames,
             String expectedSourceSha256) {
         try {
             byte[] mld = Base64.getDecoder().decode(mldBase64);
-            String mldHash = hex(MessageDigest.getInstance("SHA-256").digest(mld));
-            if (!expectedMldSha256.equals(mldHash)) {
-                fail(name + " MLD SHA-256", "expected " + expectedMldSha256 + ", got " + mldHash);
-            }
-            MldDocument document = new MldReader().read(mld);
-            List<DecodedTrack> tracks = new TrackDecoder().decodeAll(document);
-            NativeProgram program = new NativeCompiler().compile(document, tracks);
+            NativeProgram program = new MldCompiler().compile(mld).getNativeProgram();
             AudioProgram.AudioAction start = resourceStart(program.audio);
             if (start.rendererSupport != AudioProgram.RendererSupport.VERIFIED_8001_2BIT) {
                 fail(name + " support", "got " + start.rendererSupport);

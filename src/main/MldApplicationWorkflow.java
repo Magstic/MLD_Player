@@ -23,7 +23,7 @@ final class MldApplicationWorkflow {
         MldCompilation compilation = compiler.compile(normalizedPath);
         MidiPlan midi = compilation.getMidiPlan();
         boolean renderableAudio = audioRenderer.hasPlayableAudio(compilation.getNativeProgram());
-        long durationMillis = estimateDurationMillis(midi);
+        long durationMillis = Math.round(midi.durationMicros() / 1000.0);
         if (renderableAudio) {
             durationMillis = Math.max(
                     durationMillis,
@@ -31,7 +31,7 @@ final class MldApplicationWorkflow {
         }
         return new ApplicationTrack(
                 normalizedPath,
-                compilation.getDocument(),
+                compilation.getDocument().tracks.size(),
                 compilation.getDecodedTracks(),
                 compilation.getNativeProgram(),
                 midi,
@@ -54,44 +54,12 @@ final class MldApplicationWorkflow {
                 track.program);
     }
 
-    static String cleanInfoText(String value) {
+    private static String cleanInfoText(String value) {
         if (value == null) {
             return "";
         }
         int nul = value.indexOf('\0');
         String cleaned = nul >= 0 ? value.substring(0, nul) : value;
         return cleaned.trim();
-    }
-
-    static long estimateDurationMillis(MidiPlan midi) {
-        if (midi == null || midi.tempoPoints.isEmpty()) {
-            return 0L;
-        }
-        long endTick = midi.loopInfo.hasLoop
-                ? Math.max(1L, midi.loopInfo.loopEndMidiTick)
-                : Math.max(1L, midi.totalMidiTicks);
-        double seconds = 0.0;
-        long previousTick = 0L;
-        int currentMpqn = midi.tempoPoints.get(0).mpqn;
-        for (MidiPlan.TempoPoint point : midi.tempoPoints) {
-            if (point.midiTick <= 0L) {
-                currentMpqn = point.mpqn;
-                continue;
-            }
-            if (point.midiTick >= endTick) {
-                break;
-            }
-            long deltaTicks = point.midiTick - previousTick;
-            seconds += ticksToSeconds(deltaTicks, currentMpqn);
-            previousTick = point.midiTick;
-            currentMpqn = point.mpqn;
-        }
-        seconds += ticksToSeconds(endTick - previousTick, currentMpqn);
-        return Math.max(0L, Math.round(seconds * 1000.0));
-    }
-
-    private static double ticksToSeconds(long deltaTicks, int mpqn) {
-        return ((double) deltaTicks / (double) MidiPlan.MIDI_PPQ)
-                * ((double) mpqn / 1000000.0);
     }
 }

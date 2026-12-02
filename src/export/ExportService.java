@@ -1,8 +1,10 @@
 package export;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -14,6 +16,7 @@ import java.util.Set;
 
 import javax.sound.midi.InvalidMidiDataException;
 import javax.sound.midi.MidiSystem;
+import javax.sound.midi.Sequence;
 
 import audio.AudioRenderer;
 import audio.PcmResampler;
@@ -25,7 +28,7 @@ import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
 import mld.semantic.NativeProgram;
 
-/** User-facing melody conversion and PCM export. */
+/** Converts inputs and owns the output files created by an export. */
 public final class ExportService {
     public static final String OUTPUT_DIRECTORY_NAME = "MFiExport";
 
@@ -48,9 +51,10 @@ public final class ExportService {
         if (inputPath == null || inputPath.getFileName() == null) {
             throw new IllegalArgumentException("Input path is required.");
         }
-        Path outputDir = exportRoot(selectedDirectory);
+        Path outputDir = outputRoot(selectedDirectory, OUTPUT_DIRECTORY_NAME);
         Files.createDirectories(outputDir);
-        return exportPreparedToRoot(program, midi, outputDir, fileStem(inputPath), normalizedMode(mode));
+        return exportPreparedToRoot(program, midi, outputDir, fileStem(inputPath),
+                mode == null ? ExportMode.AUTO : mode, new HashSet<String>());
     }
 
     /** Converts MIDI to the selected MFi version, or MLD to MIDI when the version is null. */
@@ -58,16 +62,17 @@ public final class ExportService {
             List<Path> inputPaths,
             Path selectedDirectory,
             MfiVersion version) throws IOException {
-        return convertBatch(inputPaths, selectedDirectory, version == null ? ".mid" : ".mld",
-                (input, root, stem, warnings) -> {
+        return convertBatch(inputPaths, selectedDirectory,
+                (input, root, usedStems, warnings) -> {
+                    String stem = fileStem(input);
                     if (version == null) {
                         MldCompilation compilation = compiler.compile(input);
                         exportPreparedToRoot(compilation.getNativeProgram(), compilation.getMidiPlan(),
-                                root, stem, ExportMode.MIDI);
+                                root, stem, ExportMode.MIDI, usedStems);
                     } else {
                         MidiMelodyEncoder encoder = new MidiMelodyEncoder(version);
                         byte[] melody = encoder.encode(MidiSystem.getSequence(input.toFile()));
-                        writeMld(root.resolve(stem + ".mld"), melody);
+                        writeMld(root, stem, usedStems, melody);
                         warnings.addAll(encoder.warnings());
                     }
                 });
@@ -77,8 +82,9 @@ public final class ExportService {
     public BatchArtifacts convertSamples(List<Path> inputPaths, Path selectedDirectory, int wavRate,
             SampledMldTarget target) throws IOException {
         if (target == null && wavRate <= 0) throw new IllegalArgumentException("Invalid WAV sample rate.");
-        return convertBatch(inputPaths, selectedDirectory, target == null ? ".wav" : ".mld",
-                (input, root, stem, warnings) -> {
+        return convertBatch(inputPaths, selectedDirectory,
+                (input, root, usedStems, warnings) -> {
+                    String stem = fileStem(input);
                     MldCompilation compilation = compiler.compile(input);
                     NativeProgram program = compilation.getNativeProgram();
                     if (!audioRenderer.hasRenderableSampledAudio(program)) {
@@ -86,11 +92,12 @@ public final class ExportService {
                     }
                     StereoPcm pcm = audioRenderer.renderSampled(program, target == null ? wavRate : target.sampleRate);
                     if (target == null) {
-                        wavEncoder.write(pcm, root.resolve(stem + ".wav"));
+                        String unique = uniqueStem(stem, root, usedStems, Collections.singletonList(".wav"));
+                        writeWav(pcm, root.resolve(unique + ".wav"));
                     } else {
                         String title = compilation.getDocument().lastInfoText("titl");
-                        if (title == null || title.trim().isEmpty()) title = fileStem(input);
-                        writeMld(root.resolve(stem + ".mld"), sampledMldEncoder.encode(pcm, target, title));
+                        if (title == null || title.trim().isEmpty()) title = stem;
+                        writeMld(root, stem, usedStems, sampledMldEncoder.encode(pcm, target, title));
                     }
                     if (!compilation.getMidiPlan().notes.isEmpty()) {
                         warnings.add("Only the sampled playback was exported.");
@@ -102,13 +109,14 @@ public final class ExportService {
             throws IOException {
         if (target == null) throw new IllegalArgumentException("An MFi sample profile is required.");
         WavDecoder decoder = new WavDecoder();
-        return convertBatch(inputPaths, selectedDirectory, ".mld", (input, root, stem, warnings) -> {
+        return convertBatch(inputPaths, selectedDirectory, (input, root, usedStems, warnings) -> {
+            String stem = fileStem(input);
             StereoPcm pcm = PcmResampler.resampleStereo(decoder.read(input), target.sampleRate);
-            writeMld(root.resolve(stem + ".mld"), sampledMldEncoder.encode(pcm, target, fileStem(input)));
+            writeMld(root, stem, usedStems, sampledMldEncoder.encode(pcm, target, stem));
         });
     }
 
-    private BatchArtifacts convertBatch(List<Path> inputPaths, Path selectedDirectory, String extension,
+    private BatchArtifacts convertBatch(List<Path> inputPaths, Path selectedDirectory,
             BatchConversion conversion) throws IOException {
         Path outputDir = outputRoot(selectedDirectory, "Conv");
         Files.createDirectories(outputDir);
@@ -123,10 +131,9 @@ public final class ExportService {
                 failures.add("(invalid path)");
                 continue;
             }
-            String stem = uniqueStem(fileStem(inputPath), outputDir, usedStems, extension);
             try {
                 List<String> adjustments = new ArrayList<String>();
-                conversion.convert(inputPath, outputDir, stem, adjustments);
+                conversion.convert(inputPath, outputDir, usedStems, adjustments);
                 for (String warning : adjustments) {
                     warnings.add(inputPath.getFileName() + ": " + warning);
                 }
@@ -146,10 +153,11 @@ public final class ExportService {
             NativeProgram program,
             MidiPlan midi,
             Path outputDir,
-            String stem,
-            ExportMode mode) throws IOException, InvalidMidiDataException {
+            String baseStem,
+            ExportMode mode,
+            Set<String> usedStems) throws IOException, InvalidMidiDataException {
         boolean writeWav = mode != ExportMode.MIDI && audioRenderer.hasRenderableAudio(program);
-        boolean hasMidi = hasExportableMidi(midi);
+        boolean hasMidi = !midi.notes.isEmpty();
         boolean writeMidi = mode != ExportMode.WAV && hasMidi;
 
         if (mode == ExportMode.MIDI && !hasMidi) {
@@ -162,9 +170,16 @@ public final class ExportService {
             throw new IllegalArgumentException("no renderable melody or PCM audio");
         }
 
-        boolean splitLoopMidi = writeMidi && hasExportableLoop(midi);
-        Path artifactDir = splitLoopMidi ? outputDir.resolve(stem) : outputDir;
-        boolean artifactDirCreated = splitLoopMidi && !Files.exists(artifactDir);
+        boolean splitLoopMidi = writeMidi && midi.hasLoopRange();
+        String wavExtension = hasMidi ? ".sfx.wav" : ".wav";
+        List<String> extensions = new ArrayList<String>();
+        if (writeMidi) {
+            extensions.add("");
+            extensions.add(".mid");
+        }
+        if (writeWav && !splitLoopMidi) extensions.add(wavExtension);
+        String stem = uniqueStem(baseStem, outputDir, usedStems, extensions);
+        Path artifactDir = splitLoopMidi ? Files.createDirectory(outputDir.resolve(stem)) : outputDir;
 
         Path midiPath = null;
         Path introMidiPath = null;
@@ -172,13 +187,10 @@ public final class ExportService {
         Path wavPath = null;
         List<Path> created = new ArrayList<Path>();
         try {
-            if (splitLoopMidi) {
-                Files.createDirectories(artifactDir);
-            }
             if (writeMidi) {
                 midiPath = artifactDir.resolve(stem + ".mid");
-                created.add(midiPath);
                 writeMidi(midi, midiPath, "Full");
+                created.add(midiPath);
 
                 if (splitLoopMidi) {
                     long loopStart = midi.loopInfo.loopStartMidiTick;
@@ -187,42 +199,27 @@ public final class ExportService {
                     MidiPlan loop = midiSegmenter.slice(midi, loopStart, loopEnd, true);
 
                     introMidiPath = artifactDir.resolve(stem + ".intro.mid");
-                    created.add(introMidiPath);
                     writeMidi(intro, introMidiPath, "Intro");
+                    created.add(introMidiPath);
 
                     loopMidiPath = artifactDir.resolve(stem + ".loop.mid");
-                    created.add(loopMidiPath);
                     writeMidi(loop, loopMidiPath, "Loop");
+                    created.add(loopMidiPath);
                 }
             }
             if (writeWav) {
-                wavPath = artifactDir.resolve(stem + (hasMidi ? ".sfx.wav" : ".wav"));
+                wavPath = artifactDir.resolve(stem + wavExtension);
+                writeWav(audioRenderer.render(program), wavPath);
                 created.add(wavPath);
-                StereoPcm pcm = audioRenderer.render(program);
-                wavEncoder.write(pcm, wavPath);
             }
             return new ExportArtifacts(midiPath, introMidiPath, loopMidiPath, wavPath);
         } catch (IOException | InvalidMidiDataException | RuntimeException e) {
             for (Path path : created) {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException cleanupFailure) {
-                    e.addSuppressed(cleanupFailure);
-                }
+                deleteFailedOutput(path, e);
             }
-            if (artifactDirCreated) {
-                try {
-                    Files.deleteIfExists(artifactDir);
-                } catch (IOException cleanupFailure) {
-                    e.addSuppressed(cleanupFailure);
-                }
-            }
+            if (splitLoopMidi) deleteFailedOutput(artifactDir, e);
             throw e;
         }
-    }
-
-    private static Path exportRoot(Path selectedDirectory) {
-        return outputRoot(selectedDirectory, OUTPUT_DIRECTORY_NAME);
     }
 
     private static Path outputRoot(Path selectedDirectory, String folder) {
@@ -232,60 +229,65 @@ public final class ExportService {
         return selectedDirectory.toAbsolutePath().normalize().resolve(folder);
     }
 
-    private static ExportMode normalizedMode(ExportMode mode) {
-        return mode == null ? ExportMode.AUTO : mode;
-    }
-
-    private static boolean hasExportableMidi(MidiPlan midi) {
-        return midi != null && !midi.notes.isEmpty();
-    }
-
-    private static boolean hasExportableLoop(MidiPlan midi) {
-        return midi != null
-                && midi.loopInfo != null
-                && midi.loopInfo.hasLoop
-                && midi.loopInfo.loopStartMidiTick >= 0L
-                && midi.loopInfo.loopEndMidiTick > midi.loopInfo.loopStartMidiTick;
-    }
-
     private void writeMidi(MidiPlan midi, Path path, String segmentName)
             throws IOException, InvalidMidiDataException {
-        MidiSystem.write(midiEncoder.encode(
-                midi,
-                MidiSequenceEncoder.TrackNames.exportSegment(segmentName)), 1, path.toFile());
+        Sequence sequence = midiEncoder.encode(midi, MidiSequenceEncoder.TrackNames.exportSegment(segmentName));
+        writeNewFile(path, output -> MidiSystem.write(sequence, 1, output));
     }
 
-    private static void writeMld(Path path, byte[] data) throws IOException {
+    private void writeWav(StereoPcm pcm, Path path) throws IOException {
+        writeNewFile(path, output -> wavEncoder.write(pcm, output));
+    }
+
+    private static void writeMld(Path root, String baseStem, Set<String> usedStems, byte[] data) throws IOException {
+        String stem = uniqueStem(baseStem, root, usedStems, Collections.singletonList(".mld"));
+        writeNewFile(root.resolve(stem + ".mld"), output -> output.write(data));
+    }
+
+    private static void writeNewFile(Path path, OutputWriter writer) throws IOException {
         boolean created = false;
-        try (OutputStream output = Files.newOutputStream(path, StandardOpenOption.CREATE_NEW)) {
+        try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(path, StandardOpenOption.CREATE_NEW))) {
             created = true;
-            output.write(data);
-        } catch (IOException e) {
-            if (created) {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException cleanupFailure) {
-                    e.addSuppressed(cleanupFailure);
-                }
-            }
+            writer.write(output);
+        } catch (IOException | RuntimeException e) {
+            if (created) deleteFailedOutput(path, e);
             throw e;
         }
     }
 
-    private static String uniqueStem(String baseStem, Path outputDir, Set<String> usedStems, String extension) {
+    private static void deleteFailedOutput(Path path, Exception failure) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException cleanupFailure) {
+            failure.addSuppressed(cleanupFailure);
+        }
+    }
+
+    private static String uniqueStem(String baseStem, Path outputDir, Set<String> usedStems,
+            List<String> extensions) {
         String stem = baseStem;
         int suffix = 2;
         while (usedStems.contains(stem.toLowerCase(Locale.ROOT))
-                || Files.exists(outputDir.resolve(stem + extension))
-                || (".mid".equals(extension) && Files.exists(outputDir.resolve(stem)))) {
+                || outputExists(outputDir, stem, extensions)) {
             stem = baseStem + " (" + suffix++ + ")";
         }
         usedStems.add(stem.toLowerCase(Locale.ROOT));
         return stem;
     }
 
+    private static boolean outputExists(Path outputDir, String stem, List<String> extensions) {
+        for (String extension : extensions) {
+            if (Files.exists(outputDir.resolve(stem + extension), LinkOption.NOFOLLOW_LINKS)) return true;
+        }
+        return false;
+    }
+
+    private interface OutputWriter {
+        void write(OutputStream output) throws IOException;
+    }
+
     private interface BatchConversion {
-        void convert(Path input, Path outputDir, String stem, List<String> warnings)
+        void convert(Path input, Path outputDir, Set<String> usedStems, List<String> warnings)
                 throws IOException, InvalidMidiDataException;
     }
 

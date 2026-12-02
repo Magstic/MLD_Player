@@ -19,21 +19,20 @@ import java.util.regex.Pattern;
 /** Final source-tree architecture gate. */
 public final class ArchitectureClosureAudit {
     private static final Pattern PACKAGE = Pattern.compile("(?m)^package\\s+([\\w.]+);\\s*$");
-    private static final Pattern IMPORT = Pattern.compile("(?m)^import\\s+(?:static\\s+)?([\\w.]+);\\s*$");
+    private static final Pattern IMPORT = Pattern.compile("(?m)^import\\s+(?:static\\s+)?([\\w.]+(?:\\*)?);\\s*$");
 
     private ArchitectureClosureAudit() {
     }
 
     public static void main(String[] args) throws Exception {
-        Path sourceRoot = Paths.get("src");
+        Path sourceRoot = Paths.get(System.getProperty("mld.audit.sourceDir", "src"));
         requireDirectory(sourceRoot);
         List<Path> sources = javaSources(sourceRoot);
 
-        auditLegacyPaths(sourceRoot);
         auditPackagePaths(sourceRoot, sources);
         auditDependencies(sourceRoot, sources);
         auditCompilationOwnership(sourceRoot, sources);
-        auditMldFormatOwnership(sourceRoot);
+        auditMldFormatOwnership(sourceRoot, sources);
         auditSemanticBoundary(sourceRoot);
         auditAudioOwnership(sourceRoot, sources);
         auditSingleMidiSerializer(sourceRoot, sources);
@@ -43,21 +42,6 @@ public final class ArchitectureClosureAudit {
         auditSwingBoundary(sourceRoot);
 
         System.out.println("ArchitectureClosureAudit: PASS");
-    }
-
-    private static void auditLegacyPaths(Path sourceRoot) {
-        String[] forbidden = {
-            "container",
-            "event",
-            "timeline",
-            "bridge/mld"
-        };
-        for (String relative : forbidden) {
-            Path path = sourceRoot.resolve(relative);
-            if (Files.exists(path)) {
-                fail("legacy production path remains: " + unix(path));
-            }
-        }
     }
 
     private static void auditPackagePaths(Path sourceRoot, List<Path> sources) throws IOException {
@@ -88,14 +72,14 @@ public final class ArchitectureClosureAudit {
         allowed.put("playback", set(
                 "java", "javax.sound.midi", "javax.sound.sampled", "audio", "midi", "mld.semantic"));
         allowed.put("export", set(
-                "java", "javax.sound.midi", "javax.sound.sampled", "audio", "midi", "mld.compile", "mld.decode",
+                "java", "javax.sound.midi", "javax.sound.sampled", "audio", "midi", "mld.compile",
                 "mld.format", "mld.semantic"));
         allowed.put("main", set(
-                "java", "javax.sound.midi", "javax.swing", "java.awt", "audio", "export", "midi",
+                "java", "javax.swing", "java.awt", "audio", "export", "midi",
                 "mld.compile", "mld.decode", "mld.format", "mld.semantic", "normalize", "playback"));
 
         for (Path source : sources) {
-            String area = area(sourceRoot.relativize(source));
+            String area = unix(sourceRoot.relativize(source.getParent())).replace('/', '.');
             Set<String> prefixes = allowed.get(area);
             if (prefixes == null) {
                 fail("unclassified production package for dependency audit: " + unix(source));
@@ -103,13 +87,13 @@ public final class ArchitectureClosureAudit {
             Matcher imports = IMPORT.matcher(read(source));
             while (imports.find()) {
                 String imported = imports.group(1);
-                if (!matchesAny(imported, prefixes)) {
+                if ((imported.startsWith("java.awt.") && !prefixes.contains("java.awt"))
+                        || !matchesAny(imported, prefixes)) {
                     fail("forbidden dependency in " + unix(source) + ": " + imported);
                 }
             }
         }
     }
-
 
     private static void auditCompilationOwnership(Path sourceRoot, List<Path> sources) throws IOException {
         assertExclusiveToken(
@@ -148,15 +132,11 @@ public final class ArchitectureClosureAudit {
         }
     }
 
-    private static void auditMldFormatOwnership(Path sourceRoot) throws IOException {
-        Path scanner = sourceRoot.resolve("main/EmbeddedMldScanner.java");
-        if (!Files.isRegularFile(scanner)) {
-            return;
-        }
-        String text = read(scanner);
-        if (text.contains("isMelo(") || text.contains("readBe32(")) {
-            fail("EmbeddedMldScanner must delegate MLD container framing to mld.format.MldReader");
-        }
+    private static void auditMldFormatOwnership(Path sourceRoot, List<Path> sources) throws IOException {
+        assertExclusiveToken(sourceRoot, sources, "new MldReader()",
+                "mld/compile/MldCompiler.java", "main/EmbeddedMldScanner.java");
+        assertExclusiveToken(sourceRoot, sources, "new MldWriter()",
+                "export/MidiMelodyEncoder.java", "export/SampledMldEncoder.java");
     }
 
     private static void auditAudioOwnership(Path sourceRoot, List<Path> sources) throws IOException {
@@ -215,28 +195,15 @@ public final class ArchitectureClosureAudit {
                 || session.contains("setMicrosecondPosition")) {
             fail("PlaybackSession must schedule projected MIDI directly; sequencer seek/loop ownership returned");
         }
-        if (Files.exists(sourceRoot.resolve("playback/MidiTransportReceiver.java"))) {
-            fail("obsolete sequencer chase filter remains in production playback");
-        }
-        String runtime = read(sourceRoot.resolve("mld/semantic/NativeLoopRuntime.java"));
-        if (!runtime.contains("TimingState.Runtime")
-                || !runtime.contains("MelodyState")
-                || !runtime.contains("AudioSemanticState")) {
-            fail("native loop runtime must own complete continuing semantic state");
-        }
     }
 
     private static void auditExportOwnership(Path sourceRoot, List<Path> sources) throws IOException {
-        Path legacyExporter = sourceRoot.resolve("bridge/midi/MidiBridgeExporter.java");
-        if (Files.exists(legacyExporter)) {
-            fail("legacy MIDI/bridge exporter remains: " + unix(legacyExporter));
-        }
-        Path service = sourceRoot.resolve("export/ExportService.java");
-        if (!Files.isRegularFile(service)) {
-            fail("ExportService is missing");
-        }
+        assertExclusiveToken(sourceRoot, sources, "MidiSystem.getSequence", "export/ExportService.java");
         assertExclusiveToken(sourceRoot, sources, "MidiSystem.write", "export/ExportService.java");
         assertExclusiveToken(sourceRoot, sources, "AudioSystem.getAudioInputStream", "export/WavDecoder.java");
+        assertExclusiveToken(sourceRoot, sources, "Files.newOutputStream", "export/ExportService.java");
+        assertExclusiveToken(sourceRoot, sources, "Files.write(",
+                "export/ExportService.java", "main/EmbeddedMldScanner.java", "playback/FluidSynthBackend.java");
     }
 
     private static void auditDeviceOwnership(Path sourceRoot, List<Path> sources) throws IOException {
@@ -300,20 +267,9 @@ public final class ArchitectureClosureAudit {
                 }
             }
             if (!owner && read(source).contains(token)) {
-                fail(token + " escaped native decoder ownership into " + unix(source));
+                fail(token + " used outside its owning module in " + unix(source));
             }
         }
-    }
-
-    private static String area(Path relative) {
-        String path = unix(relative);
-        if (path.startsWith("mld/format/")) return "mld.format";
-        if (path.startsWith("mld/decode/")) return "mld.decode";
-        if (path.startsWith("mld/semantic/")) return "mld.semantic";
-        if (path.startsWith("mld/compile/")) return "mld.compile";
-        if (path.startsWith("mld/api/")) return "mld.api";
-        int slash = path.indexOf('/');
-        return slash >= 0 ? path.substring(0, slash) : path;
     }
 
     private static boolean matchesAny(String imported, Set<String> prefixes) {

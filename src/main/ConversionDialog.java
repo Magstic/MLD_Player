@@ -9,7 +9,6 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.UnsupportedFlavorException;
-import java.awt.event.MouseEvent;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -29,7 +28,6 @@ import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
-import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -55,14 +53,7 @@ final class ConversionDialog extends JDialog {
     private final DefaultListModel<Path> sampledFiles = new DefaultListModel<Path>();
     private final DefaultListModel<Path> wavFiles = new DefaultListModel<Path>();
     private final SampleOptions sampleOptions = new SampleOptions();
-    private final JList<Path> fileList = new JList<Path>(mldFiles) {
-        @Override
-        public String getToolTipText(MouseEvent event) {
-            int index = locationToIndex(event.getPoint());
-            return index >= 0 && getCellBounds(index, index).contains(event.getPoint())
-                    ? getModel().getElementAt(index).toString() : null;
-        }
-    };
+    private final SwingPlayerWidgets.PathList fileList = new SwingPlayerWidgets.PathList(mldFiles);
     private final JLabel dropHint = new JLabel("", JLabel.CENTER);
     private final JScrollPane filePane = new JScrollPane(fileList);
     private final JTabbedPane tabs = new JTabbedPane();
@@ -126,7 +117,6 @@ final class ConversionDialog extends JDialog {
             renderer.setBorder(BorderFactory.createEmptyBorder(5, 8, 5, 8));
             return renderer;
         });
-        fileList.setToolTipText("");
         dropHint.setOpaque(true);
         dropHint.setBackground(fileList.getBackground());
         dropHint.setBorder(BorderFactory.createDashedBorder(fileList.getForeground(), 3, 3));

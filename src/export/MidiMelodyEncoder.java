@@ -23,6 +23,7 @@ import mld.format.MldWriter;
 final class MidiMelodyEncoder {
     private static final int DRUM_CHANNEL = 9;
     private static final int MAX_GATE = 255;
+    private static final String OMITTED_CONTROL = "Some MIDI controls were omitted.";
     private static final int[] MFI1_PROGRAMS = {0, 9, 16, 24, 13, 74};
     private static final int[] MFI1_PATCH_BY_GM_FAMILY = {0, 1, 2, 3, 3, 2, 2, 4, 5, 5, 5, 2, 1, 2, 4, 0};
 
@@ -350,11 +351,12 @@ final class MidiMelodyEncoder {
                     if (value > 24) {
                         warnings.add("The pitch-bend range was limited to 24 semitones.");
                     }
-                    break;
+                } else {
+                    warnings.add(OMITTED_CONTROL);
                 }
-                // Fall through for data entry unrelated to a supported pitch-range change.
+                break;
             default:
-                warnings.add("Some MIDI controls were omitted.");
+                warnings.add(OMITTED_CONTROL);
                 break;
         }
     }

@@ -24,7 +24,7 @@ public final class MldMidiPlayback {
         if (source == null) throw new IllegalArgumentException("source == null");
 
         List<MidiPlan> result = new ArrayList<MidiPlan>();
-        if (!hasUsableLoop(source)) {
+        if (!source.hasLoopRange()) {
             result.add(source);
             loopSegmentIndex = -1;
         } else {
@@ -57,13 +57,6 @@ public final class MldMidiPlayback {
             throw new IndexOutOfBoundsException("MIDI segment " + index);
         }
         return new MidiSequenceEncoder().encode(segments.get(index));
-    }
-
-    private static boolean hasUsableLoop(MidiPlan source) {
-        return source.loopInfo != null
-                && source.loopInfo.hasLoop
-                && source.loopInfo.loopStartMidiTick >= 0L
-                && source.loopInfo.loopEndMidiTick > source.loopInfo.loopStartMidiTick;
     }
 
     private static boolean hasAudibleIntro(MidiPlan source, long loopStart) {

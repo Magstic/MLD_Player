@@ -26,6 +26,7 @@ public final class MidiSerializationAudit {
         auditSameTickOrdering();
         auditCausalOrdering();
         auditResetControlOrdering();
+        auditFirstPassDuration();
         auditInfiniteLoopEncodingBoundary();
         auditSegmentPrimingAndClipping();
         auditControlProvenanceThroughTransforms();
@@ -34,6 +35,14 @@ public final class MidiSerializationAudit {
         auditControlOnlyLaneIsolation(false);
         auditControlOnlyLaneIsolation(true);
         System.out.println("MidiSerializationAudit: PASS");
+    }
+
+    private static void auditFirstPassDuration() {
+        List<MidiPlan.TempoPoint> points = tempos(tempo(0L, 501000), tempo(1L, 501010));
+        MidiPlan plan = plan(new MidiPlan.LoopInfo(true, 1L, 2L), points,
+                Collections.<MidiPlan.CompiledNote>emptyList(),
+                Collections.<MidiPlan.MappedControlEvent>emptyList(), 3L);
+        eqLong("duration retains tempo fractions through the first loop", 521L, plan.durationMicros());
     }
 
     private static void auditSameTickOrdering() throws Exception {

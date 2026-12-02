@@ -707,7 +707,7 @@ public final class PlaybackTransportAudit {
                 0, 0, totalRawTicks, 0, 0, systemCount, machineCount,
                 events, Collections.<String>emptyList());
         MldDocument document = new MldDocument(
-                new byte[0], "melo", 0, 0, 0, 0, 1, 0, 0,
+                "melo", 0, 0, 0, 0, 1, 0, 0,
                 Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
         return new NativeCompiler().compile(document, Collections.singletonList(decoded));
     }

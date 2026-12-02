@@ -1,6 +1,5 @@
 package playback;
 
-import midi.MidiPlan;
 import mld.semantic.LoopModel;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.TimingModel;
@@ -46,7 +45,7 @@ final class TransportTimeline {
     }
 
     static TransportTimeline from(PlaybackContent content, int requestedLoopCount) {
-        long midiDuration = content.hasMidi() ? midiContentMicros(content.midi) : 0L;
+        long midiDuration = content.hasMidi() ? content.midi.durationMicros() : 0L;
         long audioDuration = content.audio == null ? 0L : content.audio.getLinearDurationMicros();
         long baseDuration = Math.max(1L, Math.max(midiDuration, audioDuration));
 
@@ -252,39 +251,6 @@ final class TransportTimeline {
         int pass = (int) Math.min(Integer.MAX_VALUE, position / baseDurationMicros) + 1;
         if (!infinite) pass = Math.min(pass, Math.max(1, totalPasses));
         return "pass " + pass + "/" + (infinite ? "inf" : String.valueOf(Math.max(1, totalPasses)));
-    }
-
-    private static long midiContentMicros(MidiPlan plan) {
-        long contentEndTick = plan.loopInfo.hasLoop
-                ? Math.max(1L, plan.loopInfo.loopEndMidiTick)
-                : Math.max(1L, plan.totalMidiTicks);
-        return midiMicrosAtTick(plan, contentEndTick);
-    }
-
-    private static long midiMicrosAtTick(MidiPlan plan, long targetTick) {
-        MidiPlan.TempoPoint active = plan.tempoPoints.get(0);
-        long previousTick = 0L;
-        long micros = 0L;
-        int mpqn = active.mpqn;
-        for (MidiPlan.TempoPoint point : plan.tempoPoints) {
-            if (point.midiTick <= 0L) {
-                mpqn = point.mpqn;
-                continue;
-            }
-            if (point.midiTick > targetTick) break;
-            micros = safeAdd(micros, ticksToMicros(point.midiTick - previousTick, mpqn));
-            previousTick = point.midiTick;
-            mpqn = point.mpqn;
-        }
-        micros = safeAdd(micros, ticksToMicros(targetTick - previousTick, mpqn));
-        return Math.max(1L, micros);
-    }
-
-    private static long ticksToMicros(long ticks, int mpqn) {
-        if (ticks <= 0L) return 0L;
-        long whole = ticks / MidiPlan.MIDI_PPQ;
-        long remainder = ticks % MidiPlan.MIDI_PPQ;
-        return safeAdd(safeMultiply(whole, mpqn), (remainder * (long) mpqn) / MidiPlan.MIDI_PPQ);
     }
 
     private static long safeMultiply(long left, long right) {

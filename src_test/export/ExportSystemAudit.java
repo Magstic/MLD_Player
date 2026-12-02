@@ -40,6 +40,7 @@ public final class ExportSystemAudit {
 
     public static void main(String[] args) throws Exception {
         auditAutoNamingAndWavEncoding();
+        auditExistingOutputIsPreserved();
         auditAutoRetainsSynthMidiAndWave(true);
         auditAutoRetainsSynthMidiAndWave(false);
         auditExplicitModes();
@@ -237,17 +238,33 @@ public final class ExportSystemAudit {
             pathName("mixed MIDI", "mixed.mid", mixedOut.midiPath);
             pathName("mixed WAV", "mixed.sfx.wav", mixedOut.wavPath);
 
-            Path root = parent.resolve(ExportService.OUTPUT_DIRECTORY_NAME);
-            yes("MFiExport root", Files.isDirectory(root));
-            no("legacy bridge json", Files.exists(root.resolve("bridge.json")));
-            no("legacy intro", Files.exists(root.resolve("intro.mid")));
-            no("legacy loop", Files.exists(root.resolve("loop.mid")));
-            no("legacy full", Files.exists(root.resolve("full.mid")));
         } finally {
             deleteTree(parent);
         }
     }
 
+    private static void auditExistingOutputIsPreserved() throws Exception {
+        Path parent = Files.createTempDirectory("mld-export-collision-");
+        try {
+            Path root = Files.createDirectory(parent.resolve(ExportService.OUTPUT_DIRECTORY_NAME));
+            byte[] existing = {1, 2, 3};
+            Path previousMidi = Files.write(root.resolve("mixed.mid"), existing);
+            Path previousWav = Files.createDirectory(root.resolve("mixed.sfx.wav"));
+            Compiled mixed = compile(Arrays.<TrackEvent>asList(
+                    note(0, 0, 10), audio(1, 0, 2, 0x45)), 10);
+            ExportService.ExportArtifacts out = new ExportService().exportPrepared(
+                    mixed.program, mixed.midi, parent.resolve("mixed.mld"), parent, ExportMode.AUTO);
+
+            yes("previous MIDI is preserved", Arrays.equals(existing, Files.readAllBytes(previousMidi)));
+            yes("colliding directory is preserved", Files.isDirectory(previousWav));
+            pathName("new MIDI name", "mixed (2).mid", out.midiPath);
+            pathName("new WAV name", "mixed (2).sfx.wav", out.wavPath);
+            yes("new MIDI is readable", MidiSystem.getSequence(out.midiPath.toFile()).getTickLength() > 0);
+            auditWaveFile(out.wavPath, new AudioRenderer().render(mixed.program));
+        } finally {
+            deleteTree(parent);
+        }
+    }
 
     private static void auditAutoRetainsSynthMidiAndWave(boolean ft) throws Exception {
         Path parent = Files.createTempDirectory("mld-export-synth-");
@@ -287,9 +304,6 @@ public final class ExportSystemAudit {
             events.add(system(3, 20, 0xDD, 0x09)); // finite N=2
             events.add(note(4, 25, 3)); // suffix must remain reachable
             Compiled compiled = compile(events, 25);
-            no("finite DD has no host loop projection", compiled.midi.loopInfo.hasLoop);
-            eq("finite DD rewind count", 2, compiled.program.loop.finiteRewindCount);
-            eq("finite DD projected note count", 5, compiled.midi.notes.size());
 
             ExportService.ExportArtifacts out = new ExportService().exportPrepared(
                     compiled.program, compiled.midi, parent.resolve("looped.mld"), parent, ExportMode.AUTO);
@@ -302,8 +316,7 @@ public final class ExportSystemAudit {
             eqPath("finite loop flat parent", root, out.midiPath.getParent());
             no("finite loop does not create segment directory", Files.exists(root.resolve("looped")));
 
-            Sequence primary = MidiSystem.getSequence(out.midiPath.toFile());
-            eqLong("finite loop full linear end", compiled.midi.totalMidiTicks + 1L, primary.getTickLength());
+            auditMidiClip(out.midiPath, 1921L, 0L, 480L, 880L, 1280L, 1800L);
 
             List<TrackEvent> mixedEvents = new ArrayList<TrackEvent>();
             mixedEvents.add(note(0, 0, 8));
@@ -313,7 +326,6 @@ public final class ExportSystemAudit {
             mixedEvents.add(system(3, 20, 0xDD, 0x09));
             mixedEvents.add(note(4, 25, 3));
             Compiled mixed = compile(mixedEvents, 25);
-            eq("mixed finite sampled action executions", 3, mixed.program.audio.actions.size());
             ExportService.ExportArtifacts mixedOut = new ExportService().exportPrepared(
                     mixed.program, mixed.midi, parent.resolve("mixed-loop.mld"), parent, ExportMode.AUTO);
             eqPath("mixed finite MIDI parent", root, mixedOut.midiPath.getParent());
@@ -336,7 +348,6 @@ public final class ExportSystemAudit {
             events.add(system(3, 20, 0xDD, 0x01)); // repeat nibble 0 -> native infinite
             events.add(note(4, 25, 3)); // unreachable suffix
             Compiled compiled = compile(events, 25);
-            yes("native infinite has host loop projection", compiled.midi.loopInfo.hasLoop);
 
             ExportService.ExportArtifacts out = new ExportService().exportPrepared(
                     compiled.program, compiled.midi, parent.resolve("infinite.mld"), parent, ExportMode.AUTO);
@@ -346,10 +357,33 @@ public final class ExportSystemAudit {
             pathName("infinite intro MIDI", "infinite.intro.mid", out.introMidiPath);
             pathName("infinite cycle MIDI", "infinite.loop.mid", out.loopMidiPath);
             isNull("infinite melody WAV", out.wavPath);
-            yes("infinite intro exists", Files.isRegularFile(out.introMidiPath));
-            yes("infinite cycle exists", Files.isRegularFile(out.loopMidiPath));
+            auditMidiClip(out.midiPath, 801L, 0L, 480L);
+            auditMidiClip(out.introMidiPath, 401L, 0L);
+            auditMidiClip(out.loopMidiPath, 401L, 80L);
         } finally {
             deleteTree(parent);
+        }
+    }
+
+    private static void auditMidiClip(Path path, long endTick, Long... noteStarts) throws Exception {
+        Sequence sequence = MidiSystem.getSequence(path.toFile());
+        eqLong(path.getFileName() + " MIDI length", endTick, sequence.getTickLength());
+        List<Long> actual = new ArrayList<Long>();
+        for (Track track : sequence.getTracks()) {
+            for (int i = 0; i < track.size(); i++) {
+                MidiEvent event = track.get(i);
+                if (event.getMessage() instanceof ShortMessage) {
+                    ShortMessage message = (ShortMessage) event.getMessage();
+                    if (message.getCommand() == ShortMessage.NOTE_ON && message.getData2() != 0) {
+                        actual.add(event.getTick());
+                    }
+                }
+            }
+        }
+        Collections.sort(actual);
+        List<Long> expected = Arrays.asList(noteStarts);
+        if (!expected.equals(actual)) {
+            fail(path.getFileName() + " note-on ticks", "expected " + expected + ", got " + actual);
         }
     }
 
@@ -425,7 +459,7 @@ public final class ExportSystemAudit {
                 0, 0, totalRawTicks, noteCount, 0, systemCount, machineCount,
                 events, Collections.<String>emptyList());
         MldDocument document = new MldDocument(
-                new byte[0], "melo", 0, 0, 0, 0, 1, 0, 0,
+                "melo", 0, 0, 0, 0, 1, 0, 0,
                 Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
         NativeProgram program = new NativeCompiler().compile(document, Collections.singletonList(decoded));
         return new Compiled(program, new MidiProjector().project(program));

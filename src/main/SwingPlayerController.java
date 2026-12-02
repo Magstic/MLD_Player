@@ -46,8 +46,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     private volatile PlaylistState.Entry currentEntry;
     private volatile PlaylistState.Entry pendingPlaybackEntry;
     private PlaylistState.Entry foregroundLoadEntry;
-    private Path embeddedTempDirectory;
-    private int embeddedTempSequence;
     private String playlistSearchQuery = "";
 
     SwingPlayerController(String[] startupArgs) {
@@ -279,24 +277,8 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         for (EmbeddedMldScanner.FoundMld mld : found) {
-            resolved.add(materializeEmbeddedMld(mld));
+            resolved.add(embeddedMldScanner.stageForPlayback(mld));
         }
-    }
-
-    private Path materializeEmbeddedMld(EmbeddedMldScanner.FoundMld found) throws IOException {
-        if (embeddedTempDirectory == null) {
-            embeddedTempDirectory = Files.createTempDirectory("mld-player-embedded-");
-            embeddedTempDirectory.toFile().deleteOnExit();
-        }
-        String safeOrigin = found.origin.replaceAll("[^A-Za-z0-9._-]+", "_");
-        if (safeOrigin.length() > 72) {
-            safeOrigin = safeOrigin.substring(safeOrigin.length() - 72);
-        }
-        String name = String.format("%04d-%s.mld", ++embeddedTempSequence, safeOrigin);
-        Path output = embeddedTempDirectory.resolve(name);
-        Files.write(output, found.copyData());
-        output.toFile().deleteOnExit();
-        return output;
     }
 
     private void addFilesToPlaylist(List<Path> files, boolean autoPlayFirst) {

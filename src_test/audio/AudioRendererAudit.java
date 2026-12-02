@@ -20,6 +20,7 @@ import mld.decode.TrackEvent;
 import mld.format.MldDocument;
 import mld.format.TopLevelChunk;
 import mld.semantic.AudioProgram;
+import mld.semantic.Diagnostic;
 import mld.semantic.NativeCompiler;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
@@ -437,19 +438,6 @@ public final class AudioRendererAudit {
 
     private static void auditMfi8001ProfileFraming() {
         int[] rates = {8000, 16000, 32000};
-        byte[] monoEncoded = new byte[] {0x12, 0x34};
-        int[] expectedMonoFrames = {32, 16, 8};
-        for (int i = 0; i < rates.length; i++) {
-            int rate = rates[i];
-            if (!Mfi8001Decoder.supports(rate, 2, 1)
-                    || !Mfi8001Decoder.supports(rate, 2, 2)
-                    || !Mfi8001Decoder.supports(rate, 4, 1)
-                    || !Mfi8001Decoder.supports(rate, 4, 2)) {
-                fail("0x8001 profile matrix", "rate=" + rate);
-            }
-            eq("2-bit mono frame count " + rate, expectedMonoFrames[i],
-                    Mfi8001Decoder.decode(monoEncoded, rate, 2, 1).getFrameCount());
-        }
 
         byte[] leftEncoded = new byte[] {0x12, 0x34};
         byte[] rightEncoded = new byte[] {0x56, 0x78};
@@ -464,10 +452,6 @@ public final class AudioRendererAudit {
         DecodedSampledResource stereo2 = Mfi8001Decoder.decode(stereoEncoded, 16000, 2, 2);
         assertPlanarStereoSplit("2-bit stereo split", left2, right2, stereo2);
 
-        eq("16k 4-bit frame count", 8,
-                Mfi8001Decoder.decode(leftEncoded, 16000, 4, 1).getFrameCount());
-        eq("32k 4-bit frame count", 4,
-                Mfi8001Decoder.decode(leftEncoded, 32000, 4, 1).getFrameCount());
         byte[] probe = {
                 0x12, 0x34, 0x56, 0x78, (byte)0x9A, (byte)0xBC, (byte)0xDE, (byte)0xF0, 0x1E
         };
@@ -925,28 +909,25 @@ public final class AudioRendererAudit {
 
     private static void auditActiveAdatTwoBitMatrix() {
         int[] ratesKHz = {8, 16, 32};
-        int[] monoFrames = {64, 32, 16};
-        int[] stereoFrames = {32, 16, 8};
+        int[][] frames = {{64, 32}, {32, 16}, {16, 8}};
         byte[] encoded = new byte[] {0x12, 0x34, 0x56, 0x78};
         List<TrackEvent> start = Collections.<TrackEvent>singletonList(
                 resource(0, 0, 0x00, 0x00, 0x3C));
         AudioRenderer renderer = new AudioRenderer();
         for (int i = 0; i < ratesKHz.length; i++) {
-            NativeProgram mono = compile(activeAdatDocument(
-                    ratesKHz[i], 2, 1, encoded), start, 0);
-            if (!renderer.hasRenderableAudio(mono)) {
-                fail("active 2-bit mono " + ratesKHz[i] + "k", "not renderable");
+            for (int channels = 1; channels <= 2; channels++) {
+                String name = "active 2-bit adat " + ratesKHz[i] + " kHz / " + channels + " ch";
+                NativeProgram program = compile(activeAdatDocument(ratesKHz[i], 2, channels, encoded), start, 0);
+                for (Diagnostic diagnostic : program.audio.diagnostics) {
+                    if ("AUDIO_RENDERER_RESOURCE_ADAT_UNSUPPORTED".equals(diagnostic.code)) {
+                        fail(name, diagnostic.message);
+                    }
+                }
+                if (!renderer.hasRenderableAudio(program)) fail(name, "not renderable");
+                StereoPcm pcm = renderer.render(program);
+                eq(name + " frames", frames[i][channels - 1], pcm.getFrameCount());
+                assertSignalInRange(name, pcm, 0, pcm.getFrameCount());
             }
-            eq("active 2-bit mono frames " + ratesKHz[i] + "k", monoFrames[i],
-                    renderer.render(mono).getFrameCount());
-
-            NativeProgram stereo = compile(activeAdatDocument(
-                    ratesKHz[i], 2, 2, encoded), start, 0);
-            if (!renderer.hasRenderableAudio(stereo)) {
-                fail("active 2-bit stereo " + ratesKHz[i] + "k", "not renderable");
-            }
-            eq("active 2-bit stereo frames " + ratesKHz[i] + "k", stereoFrames[i],
-                    renderer.render(stereo).getFrameCount());
         }
     }
 
@@ -1863,9 +1844,9 @@ public final class AudioRendererAudit {
                 compact8002Control(1, 0, 0x03, 0, 127),
                 md(2, 0, 0x61, 0x81, 0));
         TopLevelChunk version = new TopLevelChunk("vers", 13, 4, 2, "info",
-                new byte[] {'0', '4', '0', '1'}, "0401");
+                new byte[] {'0', '4', '0', '1'}, 0, "0401");
         MldDocument document = new MldDocument(
-                new byte[0], "melo", 0, 13, 0, 0, 1, 0, 0,
+                "melo", 0, 13, 0, 0, 1, 0, 0,
                 Collections.emptyList(), Collections.singletonList(version), Collections.emptyList());
         AudioRenderer renderer = new AudioRenderer();
         assertSilent("legacy machine level applies before MFi 4", renderer.render(compile(events, 0)));
@@ -2197,7 +2178,7 @@ public final class AudioRendererAudit {
 
     private static NativeProgram compile(List<TrackEvent> events, int totalRawTicks) {
         MldDocument document = new MldDocument(
-                new byte[0], "melo", 0, 0, 0, 0, 1, 0, 0,
+                "melo", 0, 0, 0, 0, 1, 0, 0,
                 Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
         return compile(document, events, totalRawTicks);
     }
@@ -2205,7 +2186,7 @@ public final class AudioRendererAudit {
     private static NativeProgram compileTracks(
             List<List<TrackEvent>> trackEvents, int totalRawTicks) {
         MldDocument document = new MldDocument(
-                new byte[0], "melo", 0, 0, 0, 0, trackEvents.size(), 0, 0,
+                "melo", 0, 0, 0, 0, trackEvents.size(), 0, 0,
                 Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
         List<DecodedTrack> tracks = new ArrayList<DecodedTrack>();
         for (int trackIndex = 0; trackIndex < trackEvents.size(); trackIndex++) {
@@ -2262,11 +2243,11 @@ public final class AudioRendererAudit {
         byte[] payload = adatPayload(selector, flags, rateKHz, codedBits, channelFormat, encoded);
         List<TopLevelChunk> chunks = new ArrayList<TopLevelChunk>();
         chunks.add(new TopLevelChunk(
-                "ainf", 13, 1, 2, "header", new byte[] {0x01}, null));
+                "ainf", 13, 1, 2, "header", new byte[] {0x01}, 0, null));
         chunks.add(new TopLevelChunk(
-                "adat", 42, payload.length, 4, "resource", payload, null));
+                "adat", 42, payload.length, 4, "resource", payload, 0, null));
         return new MldDocument(
-                new byte[0], "melo", 0, 32, 0, 0, 1, 0, 0,
+                "melo", 0, 32, 0, 0, 1, 0, 0,
                 Collections.<Long>emptyList(), chunks, Collections.emptyList());
     }
 

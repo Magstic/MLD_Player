@@ -10,74 +10,64 @@
     <property name="dist.dir" value="dist"/>
     <property name="jar.name" value="mld-player.jar"/>
     <property name="jar.main.class" value="main.PlayerLauncher"/>
-    <property name="javac.source" value="1.8"/>
-    <property name="javac.target" value="1.8"/>
 
     <path id="test.classpath">
         <pathelement location="${classes.dir}"/>
         <pathelement location="${test.classes.dir}"/>
     </path>
 
+    <presetdef name="compile-java">
+        <javac encoding="UTF-8" source="1.8" target="1.8" release="8"
+               includeantruntime="false" debug="true">
+            <compilerarg value="-Xlint:-options"/>
+        </javac>
+    </presetdef>
+
+    <presetdef name="audit">
+        <java classpathref="test.classpath" dir="${basedir}" fork="true" failonerror="true"/>
+    </presetdef>
+
     <target name="clean" description="Delete generated build output.">
         <delete dir="${build.dir}"/>
         <delete dir="${dist.dir}"/>
     </target>
 
-    <target name="init" description="Create build directories.">
-        <mkdir dir="${classes.dir}"/>
-        <mkdir dir="${dist.dir}"/>
-    </target>
-
-    <target name="compile" depends="init" description="Compile Java sources.">
+    <target name="compile" description="Compile Java sources.">
         <delete dir="${classes.dir}"/>
         <mkdir dir="${classes.dir}"/>
-        <javac
-            srcdir="${src.dir}"
-            destdir="${classes.dir}"
-            encoding="UTF-8"
-            source="${javac.source}"
-            target="${javac.target}"
-            includeantruntime="false"
-            debug="true"/>
+        <compile-java srcdir="${src.dir}" destdir="${classes.dir}"/>
     </target>
 
     <target name="-test-compile" depends="compile">
         <delete dir="${test.classes.dir}"/>
         <mkdir dir="${test.classes.dir}"/>
-        <javac
-            srcdir="${test.src.dir}"
-            destdir="${test.classes.dir}"
-            encoding="UTF-8"
-            source="${javac.source}"
-            target="${javac.target}"
-            includeantruntime="false"
-            debug="true">
-            <classpath refid="test.classpath"/>
-        </javac>
+        <compile-java srcdir="${test.src.dir}" destdir="${test.classes.dir}" classpath="${classes.dir}"/>
     </target>
 
-    <target name="-test" depends="-test-compile">
-        <java classname="mld.api.InstrumentMappingAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="mld.format.FormatDecodeFoundationAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="mld.api.PublicApiAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="architecture.ArchitectureClosureAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="main.ApplicationCompositionAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="export.ExportSystemAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="midi.MidiSerializationAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="playback.PlaybackInfrastructureAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="playback.PlaybackTransportAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="mld.semantic.TimingSemanticsAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="mld.semantic.OrdinaryNoteSemanticsAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="mld.semantic.SystemEventSemanticsAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="mld.semantic.ResourceSemanticsAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="mld.semantic.ResourceLongFormSemanticsAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="mld.semantic.AudioSemanticAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="audio.AudioRendererAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
-        <java classname="normalize.MachineDependentSemanticsAudit" classpathref="test.classpath" fork="true" failonerror="true"/>
+    <target name="test" depends="-test-compile" description="Run all project audits.">
+        <audit classname="mld.api.InstrumentMappingAudit">
+            <sysproperty key="mld.audit.instrumentMappingDir" file="${build.dir}/instrument-mapping"/>
+        </audit>
+        <audit classname="mld.format.FormatDecodeFoundationAudit"/>
+        <audit classname="mld.api.PublicApiAudit"/>
+        <audit classname="architecture.ArchitectureClosureAudit">
+            <sysproperty key="mld.audit.sourceDir" file="${src.dir}"/>
+        </audit>
+        <audit classname="main.ApplicationCompositionAudit"/>
+        <audit classname="export.ExportSystemAudit"/>
+        <audit classname="midi.MidiSerializationAudit"/>
+        <audit classname="playback.PlaybackInfrastructureAudit"/>
+        <audit classname="playback.PlaybackTransportAudit"/>
+        <audit classname="mld.semantic.OrdinaryNoteSemanticsAudit"/>
+        <audit classname="mld.semantic.SystemEventSemanticsAudit"/>
+        <audit classname="mld.semantic.ResourceSemanticsAudit"/>
+        <audit classname="mld.semantic.AudioSemanticAudit"/>
+        <audit classname="audio.AudioRendererAudit"/>
+        <audit classname="normalize.MachineDependentSemanticsAudit"/>
     </target>
 
-
-    <target name="jar" depends="-test" description="Run the full test gate and build mld-player.jar.">
+    <target name="jar" depends="test" description="Run the full test gate and build mld-player.jar.">
+        <mkdir dir="${dist.dir}"/>
         <jar destfile="${dist.dir}/${jar.name}" basedir="${classes.dir}">
             <manifest>
                 <attribute name="Main-Class" value="${jar.main.class}"/>

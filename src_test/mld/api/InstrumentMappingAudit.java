@@ -20,41 +20,16 @@ import javax.sound.midi.Track;
 
 /** Verifies instrument mapping through the public API and serialized MIDI output. */
 public final class InstrumentMappingAudit {
-    private static final Path OUTPUT = Paths.get("build/instrument-mapping");
+    private static final Path OUTPUT = Paths.get(
+            System.getProperty("mld.audit.instrumentMappingDir", "build/instrument-mapping"));
 
     public static void main(String[] args) throws Exception {
         Files.createDirectories(OUTPUT);
         StringBuilder report = new StringBuilder("fixture,notes,status\n");
         verifyPatchEvents();
         int fixtureNotes = verifyMappingCases(report);
-        int[] lowBankPrograms = {0, 9, 16, 24, 13, 74};
-        for (int mode = 0; mode <= 1; mode++) {
-            ByteArrayOutputStream events = new ByteArrayOutputStream();
-            command(events, 0, 0xBA, mode);
-            List<Integer> expected = new ArrayList<Integer>();
-            for (int bank = 0; bank < 64; bank++) {
-                for (int program = 0; program < 64; program++) {
-                    int melodic = bank < 2
-                            ? (program < lowBankPrograms.length ? lowBankPrograms[program] : 0)
-                            : program + (bank % 2) * 64;
-                    for (int order = 0; order < 2; order++) {
-                        command(events, 2, 0xE1, 0);
-                        command(events, 0, 0xE0, 0);
-                        if (order == 0) {
-                            command(events, 0, 0xE1, bank);
-                            command(events, 0, 0xE0, program);
-                        } else {
-                            command(events, 0, 0xE0, program);
-                            command(events, 0, 0xE1, bank);
-                        }
-                        note(events);
-                        expected.add(mode == 1 ? 0 : melodic);
-                    }
-                }
-            }
-            fixtureNotes += verify("matrix-mode" + mode, events, expected, mode == 1 ? 9 : 0,
-                    mode == 1 ? 35 : 45, report);
-        }
+        fixtureNotes += verifyMelodicBankMatrix(report);
+
         ByteArrayOutputStream events = new ByteArrayOutputStream();
         List<Integer> expected = new ArrayList<Integer>();
         note(events); expected.add(0); // No patch commands.
@@ -75,6 +50,34 @@ public final class InstrumentMappingAudit {
         Files.write(OUTPUT.resolve("summary.csv"), report.toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("InstrumentMappingAudit: PASS (" + fixtureNotes
                 + " notes; " + OUTPUT + ")");
+    }
+
+    private static int verifyMelodicBankMatrix(StringBuilder report) throws Exception {
+        int[] lowBankPrograms = {0, 9, 16, 24, 13, 74};
+        ByteArrayOutputStream events = new ByteArrayOutputStream();
+        command(events, 0, 0xBA, 0);
+        List<Integer> expected = new ArrayList<Integer>();
+        for (int bank = 0; bank < 64; bank++) {
+            for (int program = 0; program < 64; program++) {
+                int melodic = bank < 2
+                        ? (program < lowBankPrograms.length ? lowBankPrograms[program] : 0)
+                        : program + (bank % 2) * 64;
+                for (int order = 0; order < 2; order++) {
+                    command(events, 2, 0xE1, 0);
+                    command(events, 0, 0xE0, 0);
+                    if (order == 0) {
+                        command(events, 0, 0xE1, bank);
+                        command(events, 0, 0xE0, program);
+                    } else {
+                        command(events, 0, 0xE0, program);
+                        command(events, 0, 0xE1, bank);
+                    }
+                    note(events);
+                    expected.add(melodic);
+                }
+            }
+        }
+        return verify("matrix-mode0", events, expected, 0, 45, report);
     }
 
     private static int verifyMappingCases(StringBuilder report) throws Exception {

@@ -6,8 +6,6 @@ import java.util.List;
 
 /** Immutable structural representation of one parsed MLD container. */
 public final class MldDocument {
-    private final byte[] rawBytes;
-
     public final String magic;
     public final long sizeField;
     public final int headerLength;
@@ -21,7 +19,6 @@ public final class MldDocument {
     public final List<TrackChunk> tracks;
 
     public MldDocument(
-            byte[] rawBytes,
             String magic,
             long sizeField,
             int headerLength,
@@ -33,7 +30,6 @@ public final class MldDocument {
             List<Long> cuePointOffsets,
             List<TopLevelChunk> topLevelChunks,
             List<TrackChunk> tracks) {
-        this.rawBytes = rawBytes.clone();
         this.magic = magic;
         this.sizeField = sizeField;
         this.headerLength = headerLength;
@@ -45,16 +41,6 @@ public final class MldDocument {
         this.cuePointOffsets = Collections.unmodifiableList(new ArrayList<Long>(cuePointOffsets));
         this.topLevelChunks = Collections.unmodifiableList(new ArrayList<TopLevelChunk>(topLevelChunks));
         this.tracks = Collections.unmodifiableList(new ArrayList<TrackChunk>(tracks));
-    }
-
-    public int rawLength() { return rawBytes.length; }
-    public byte[] copyRawBytes() { return rawBytes.clone(); }
-
-    /** Returns the info-category chunks as views of the authoritative top-level chunk list. */
-    public List<TopLevelChunk> infoChunks() {
-        List<TopLevelChunk> result = new ArrayList<TopLevelChunk>();
-        for (TopLevelChunk chunk : topLevelChunks) if (chunk.isCategory("info")) result.add(chunk);
-        return Collections.unmodifiableList(result);
     }
 
     public String lastInfoText(String id) {

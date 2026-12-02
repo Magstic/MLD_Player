@@ -34,6 +34,40 @@ public final class MidiPlan {
         this.warnings = immutableCopy(warnings);
     }
 
+    public boolean hasLoopRange() {
+        return loopInfo != null
+                && loopInfo.hasLoop
+                && loopInfo.loopStartMidiTick >= 0L
+                && loopInfo.loopEndMidiTick > loopInfo.loopStartMidiTick;
+    }
+
+    /** Duration through the first playback pass, including the intro of a loop. */
+    public long durationMicros() {
+        if (tempoPoints.isEmpty()) return 0L;
+        long endTick = Math.max(1L, hasLoopRange() ? loopInfo.loopEndMidiTick : totalMidiTicks);
+        long previousTick = 0L;
+        long micros = 0L;
+        long remainder = 0L;
+        int mpqn = tempoPoints.get(0).mpqn;
+        try {
+            for (int index = 0; previousTick < endTick; index++) {
+                TempoPoint next = index < tempoPoints.size() ? tempoPoints.get(index) : null;
+                long nextTick = next == null ? endTick : Math.min(endTick, Math.max(previousTick, next.midiTick));
+                long ticks = nextTick - previousTick;
+                // Carry fractional microseconds across tempo changes.
+                long scaledRemainder = (ticks % MIDI_PPQ) * mpqn + remainder;
+                long wholeMicros = Math.multiplyExact(ticks / MIDI_PPQ, (long) mpqn);
+                micros = Math.addExact(Math.addExact(micros, wholeMicros), scaledRemainder / MIDI_PPQ);
+                remainder = scaledRemainder % MIDI_PPQ;
+                previousTick = nextTick;
+                if (next != null) mpqn = next.mpqn;
+            }
+            return micros;
+        } catch (ArithmeticException overflow) {
+            return Long.MAX_VALUE;
+        }
+    }
+
     private static <T> List<T> immutableCopy(List<T> source) {
         return Collections.unmodifiableList(new ArrayList<T>(source));
     }
