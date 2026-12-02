@@ -782,7 +782,8 @@ final class AudioSemanticState {
         }
 
         if (action.operation == 2) {
-            startSlot(slotKey, action, action.logicalChannel, action.durationMs);
+            long durationMs = action.handlerId == 0x109 ? -1L : action.durationMs;
+            startSlot(slotKey, action, action.logicalChannel, durationMs);
         }
         return true;
     }

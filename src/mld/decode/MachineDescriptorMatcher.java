@@ -93,12 +93,19 @@ public final class MachineDescriptorMatcher {
     }
 
     public LegacyNecCommand matchLegacyNec(MachineDependentEvent event) {
-        if (event.payloadLength() < 3 || event.payloadByte(0) != 0x11) return null;
+        if (event.payloadLength() < 3) return null;
+        int vendor = event.payloadByte(0);
         int function = event.payloadByte(1);
         int command = event.payloadByte(2);
-        if (function == 0xF0 && command == 0x02) return LegacyNecCommand.LOAD;
-        if (function == 0xF1 && (command & 0x3F) == 0x20) return LegacyNecCommand.PLAY;
-        if (function == 0xF2 && command == 0x01) return LegacyNecCommand.LEVEL;
+        if (vendor == 0x11) {
+            if (function == 0xF0 && command == 0x02) return LegacyNecCommand.LOAD;
+            if (function == 0xF1 && (command & 0x3F) == 0x20) return LegacyNecCommand.PLAY;
+            if (function == 0xF2 && command == 0x01) return LegacyNecCommand.LEVEL;
+        } else if (vendor == 0x21 && function == 0x01) {
+            if (command == 0x03) return LegacyNecCommand.LOAD;
+            if (command == 0x05) return LegacyNecCommand.PLAY;
+            if (command == 0x06) return LegacyNecCommand.LEVEL;
+        }
         return null;
     }
 

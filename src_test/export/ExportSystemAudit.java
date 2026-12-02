@@ -1,5 +1,7 @@
 package export;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -27,6 +29,7 @@ import mld.decode.SystemEvent;
 import mld.decode.TrackDecoder;
 import mld.decode.TrackEvent;
 import mld.format.MldDocument;
+import mld.format.MldWriter;
 import mld.semantic.NativeCompiler;
 import mld.semantic.NativeProgram;
 
@@ -44,6 +47,8 @@ public final class ExportSystemAudit {
         auditInfiniteLoopMidiSegmentExport();
         auditWavUsesSemanticFiniteLoopTimeline();
         auditMelodyConversions();
+        auditSampleConversions();
+        auditWavImport();
         System.out.println("ExportSystemAudit: PASS");
     }
 
@@ -121,6 +126,88 @@ public final class ExportSystemAudit {
         ShortMessage message = new ShortMessage();
         message.setMessage(command, 0, data1, data2);
         melody.add(new MidiEvent(message, tick));
+    }
+
+    private static void auditSampleConversions() throws Exception {
+        Path parent = Files.createTempDirectory("mld-sample-conversion-");
+        try {
+            Path input = parent.resolve("mixed.mld");
+            byte[] codes = new byte[512];
+            Arrays.fill(codes, (byte)0x38);
+            byte[] track = {0, 0x7F, 0, 0, 0x3F, 0, 0x0F, 1, 0, (byte)0xFF, (byte)0xDF, 0};
+            Files.write(input, new MldWriter().writeSample("0400", "Original", 0x80, 8000, 4, 2, codes, track));
+            MldCompiler compiler = new MldCompiler();
+            AudioRenderer renderer = new AudioRenderer();
+            MldCompilation source = compiler.compile(input);
+            eq("input has a melody", 1, source.getMidiPlan().notes.size());
+            StereoPcm sampled = renderer.renderSampled(source.getNativeProgram(), 32000);
+            eq("input sampled frames", 2048, sampled.getFrameCount());
+            ExportService service = new ExportService();
+            List<Path> inputs = Collections.singletonList(input);
+            ExportService.BatchArtifacts wav = service.convertSamples(inputs, parent, 44100, null);
+            eq("sampled WAV succeeded " + wav.failures, 1, wav.exportedCount);
+            auditWaveFile(wav.outputDir.resolve("mixed.wav"), renderer.renderSampled(source.getNativeProgram(), 44100));
+
+            SampledMldTarget.Version[] versions = SampledMldTarget.Version.values();
+            for (SampledMldTarget.Version version : versions) {
+                for (SampledMldTarget.Codec codec : version.codecs()) {
+                    int rate = codec.sampleRates()[0];
+                    int channels = codec.supportsStereo(rate) ? 2 : 1;
+                    SampledMldTarget target = new SampledMldTarget(version, codec, rate, channels);
+                    ExportService.BatchArtifacts result =
+                            service.convertSamples(inputs, parent.resolve(version.name() + codec.name()), 0, target);
+                    eq("sampled MLD succeeded " + result.failures, 1, result.exportedCount);
+                    MldCompilation decoded = compiler.compile(result.outputDir.resolve("mixed.mld"));
+                    eq("output contains no melody", 0, decoded.getMidiPlan().notes.size());
+                    yes("written sample version", version.header.equals(decoded.getDocument().lastInfoText("vers")));
+                    yes("source title carried over", "Original".equals(decoded.getDocument().lastInfoText("titl")));
+                    StereoPcm pcm = renderer.renderSampled(decoded.getNativeProgram(), 32000);
+                    if (codec.layout == SampledMldTarget.Layout.ADAT) {
+                        eq("sampled resource uses track playback",
+                                1, decoded.getDocument().firstTopLevelChunk("ainf").payloadByte(0));
+                    }
+                    eq("sampled output duration", 2048, pcm.getFrameCount());
+                    short[] samples = pcm.copyInterleavedPcm16();
+                    yes("encoded frames contain a decoded signal", samples[100] > 100 || samples[200] > 100);
+                }
+            }
+        } finally {
+            deleteTree(parent);
+        }
+    }
+
+    private static void auditWavImport() throws Exception {
+        Path parent = Files.createTempDirectory("wav-to-mld-");
+        try {
+            int frames = 480;
+            int dataBytes = frames * 8;
+            ByteBuffer wave = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN);
+            wave.put(new byte[] {'R', 'I', 'F', 'F'}).putInt(36 + dataBytes);
+            wave.put(new byte[] {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}).putInt(16);
+            wave.putShort((short)3).putShort((short)2).putInt(48000).putInt(384000);
+            wave.putShort((short)8).putShort((short)32);
+            wave.put(new byte[] {'d', 'a', 't', 'a'}).putInt(dataBytes);
+            for (int frame = 0; frame < frames; frame++) {
+                wave.putFloat(0.5f).putFloat(-0.25f);
+            }
+            Path input = Files.write(parent.resolve("stereo.wav"), wave.array());
+            Path truncated = Files.write(parent.resolve("truncated.wav"), Arrays.copyOf(wave.array(), 60));
+            SampledMldTarget target = new SampledMldTarget(SampledMldTarget.Version.MFI_4,
+                    SampledMldTarget.Codec.ADPCM, 16000, 2);
+            ExportService.BatchArtifacts result =
+                    new ExportService().convertWavToMld(Arrays.asList(truncated, input), parent, target);
+            eq("WAV exports after failed input " + result.failures, 1, result.exportedCount);
+            eq("truncated WAV fails", 1, result.failures.size());
+            no("no partial MLD", Files.exists(result.outputDir.resolve("truncated.mld")));
+            MldCompilation decoded = new MldCompiler().compile(result.outputDir.resolve("stereo.mld"));
+            yes("WAV stem becomes sampled MLD title", "stereo".equals(decoded.getDocument().lastInfoText("titl")));
+            StereoPcm pcm = new AudioRenderer().renderSampled(decoded.getNativeProgram(), 32000);
+            eq("WAV resampling preserves duration", 320, pcm.getFrameCount());
+            short[] samples = pcm.copyInterleavedPcm16();
+            yes("WAV retains independent stereo signals", samples[240] > 1000 && samples[241] < -1000);
+        } finally {
+            deleteTree(parent);
+        }
     }
 
     private static void auditAutoNamingAndWavEncoding() throws Exception {

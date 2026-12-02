@@ -1572,7 +1572,7 @@ public final class AudioRendererAudit {
 
         List<TrackEvent> loadThenStart = new ArrayList<TrackEvent>();
         loadThenStart.add(inlineMachineWithControl(0, 0, 0x14, 0x00, encoded8));
-        loadThenStart.add(inlineMachineWithControl(1, 0, 0x94, 0x00, encoded8));
+        loadThenStart.add(inlineMachineWithControl(1, 0, 0x94, 0x00, new byte[0]));
         NativeProgram startExisting32k = compile(loadThenStart, 0);
         if (!renderer.hasRenderableAudio(startExisting32k)) {
             fail("0x109 32k 2-bit start-existing", "not renderable");

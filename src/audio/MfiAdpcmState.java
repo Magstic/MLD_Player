@@ -13,6 +13,25 @@ final class MfiAdpcmState {
         return (short)predictor;
     }
 
+    int encode(short sample) {
+        int code = nearestCode(sample, predictor, step);
+        decode(code);
+        return code;
+    }
+
+    static int nearestCode(short sample, int predictor, int step) {
+        int best = 0;
+        int bestError = Integer.MAX_VALUE;
+        for (int code = 0; code < 16; code++) {
+            int error = Math.abs(sample - updatePredictor(predictor, step, code));
+            if (error < bestError) {
+                bestError = error;
+                best = code;
+            }
+        }
+        return best;
+    }
+
     static int updatePredictor(int predictor, int step, int code) {
         int delta = step >> 3;
         if ((code & 4) != 0) delta += step;

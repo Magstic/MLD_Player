@@ -28,6 +28,18 @@ public final class MfiG726Decoder {
 
     private MfiG726Decoder() {}
 
+    static byte[] encode(short[] pcm, int bits) {
+        CodecProfile profile = bits == 2 ? PROFILE_2BIT : PROFILE_4BIT;
+        Decoder state = new Decoder(profile);
+        int perByte = 8 / bits;
+        byte[] encoded = new byte[(pcm.length - 1) / perByte + 1];
+        for (int i = 0; i < pcm.length; i++) {
+            int code = state.encodeSample(pcm[i]);
+            encoded[i / perByte] |= (byte)(code << (bits * (i % perByte)));
+        }
+        return encoded;
+    }
+
     /** Decodes one independent 4-bit G.726 stream, low nibble first. */
     public static short[] decode4BitLittleEndian(byte[] encoded) {
         if (encoded == null) throw new IllegalArgumentException("encoded == null");
@@ -114,6 +126,22 @@ public final class MfiG726Decoder {
 
         Decoder(CodecProfile profile) {
             this.profile = profile;
+        }
+
+        int encodeSample(short sample) {
+            int best = 0;
+            int bestError = Integer.MAX_VALUE;
+            for (int code = 0; code <= profile.codeMask; code++) {
+                int magnitude = inverseQuantize(code);
+                int prediction = se + (code >> profile.signShift == 0 ? magnitude : -magnitude);
+                int error = Math.abs(sample - (clip(prediction, -8192, 8191) << 2));
+                if (error < bestError) {
+                    bestError = error;
+                    best = code;
+                }
+            }
+            decodeCode(best);
+            return best;
         }
 
         short decodeCode(int code) {

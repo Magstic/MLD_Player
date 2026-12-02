@@ -7,6 +7,27 @@ public final class PcmResampler {
 
     private PcmResampler() {}
 
+    public static StereoPcm resampleStereo(StereoPcm input, int outputRate) {
+        if (outputRate <= 0) throw new IllegalArgumentException("outputRate <= 0");
+        if (outputRate == input.getSampleRate()) return input;
+
+        short[] source = input.copyInterleavedPcm16();
+        short[] left = new short[input.getFrameCount()];
+        short[] right = new short[left.length];
+        for (int frame = 0; frame < left.length; frame++) {
+            left[frame] = source[frame * 2];
+            right[frame] = source[frame * 2 + 1];
+        }
+        left = resampleMono(left, input.getSampleRate(), outputRate);
+        right = resampleMono(right, input.getSampleRate(), outputRate);
+        short[] output = new short[Math.multiplyExact(left.length, 2)];
+        for (int frame = 0; frame < left.length; frame++) {
+            output[frame * 2] = left[frame];
+            output[frame * 2 + 1] = right[frame];
+        }
+        return new StereoPcm(outputRate, output);
+    }
+
     /**
      * Resamples a mono PCM16 signal with a guarded low-pass kernel. Equal-rate
      * input is returned as a clone without filtering. This helper is not an owner for

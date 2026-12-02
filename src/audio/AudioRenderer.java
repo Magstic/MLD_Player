@@ -37,8 +37,7 @@ public final class AudioRenderer {
         if (targetRate <= 0) throw new IllegalArgumentException("targetRate <= 0");
         requireVerifiedProgram(program);
         StereoPcm nativePcm = prepareNativePlayback(program, SynthBackend.NONE, false).renderLinear();
-        if (targetRate == nativePcm.getSampleRate()) return nativePcm;
-        return resampleFinalPcm(nativePcm, targetRate);
+        return PcmResampler.resampleStereo(nativePcm, targetRate);
     }
 
     public AudioPlaybackSource preparePlayback(NativeProgram program) {
@@ -154,26 +153,6 @@ public final class AudioRenderer {
                 spatial.isEmpty() ? null : spatial,
                 continuePcm ? program : null,
                 synth == SynthBackend.FT);
-    }
-
-    private static StereoPcm resampleFinalPcm(StereoPcm input, int targetRate) {
-        short[] interleaved = input.copyInterleavedPcm16();
-        int frames = interleaved.length / 2;
-        short[] left = new short[frames];
-        short[] right = new short[frames];
-        for (int i = 0; i < frames; i++) {
-            left[i] = interleaved[i * 2];
-            right[i] = interleaved[i * 2 + 1];
-        }
-        short[] outLeft = PcmResampler.resampleMono(left, input.getSampleRate(), targetRate);
-        short[] outRight = PcmResampler.resampleMono(right, input.getSampleRate(), targetRate);
-        int outFrames = Math.min(outLeft.length, outRight.length);
-        short[] output = new short[outFrames * 2];
-        for (int i = 0; i < outFrames; i++) {
-            output[i * 2] = outLeft[i];
-            output[i * 2 + 1] = outRight[i];
-        }
-        return new StereoPcm(targetRate, output);
     }
 
     private static void requireVerifiedProgram(NativeProgram program) {

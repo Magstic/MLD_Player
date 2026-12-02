@@ -88,7 +88,8 @@ public final class ArchitectureClosureAudit {
         allowed.put("playback", set(
                 "java", "javax.sound.midi", "javax.sound.sampled", "audio", "midi", "mld.semantic"));
         allowed.put("export", set(
-                "java", "javax.sound.midi", "audio", "midi", "mld.compile", "mld.decode", "mld.format", "mld.semantic"));
+                "java", "javax.sound.midi", "javax.sound.sampled", "audio", "midi", "mld.compile", "mld.decode",
+                "mld.format", "mld.semantic"));
         allowed.put("main", set(
                 "java", "javax.sound.midi", "javax.swing", "java.awt", "audio", "export", "midi",
                 "mld.compile", "mld.decode", "mld.format", "mld.semantic", "normalize", "playback"));
@@ -235,6 +236,7 @@ public final class ArchitectureClosureAudit {
             fail("ExportService is missing");
         }
         assertExclusiveToken(sourceRoot, sources, "MidiSystem.write", "export/ExportService.java");
+        assertExclusiveToken(sourceRoot, sources, "AudioSystem.getAudioInputStream", "export/WavDecoder.java");
     }
 
     private static void auditDeviceOwnership(Path sourceRoot, List<Path> sources) throws IOException {

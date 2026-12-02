@@ -17,6 +17,38 @@ final class Mfi8003Decoder {
 
     private Mfi8003Decoder() {}
 
+    static byte[] encode(short[][] pcm, int rate) {
+        int channels = pcm.length;
+        int dataBytes = SampledAudioFormat.imaBlockDataBytes(rate);
+        int blockBytes = (dataBytes + 4) * channels;
+        int blockFrames = dataBytes * 2 + 1;
+        int frames = pcm[0].length;
+        byte[] encoded = new byte[Math.multiplyExact(blockBytes, (frames - 1) / blockFrames + 1)];
+        int groupBytes = channels == 1 ? 1 : 4;
+        for (int start = 0, block = 0; start < frames; start += blockFrames, block += blockBytes) {
+            for (int channel = 0; channel < channels; channel++) {
+                ImaState state = new ImaState();
+                state.predictor = pcm[channel][start];
+                int next = Math.min(start + 1, frames - 1);
+                int step = Math.abs(pcm[channel][next] - state.predictor);
+                while (state.index < STEP.length - 1 && STEP[state.index] < step) state.index++;
+                int header = block + channel * 4;
+                encoded[header] = (byte) state.predictor;
+                encoded[header + 1] = (byte)(state.predictor >> 8);
+                encoded[header + 2] = (byte) state.index;
+                for (int i = 0; i < dataBytes; i++) {
+                    int sample = start + 1 + 2 * i;
+                    int low = state.encode(sample < frames ? pcm[channel][sample] : 0);
+                    int high = state.encode(sample + 1 < frames ? pcm[channel][sample + 1] : 0);
+                    int offset = block + channels * 4 + (i / groupBytes * channels + channel) * groupBytes
+                            + i % groupBytes;
+                    encoded[offset] = (byte)(low | high << 4);
+                }
+            }
+        }
+        return encoded;
+    }
+
     static DecodedSampledResource decode(byte[] encoded, int rate, int bits, int channels) {
         if (!SampledAudioFormat.supports8003(rate, bits, channels, encoded)) {
             throw new IllegalArgumentException("unsupported MFiAudio 0x8003 profile");
@@ -57,6 +89,12 @@ final class Mfi8003Decoder {
             predictor = MfiAdpcmState.updatePredictor(predictor, STEP[index], code);
             index = Math.max(0, Math.min(88, index + INDEX_DELTA[code & 7]));
             return (short)predictor;
+        }
+
+        int encode(short sample) {
+            int code = MfiAdpcmState.nearestCode(sample, predictor, STEP[index]);
+            decode(code);
+            return code;
         }
     }
 }

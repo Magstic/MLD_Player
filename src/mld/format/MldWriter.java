@@ -3,26 +3,56 @@ package mld.format;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
+import java.util.Collections;
 import java.util.List;
 
-/** Serializes an ordinary melody container from encoded track payloads. */
+/** Serializes MLD headers, resources and track chunks. */
 public final class MldWriter {
     public byte[] writeMelody(String version, boolean noteAttributes, List<byte[]> tracks) throws IOException {
+        return writeContainer(version, null, noteAttributes ? 2 : 1, noteAttributes, null, tracks);
+    }
+
+    public byte[] writeSampleTrack(String version, String title, boolean compact, byte[] track) throws IOException {
+        return writeContainer(version, title, compact ? 1 : 2, true, null,
+                Collections.singletonList(track));
+    }
+
+    public byte[] writeSample(String version, String title, int selector, int rate, int bits, int channels,
+            byte[] codes, byte[] track) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream resource = new DataOutputStream(bytes);
+        resource.writeShort(11);
+        resource.writeByte(selector);
+        resource.writeByte(3);
+        writeInfo(resource, "adpm", new byte[] {(byte)(rate / 1000), (byte)bits,
+                (byte)(channels | (channels - 1) << 3)});
+        resource.write(codes);
+        return writeContainer(version, title, 2, false, bytes.toByteArray(), Collections.singletonList(track));
+    }
+
+    private byte[] writeContainer(String version, String title, int majorType,
+            boolean noteAttributes, byte[] resource, List<byte[]> tracks) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream output = new DataOutputStream(bytes);
 
         ByteArrayOutputStream infoBytes = new ByteArrayOutputStream();
         DataOutputStream info = new DataOutputStream(infoBytes);
         writeInfo(info, "sorc", new byte[] {0});
+        if (title != null && !title.isEmpty()) writeTitle(info, title);
         info.writeBytes("vers");
         info.writeShort(4);
         info.writeBytes(version);
-        if (noteAttributes) {
-            writeInfo(info, "note", new byte[] {0, 1});
-            writeInfo(info, "exst", new byte[] {0, 0});
+        if (noteAttributes) writeInfo(info, "note", new byte[] {0, 1});
+        if (noteAttributes || resource != null) {
+            writeInfo(info, "exst", new byte[] {0, (byte)(resource == null ? 0 : 1)});
         }
+        if (resource != null) writeInfo(info, "ainf", new byte[] {1});
 
-        long size = 5L + infoBytes.size();
+        long size = 5L + infoBytes.size() + (resource == null ? 0L : 8L + resource.length);
         for (byte[] track : tracks) {
             size += 8L + track.length;
         }
@@ -32,16 +62,32 @@ public final class MldWriter {
         output.writeBytes("melo");
         output.writeInt((int) size);
         output.writeShort(3 + infoBytes.size());
-        output.writeByte(noteAttributes ? 2 : 1);
+        output.writeByte(majorType);
         output.writeByte(1);
         output.writeByte(tracks.size());
         infoBytes.writeTo(output);
+        if (resource != null) {
+            output.writeBytes("adat");
+            output.writeInt(resource.length);
+            output.write(resource);
+        }
         for (byte[] track : tracks) {
             output.writeBytes("trac");
             output.writeInt(track.length);
             output.write(track);
         }
         return bytes.toByteArray();
+    }
+
+    private static void writeTitle(DataOutputStream output, String title) throws IOException {
+        ByteBuffer bytes = ByteBuffer.allocate(64);
+        Charset.forName("MS932").newEncoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                .encode(CharBuffer.wrap(title), bytes, true);
+        output.writeBytes("titl");
+        output.writeShort(bytes.position());
+        output.write(bytes.array(), 0, bytes.position());
     }
 
     private static void writeInfo(DataOutputStream output, String id, byte[] payload) throws IOException {

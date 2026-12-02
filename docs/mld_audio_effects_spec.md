@@ -58,6 +58,16 @@ A successful load or append selects the active decoder for all slots. The first 
 
 With `vers` `04xx`, `ainf` bit `0x40` set and a nonzero low-6 declaration start the first `adat` in the resource stage. Direct playback uses selectors `0x80`, `0x81`, and `0x82`. The voice starts at tick `0` on slot `0` and logical channel `0` with start level `127`, and plays the complete decoded resource. Track events are inactive in this mode.
 
+## Sampled Conversion
+
+Sampled export renders the sampled playback timeline as PCM. It excludes melody synthesis. PCM-to-MLD conversion writes the rendered stream as one sample.
+
+The `0200` targets use NEC or Fujitsu load and gate commands, inline `0x8000` ADPCM, or inline G.726. The `0300` targets use cached `0x8000` ADPCM, inline or counted G.726, or compact AWC2. The `0301` targets use cached `0x8000` ADPCM or counted G.726. Machine-command framing limits the byte count of one load.
+
+Stereo machine targets encode two independent mono streams and use separate slots and channel pan values. The supported G.726 and AWC2 stereo machine profiles use 8 or 16 kHz. WAV conversion writes the input file stem as the MLD title.
+
+The `0400` and `0500` targets use an `adat` resource and track start/stop events. The stop event bounds padding from compressed block framing.
+
 ## MFiAudio `0x8000`
 
 Each channel starts with predictor `0` and step `127`. The decoder processes the high nibble before the low nibble in mono. Stereo uses the high nibble for channel 0 and the low nibble for channel 1, with separate state per channel. Every coded byte contributes one stereo frame, including the last byte of an odd-length payload.
@@ -202,6 +212,8 @@ coded payload
 ```
 
 `durationByteCount` equals coded-payload length.
+
+An ordinary operation `2` starts the decoded cache without a duration limit.
 
 Handler `0x106`:
 

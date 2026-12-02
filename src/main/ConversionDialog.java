@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutionException;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
+import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
@@ -40,16 +41,20 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 
 import export.ExportService;
 import export.MfiVersion;
+import export.SampledMldTarget;
 
 final class ConversionDialog extends JDialog {
     private static final long serialVersionUID = 1L;
 
-    private final JComboBox<Format> source = new JComboBox<Format>(Format.values());
-    private final JComboBox<Format> target = new JComboBox<Format>(Format.values());
+    private final JComboBox<Format> source = new JComboBox<Format>(new Format[] {Format.MLD, Format.MIDI});
+    private final JComboBox<Format> target = new JComboBox<Format>(new Format[] {Format.MLD, Format.MIDI});
     private final JComboBox<MfiVersion> version = new JComboBox<MfiVersion>(MfiVersion.values());
     private final JPanel versionField = field("MFi version", version);
     private final DefaultListModel<Path> mldFiles = new DefaultListModel<Path>();
     private final DefaultListModel<Path> midiFiles = new DefaultListModel<Path>();
+    private final DefaultListModel<Path> sampledFiles = new DefaultListModel<Path>();
+    private final DefaultListModel<Path> wavFiles = new DefaultListModel<Path>();
+    private final SampleOptions sampleOptions = new SampleOptions();
     private final JList<Path> fileList = new JList<Path>(mldFiles) {
         @Override
         public String getToolTipText(MouseEvent event) {
@@ -72,6 +77,7 @@ final class ConversionDialog extends JDialog {
         version.setSelectedItem(MfiVersion.MFI_3_0);
         source.addActionListener(event -> syncFormats(source, target));
         target.addActionListener(event -> syncFormats(target, source));
+        sampleOptions.input.addActionListener(event -> refreshActions());
         fileList.addListSelectionListener(event -> refreshActions());
         add.addActionListener(event -> chooseInputs());
         remove.addActionListener(event -> {
@@ -84,7 +90,7 @@ final class ConversionDialog extends JDialog {
         convert.addActionListener(event -> chooseOutput());
 
         tabs.addTab("Melody", createMelodyTab());
-        tabs.addTab("Samples", new JLabel("Unavailable", JLabel.CENTER));
+        tabs.addTab("Samples", sampleOptions);
         JPanel fileActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
         fileActions.add(add);
         fileActions.add(Box.createHorizontalStrut(6));
@@ -93,7 +99,8 @@ final class ConversionDialog extends JDialog {
         footer.add(fileActions, BorderLayout.LINE_START);
         footer.add(convert, BorderLayout.LINE_END);
         tabs.addChangeListener(event -> {
-            fileActions.setVisible(tabs.getSelectedIndex() == 0);
+            JPanel selected = (JPanel) tabs.getSelectedComponent();
+            selected.add(filePane, BorderLayout.CENTER);
             refreshActions();
         });
         JPanel content = new JPanel(new BorderLayout(0, 12));
@@ -110,24 +117,8 @@ final class ConversionDialog extends JDialog {
     }
 
     private JPanel createMelodyTab() {
-        JPanel formats = new JPanel(new GridBagLayout());
-        GridBagConstraints columns = new GridBagConstraints();
-        columns.gridy = 0;
-        columns.fill = GridBagConstraints.HORIZONTAL;
-        columns.weightx = 1;
-        columns.insets = new Insets(0, 0, 0, 12);
-        columns.gridx = 0;
-        formats.add(field("From", source), columns);
-        columns.gridx = 1;
-        formats.add(field("To", target), columns);
-        // Reserve the third column so the format selectors stay in place.
-        JPanel versionSlot = new JPanel(new BorderLayout());
-        versionSlot.add(versionField);
-        versionSlot.setPreferredSize(versionSlot.getPreferredSize());
-        columns.gridx = 2;
-        columns.weightx = 1.5;
-        columns.insets = new Insets(0, 0, 0, 0);
-        formats.add(versionSlot, columns);
+        JPanel formats = settingsGrid();
+        addSettingsRow(formats, 0, field("From", source), field("To", target), versionField);
 
         DefaultListCellRenderer renderer = new DefaultListCellRenderer();
         fileList.setCellRenderer((list, path, index, selected, focus) -> {
@@ -146,28 +137,69 @@ final class ConversionDialog extends JDialog {
         filePane.setPreferredSize(new Dimension(470, 190));
         filePane.setViewportView(dropHint);
 
-        JPanel melody = new JPanel(new BorderLayout(0, 10));
-        melody.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
-        melody.add(formats, BorderLayout.NORTH);
+        JPanel melody = new JPanel();
+        layoutTab(melody, formats);
         melody.add(filePane, BorderLayout.CENTER);
         return melody;
+    }
+
+    private static void layoutTab(JPanel tab, JPanel settings) {
+        tab.setLayout(new BorderLayout(0, 10));
+        tab.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        tab.add(settings, BorderLayout.NORTH);
+    }
+
+    private static JPanel settingsGrid() {
+        GridBagLayout layout = new GridBagLayout();
+        layout.columnWidths = new int[] {104, 104, 224};
+        layout.columnWeights = new double[] {1, 1, 1.5};
+        return new JPanel(layout);
+    }
+
+    private static void addSettingsRow(JPanel grid, int row, JPanel... fields) {
+        GridBagConstraints cell = new GridBagConstraints();
+        cell.gridy = row;
+        cell.fill = GridBagConstraints.HORIZONTAL;
+        for (int column = 0; column < fields.length; column++) {
+            cell.gridx = column;
+            cell.insets = new Insets(row == 0 ? 0 : 10, 0, 0, column == fields.length - 1 ? 0 : 12);
+            grid.add(fields[column], cell);
+        }
     }
 
     private static JPanel field(String text, JComboBox<?> combo) {
         JLabel label = new JLabel(text);
         label.setLabelFor(combo);
-        JPanel field = new JPanel(new BorderLayout(0, 4));
+        JPanel field = new JPanel(new BorderLayout(0, 4)) {
+            private static final long serialVersionUID = 1L;
+
+            // The shared grid owns the column width in both tabs.
+            @Override
+            public Dimension getPreferredSize() {
+                return new Dimension(0, super.getPreferredSize().height);
+            }
+
+            @Override
+            public Dimension getMinimumSize() {
+                return new Dimension(0, super.getMinimumSize().height);
+            }
+        };
         field.add(label, BorderLayout.NORTH);
         field.add(combo, BorderLayout.CENTER);
         return field;
     }
 
     private Format inputFormat() {
-        return (Format) source.getSelectedItem();
+        return (Format) (samplesSelected() ? sampleOptions.input : source).getSelectedItem();
     }
 
     private DefaultListModel<Path> files() {
+        if (samplesSelected()) return sampleOptions.readsWav() ? wavFiles : sampledFiles;
         return inputFormat() == Format.MLD ? mldFiles : midiFiles;
+    }
+
+    private boolean samplesSelected() {
+        return tabs.getSelectedComponent() == sampleOptions;
     }
 
     private void syncFormats(JComboBox<Format> changed, JComboBox<Format> paired) {
@@ -175,15 +207,13 @@ final class ConversionDialog extends JDialog {
         if (paired.getSelectedItem() != opposite) {
             paired.setSelectedItem(opposite);
         }
-        if (fileList.getModel() != files()) {
-            fileList.setModel(files());
-        }
         refreshActions();
     }
 
     private void refreshActions() {
         boolean toMld = inputFormat() == Format.MIDI;
         versionField.setVisible(toMld);
+        if (fileList.getModel() != files()) fileList.setModel(files());
         dropHint.setText("Drop " + inputFormat() + " files here");
         Component viewport = files().isEmpty() ? dropHint : fileList;
         if (filePane.getViewport().getView() != viewport) {
@@ -192,11 +222,12 @@ final class ConversionDialog extends JDialog {
         source.setEnabled(!busy);
         target.setEnabled(!busy);
         version.setEnabled(!busy);
+        sampleOptions.setEnabled(!busy);
         tabs.setEnabled(!busy);
         fileList.setEnabled(!busy);
         add.setEnabled(!busy);
         remove.setEnabled(!busy && !fileList.isSelectionEmpty());
-        convert.setEnabled(!busy && tabs.getSelectedIndex() == 0 && !files().isEmpty());
+        convert.setEnabled(!busy && !files().isEmpty());
         convert.setText(busy ? "Converting…" : "Convert…");
     }
 
@@ -250,13 +281,20 @@ final class ConversionDialog extends JDialog {
             inputs.add(files().get(index));
         }
         MfiVersion profile = inputFormat() == Format.MIDI ? (MfiVersion) version.getSelectedItem() : null;
+        boolean sampled = samplesSelected();
+        boolean fromWav = inputFormat() == Format.WAV;
+        SampledMldTarget sampleTarget = sampled ? sampleOptions.mldTarget() : null;
+        int sampleRate = sampled ? sampleOptions.rate() : 0;
         busy = true;
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         refreshActions();
         new SwingWorker<ExportService.BatchArtifacts, Void>() {
             @Override
             protected ExportService.BatchArtifacts doInBackground() throws IOException {
-                return new ExportService().convertMelodies(inputs, parent, profile);
+                ExportService service = new ExportService();
+                if (fromWav) return service.convertWavToMld(inputs, parent, sampleTarget);
+                return sampled ? service.convertSamples(inputs, parent, sampleRate, sampleTarget)
+                        : service.convertMelodies(inputs, parent, profile);
             }
 
             @Override
@@ -333,9 +371,135 @@ final class ConversionDialog extends JDialog {
         }
     }
 
+    private static final class SampleOptions extends JPanel {
+        private static final long serialVersionUID = 1L;
+        private static final int[] WAV_RATES = {8000, 16000, 22050, 32000, 44100, 48000};
+        private final JComboBox<Format> input = new JComboBox<Format>(new Format[] {Format.MLD, Format.WAV});
+        private final JComboBox<Format> output = new JComboBox<Format>(new Format[] {Format.WAV, Format.MLD});
+        private final JComboBox<SampledMldTarget.Version> version =
+                new JComboBox<SampledMldTarget.Version>(SampledMldTarget.Version.values());
+        private final JComboBox<SampledMldTarget.Codec> codec = new JComboBox<SampledMldTarget.Codec>();
+        private final JComboBox<SampleRate> sampleRate = new JComboBox<SampleRate>();
+        private final JComboBox<String> channels = new JComboBox<String>();
+        private final JPanel versionField = field("MFi version", version);
+        private final JPanel codecField = field("Codec", codec);
+        private final JPanel channelsField = field("Channels", channels);
+        private Format targetForMldInput = Format.WAV;
+
+        SampleOptions() {
+            version.setSelectedItem(SampledMldTarget.Version.MFI_4);
+            JPanel settings = settingsGrid();
+            addSettingsRow(settings, 0, field("From", input), field("To", output), versionField);
+            addSettingsRow(settings, 1, field("Sample rate", sampleRate), channelsField, codecField);
+            layoutTab(this, settings);
+
+            input.addActionListener(event -> updateOutputChoices());
+            output.addActionListener(event -> updateFormats());
+            version.addActionListener(event -> updateCodecs());
+            codec.addActionListener(event -> updateRates());
+            sampleRate.addActionListener(event -> updateChannels());
+            updateCodecs();
+            updateFormats();
+        }
+
+        private boolean readsWav() {
+            return input.getSelectedItem() == Format.WAV;
+        }
+
+        private boolean writesMld() {
+            return output.getSelectedItem() == Format.MLD;
+        }
+
+        private void updateOutputChoices() {
+            if (readsWav() == (output.getItemCount() == 1)) return;
+            if (readsWav()) {
+                targetForMldInput = (Format) output.getSelectedItem();
+                output.setModel(new DefaultComboBoxModel<Format>(new Format[] {Format.MLD}));
+            } else {
+                output.setModel(new DefaultComboBoxModel<Format>(new Format[] {Format.WAV, Format.MLD}));
+                output.setSelectedItem(targetForMldInput);
+            }
+            updateFormats();
+        }
+
+        private void updateFormats() {
+            output.setEnabled(isEnabled() && !readsWav());
+            versionField.setVisible(writesMld());
+            codecField.setVisible(writesMld());
+            channelsField.setVisible(writesMld());
+            updateRates();
+        }
+
+        private void updateCodecs() {
+            SampledMldTarget.Version selected = (SampledMldTarget.Version) version.getSelectedItem();
+            Object previous = codec.getSelectedItem();
+            SampledMldTarget.Codec[] choices = selected.codecs();
+            codec.setModel(new DefaultComboBoxModel<SampledMldTarget.Codec>(choices));
+            if (Arrays.asList(choices).contains(previous)) codec.setSelectedItem(previous);
+            updateRates();
+        }
+
+        private void updateRates() {
+            SampledMldTarget.Codec selected = (SampledMldTarget.Codec) codec.getSelectedItem();
+            int[] rates = writesMld() && selected != null ? selected.sampleRates() : WAV_RATES;
+            SampleRate current = (SampleRate) sampleRate.getSelectedItem();
+            int previousIndex = current == null ? -1 : Arrays.binarySearch(rates, current.hertz);
+            SampleRate[] values = Arrays.stream(rates).mapToObj(SampleRate::new).toArray(SampleRate[]::new);
+            sampleRate.setModel(new DefaultComboBoxModel<SampleRate>(values));
+            sampleRate.setSelectedIndex(previousIndex >= 0
+                    ? previousIndex : writesMld() ? rates.length - 1 : Arrays.binarySearch(rates, 32000));
+            updateChannels();
+        }
+
+        private void updateChannels() {
+            int oldChannel = channels.getSelectedIndex();
+            SampledMldTarget.Codec selected = (SampledMldTarget.Codec) codec.getSelectedItem();
+            SampleRate rate = (SampleRate) sampleRate.getSelectedItem();
+            boolean stereo = selected != null && rate != null && selected.supportsStereo(rate.hertz);
+            if (channels.getItemCount() == (stereo ? 2 : 1)) return;
+            channels.setModel(new DefaultComboBoxModel<String>(stereo
+                    ? new String[] {"Mono", "Stereo"} : new String[] {"Mono"}));
+            if (stereo) channels.setSelectedIndex(oldChannel < 0 ? 1 : oldChannel);
+        }
+
+        @Override
+        public void setEnabled(boolean enabled) {
+            super.setEnabled(enabled);
+            input.setEnabled(enabled);
+            output.setEnabled(enabled && !readsWav());
+            version.setEnabled(enabled);
+            codec.setEnabled(enabled);
+            sampleRate.setEnabled(enabled);
+            channels.setEnabled(enabled);
+        }
+
+        int rate() {
+            return ((SampleRate) sampleRate.getSelectedItem()).hertz;
+        }
+
+        SampledMldTarget mldTarget() {
+            return writesMld() ? new SampledMldTarget((SampledMldTarget.Version) version.getSelectedItem(),
+                    (SampledMldTarget.Codec) codec.getSelectedItem(), rate(), channels.getSelectedIndex() + 1) : null;
+        }
+    }
+
+    private static final class SampleRate {
+        final int hertz;
+
+        SampleRate(int hertz) {
+            this.hertz = hertz;
+        }
+
+        @Override
+        public String toString() {
+            return (hertz % 1000 == 0 ? Integer.toString(hertz / 1000) : Double.toString(hertz / 1000.0)) + " kHz";
+        }
+    }
+
     private enum Format {
         MLD("MLD files (.mld, .mfi)", "mld", "mfi"),
-        MIDI("MIDI files (.mid, .midi)", "mid", "midi");
+        MIDI("MIDI files (.mid, .midi)", "mid", "midi"),
+        WAV("WAV files (.wav, .wave)", "wav", "wave");
 
         final FileNameExtensionFilter filter;
 

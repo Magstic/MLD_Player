@@ -7,7 +7,7 @@ public final class StereoPcm {
     private final int sampleRate;
     private final short[] interleavedPcm16;
 
-    StereoPcm(int sampleRate, short[] interleavedPcm16) {
+    public StereoPcm(int sampleRate, short[] interleavedPcm16) {
         if (sampleRate <= 0) throw new IllegalArgumentException("sampleRate <= 0");
         if (interleavedPcm16 == null) throw new IllegalArgumentException("interleavedPcm16 == null");
         if ((interleavedPcm16.length & 1) != 0) {

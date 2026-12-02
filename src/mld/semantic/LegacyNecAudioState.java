@@ -13,7 +13,7 @@ import mld.decode.MachineDescriptorMatcher.LegacyNecCommand;
 import mld.format.MldDocument;
 import mld.format.TopLevelChunk;
 
-/** Track-zero MFi 2 sampled slots and gates for the original NEC commands. */
+/** Track-zero MFi 2 sampled slots and gates for the NEC and Fujitsu command forms. */
 final class LegacyNecAudioState {
     private static final int MAX_SLOT = 62;
     private final Map<Integer, AudioProgram.AudioAction> samples =
@@ -37,7 +37,7 @@ final class LegacyNecAudioState {
         switch (command) {
             case LOAD:
                 if (length < 6 || event.payloadByte(3) > MAX_SLOT || event.payloadByte(4) > 1) {
-                    unsupported(event, order, actions, diagnostics, "Invalid legacy NEC sample header.");
+                    unsupported(event, order, actions, diagnostics, "Invalid legacy MFi 2 sample header.");
                     return;
                 }
                 int slot = event.payloadByte(3);
@@ -51,14 +51,14 @@ final class LegacyNecAudioState {
                 break;
             case PLAY:
                 if (length != 5) {
-                    unsupported(event, order, actions, diagnostics, "Invalid legacy NEC play event length.");
+                    unsupported(event, order, actions, diagnostics, "Invalid legacy MFi 2 play event length.");
                     return;
                 }
                 play(event, order, actions, execution);
                 break;
             case LEVEL:
                 if (length != 4) {
-                    unsupported(event, order, actions, diagnostics, "Invalid legacy NEC level event length.");
+                    unsupported(event, order, actions, diagnostics, "Invalid legacy MFi 2 level event length.");
                     return;
                 }
                 if (event.payloadByte(3) <= 0x3F) {

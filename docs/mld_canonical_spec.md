@@ -681,6 +681,8 @@ Track-zero MFi 2 machine-dependent payloads use these layouts.
 | `11 F1 xx` with `xx & 0x3F = 0x20` | slot, gate | trigger or extend a sample |
 | `11 F2 01` | level | set the sampled start level to twice the value in `0..63` |
 
+The Fujitsu form uses `21 01 03` for load, `21 01 05` for trigger, and `21 01 06` for level. It uses the same body widths, sample packing, and gate fields.
+
 Rate selectors `0` and `1` select 4 kHz and 8 kHz. Four-bit Yamaha ADPCM decodes the low nibble first.
 
 Playable slot IDs are `1..62`. A nonzero gate expires at the event tick plus the unsigned gate byte.
@@ -772,6 +774,8 @@ Operations:
 - `3`: no action
 
 Handler `0x109` uses the remaining body as coded payload and duration-byte count.
+
+An ordinary operation `2` in handler `0x109` starts the existing slot for the full decoded duration. A pending operation uses its cached duration.
 
 Handler `0x106` reads BE32 `durationByteCount`; the remaining body is the coded payload.
 
