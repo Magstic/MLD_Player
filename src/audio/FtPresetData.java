@@ -5613,7 +5613,7 @@ final class FtPresetData {
             int attack, int decay, int release, int sustain,
             int filterAttack, int filterDecay, int filterRelease, int filterSustain,
             int filterMode, int cutoff, int resonance, int filterDepth, int filterKey, int keyTrack,
-            int lfoShape, int lfoPitch, int lfoRate, int lfoDelay, int lfoAmplitude) {
+            int lfoShape, int lfoRate, int lfoPitch, int lfoAmplitude, int lfoDelay) {
         FtSynthPatch patch = new FtSynthPatch();
         patch.first = first;
         patch.second = second;

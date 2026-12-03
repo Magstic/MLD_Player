@@ -11,8 +11,8 @@ public final class FtPatchCommand {
         SELECT_SECOND(0x20, 1), OSCILLATOR_MIX(0x21, 1), LEVEL(0x30, 2),
         AMPLITUDE_ENVELOPE(0x40, 7), FILTER_ENVELOPE(0x50, 7), FILTER_MODE(0x51, 1),
         CUTOFF(0x52, 2), RESONANCE(0x53, 2), FILTER_DEPTH(0x54, 2), KEY_TRACK(0x55, 3),
-        LFO_SHAPE(0x60, 1), LFO_PITCH(0x61, 2), LFO_RATE(0x62, 2),
-        LFO_DELAY(0x63, 2), LFO_AMPLITUDE(0x64, 1);
+        LFO_SHAPE(0x60, 1), LFO_RATE(0x61, 2), LFO_PITCH(0x62, 2),
+        LFO_AMPLITUDE(0x63, 2), LFO_DELAY(0x64, 1);
 
         final int code;
         final int size;
@@ -110,7 +110,7 @@ public final class FtPatchCommand {
                 return first <= 2 ? new Edit(operation, first) : null;
             case LFO_SHAPE:
                 return first <= 3 ? new Edit(operation, first) : null;
-            case LFO_AMPLITUDE:
+            case LFO_DELAY:
                 return first <= 19 ? new Edit(operation, first) : null;
             case AMPLITUDE_ENVELOPE:
             case FILTER_ENVELOPE:
@@ -123,9 +123,9 @@ public final class FtPatchCommand {
                         ? new Edit(operation, first, parameter(payload, offset + 1) >> 7) : null;
             case LEVEL:
                 return first < 64 ? new Edit(operation, 2 * Math.max(0, parameter(payload, offset) >> 8)) : null;
-            case LFO_PITCH:
             case LFO_RATE:
-            case LFO_DELAY:
+            case LFO_PITCH:
+            case LFO_AMPLITUDE:
                 return first < 64 ? new Edit(operation, parameter(payload, offset) >> 4) : null;
             default:
                 return first < 64 ? new Edit(operation, parameter(payload, offset) >> 2) : null;

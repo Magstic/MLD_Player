@@ -30,7 +30,7 @@ final class FtSynthVoice {
     private int lfoDelay;
     private int lfoDelayBlocks;
     private int lfoOutput;
-    private int lfoRate;
+    private int lfoPitchDepth;
 
     FtSynthVoice(FtSynthPatch patch, int key, int tuning, int modulation) {
         this.patch = patch;
@@ -38,14 +38,14 @@ final class FtSynthVoice {
         this.secondGain = patch.secondGain;
         this.noiseMode = patch.second.mode;
         this.level = patch.level;
-        this.key = patch.fixedKey < 0 ? key : patch.fixedKey;
+        this.key = key;
         this.first = new Oscillator(patch.first);
         this.second = new Oscillator(patch.second);
         this.amplitude = new Envelope(true);
         this.cutoff = new Envelope(false);
         this.lfoDelay = patch.lfoDelay;
         this.lfoShapeValue = patch.lfoShape == 2 ? 511 : patch.lfoShape == 3 ? -511 : 0;
-        pitch(tuning);
+        setPitch(patch.fixedKey < 0 ? key : patch.fixedKey, tuning);
         modulation(modulation);
     }
 
@@ -59,12 +59,19 @@ final class FtSynthVoice {
     }
 
     void pitch(int tuning) {
-        keyPitch = Math.max(21, (key + (tuning >> 16)) & 255);
+        setPitch(key, tuning);
+    }
+
+    private void setPitch(int note, int tuning) {
+        // The FT engine clamps the unsigned key at note setup and reads it as signed during synthesis.
+        keyPitch = (byte)Math.max(21, (note + (tuning >> 16)) & 255);
         pitchFraction = (tuning >> 11) & 31;
+        updateOscillatorSteps();
     }
 
     void modulation(int modulation) {
-        lfoRate = patch.lfoRate + (modulation >> 2);
+        lfoPitchDepth = patch.lfoPitch + (modulation >> 2);
+        updateOscillatorSteps();
     }
 
     void refreshPatch(FtSynthPatch current, int modulation) {
@@ -80,9 +87,9 @@ final class FtSynthVoice {
         }
     }
 
-    long nextFrame(int phase) {
-        if (!isActive()) return 0L;
-        advanceNoise();
+    int nextFrame(int phase) {
+        if (!isActive()) return 0;
+        if (secondGain > 0 && (noiseMode == 1 || noiseMode == 2)) advanceNoise();
         advanceLfo(phase);
         amplitude.advance(phase, 0);
         int tracking = patch.keyTrack * (patch.filterKey - keyPitch);
@@ -100,12 +107,12 @@ final class FtSynthVoice {
         int amplitudeLevel = saturate(roundShift(amplitude.output * level * 32, 11));
         int l = output(filtered, amplitudeLevel, left);
         int r = output(filtered, amplitudeLevel, right);
-        return (l & 0xFFFFFFFFL) | ((long)r << 32);
+        return (l & 0xFFFF) | (r << 16);
     }
 
     private static int output(int sample, int level, int channelGain) {
         int side = saturate(roundShift(level * ((channelGain >> 2) & ~3), 11));
-        return saturate(roundShift(sample * ((side >> 3) & ~7), 9)) << 7;
+        return saturate(roundShift(sample * ((side >> 3) & ~7), 9));
     }
 
     private void advanceNoise() {
@@ -122,26 +129,53 @@ final class FtSynthVoice {
                     lfoDelay--;
                 }
             } else if (patch.lfoShape <= 1) {
-                lfoShapeValue = (short)(lfoShapeValue + lfoDirection * lfoRate);
+                lfoShapeValue = (short)(lfoShapeValue + lfoDirection * patch.lfoRate);
                 if (Math.abs(lfoShapeValue) >= 511) {
                     lfoShapeValue = lfoDirection * 511;
                     lfoDirection = -lfoDirection;
                 }
             } else if (patch.lfoShape == 2) {
-                lfoShapeValue = Math.max(0, lfoShapeValue - lfoRate);
+                lfoShapeValue = Math.max(0, lfoShapeValue - patch.lfoRate);
             } else {
-                lfoShapeValue = Math.min(0, lfoShapeValue + lfoRate);
+                lfoShapeValue = Math.min(0, lfoShapeValue + patch.lfoRate);
             }
-            lfoOutput = patch.lfoShape == 1 ? lfoDirection * 511 : lfoShapeValue;
+            int nextOutput = patch.lfoShape == 1 ? lfoDirection * 511 : lfoShapeValue;
+            if (lfoOutput != nextOutput) {
+                lfoOutput = nextOutput;
+                if (lfoPitchDepth != 0) updateOscillatorSteps();
+            }
         }
+    }
+
+    // Pitch and LFO changes affect the phase step. Samples between those changes reuse it.
+    private void updateOscillatorSteps() {
+        int lfoPitch = saturate(roundShift(lfoPitchDepth * (lfoOutput << 6), 9)) >> 6;
+        first.updateStep(lfoPitch);
+        if (secondGain > 0 && noiseMode != 1 && noiseMode != 2) second.updateStep(lfoPitch);
     }
 
     private final class Oscillator {
         private final FtSynthPatch.Wave wave;
         private int position;
+        private int step;
 
         Oscillator(FtSynthPatch.Wave wave) {
             this.wave = wave;
+        }
+
+        void updateStep(int lfoPitch) {
+            int difference = keyPitch - wave.root;
+            int semitones = difference + (pitchFraction >> 5);
+            int octave = semitones / 12;
+            int remainder = semitones % 12;
+            int fractionStep = 2 * wave.step * (pitchFraction + 512) / 1024;
+            int adjustedStep = (short)((lfoPitch + 512) * fractionStep / 512);
+            step = ((PITCH[11 + remainder] * adjustedStep) >> 7) & ~7;
+            if (difference <= 0) {
+                if (octave < 0) step >>= -octave;
+            } else {
+                step <<= remainder == 0 ? octave : octave + 1;
+            }
         }
 
         int sample(int gain, int mode) {
@@ -158,19 +192,6 @@ final class FtSynthVoice {
                         + wave.samples[index + 1] * coefficients[fraction]
                         + wave.samples[index + 2] * coefficients[512 - fraction]
                         + wave.samples[index + 3] * coefficients[1024 - fraction]) >> 9;
-                int lfoPitch = saturate(roundShift(patch.lfoPitch * (lfoOutput << 6), 9)) >> 6;
-                int difference = keyPitch - wave.root;
-                int semitones = difference + (pitchFraction >> 5);
-                int octave = semitones / 12;
-                int remainder = semitones % 12;
-                int fractionStep = 2 * wave.step * (pitchFraction + 512) / 1024;
-                int adjustedStep = (short)((lfoPitch + 512) * fractionStep / 512);
-                int step = ((PITCH[11 + remainder] * adjustedStep) >> 7) & ~7;
-                if (difference <= 0) {
-                    if (octave < 0) step >>= -octave;
-                } else {
-                    step <<= remainder == 0 ? octave : octave + 1;
-                }
                 position += step;
                 if (position >= wave.loopEnd) {
                     position = wave.loopStart + (position - wave.loopStart) % (wave.loopEnd - wave.loopStart);

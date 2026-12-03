@@ -85,17 +85,17 @@ final class FtSynthPatch implements Cloneable {
             case LFO_SHAPE:
                 lfoShape = value;
                 break;
+            case LFO_RATE:
+                lfoRate = quantize(FtSynthTables.LFO_RATE, value);
+                break;
             case LFO_PITCH:
                 lfoPitch = quantize(FtSynthTables.LFO_PITCH, value);
                 break;
-            case LFO_RATE:
-                lfoRate = quantize(FtSynthTables.LFO_STEP, value);
+            case LFO_AMPLITUDE:
+                lfoAmplitude = quantize(FtSynthTables.LFO_AMPLITUDE, value);
                 break;
             case LFO_DELAY:
-                lfoDelay = quantize(FtSynthTables.LFO_DELAY, value);
-                break;
-            case LFO_AMPLITUDE:
-                lfoAmplitude = value;
+                lfoDelay = value;
                 break;
             default:
                 throw new IllegalArgumentException("FT source edits require tone state");
@@ -134,6 +134,10 @@ final class FtSynthPatch implements Cloneable {
 
         Wave tune(int root, int step) {
             return new Wave(samples, loopStart, loopEnd, root, step, mode);
+        }
+
+        Wave withSamples(Wave source) {
+            return new Wave(source.samples, source.loopStart, source.loopEnd, root, step, mode);
         }
     }
 }

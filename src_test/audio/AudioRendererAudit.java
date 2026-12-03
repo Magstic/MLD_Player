@@ -78,6 +78,9 @@ public final class AudioRendererAudit {
     private static void auditFtSynthesis() throws IOException {
         AudioRenderer renderer = new AudioRenderer();
         MldCompiler compiler = new MldCompiler();
+        auditFtAmplitudeEnvelope(compiler);
+        auditFtLfo(renderer, compiler);
+        auditFtPitchBends();
         NativeProgram uploaded = compiler.compile(ftFixture(false, false, false)).getNativeProgram();
         AudioPlaybackSource source = renderer.preparePlayback(uploaded);
         eq("FT sample rate", 32000, source.getSampleRate());
@@ -85,6 +88,10 @@ public final class AudioRendererAudit {
             fail("FT custom playback", "native PCM must own the bound note");
         }
         assertSynthPcmPrefix("FT upload, oscillator, gate and release", source.renderLinear(), 4096, 0x6C2A5ABBL);
+        NativeProgram reselected = compiler.compile(ftFixture(false, false, false,
+                new int[] {0x11, 0, 0x10, 0, 1, 0, 0, 0, 0, 60})).getNativeProgram();
+        assertSynthPcmPrefix("Reselecting an uploaded FT waveform retains oscillator tuning",
+                renderer.render(reselected), 4096, 0x6C2A5ABBL);
         assertSilent("FT zero waveform", renderer.render(
                 compiler.compile(ftFixture(true, false, false)).getNativeProgram()));
         NativeProgram auxiliary = compiler.compile(ftFixture(false, true, false)).getNativeProgram();
@@ -110,6 +117,80 @@ public final class AudioRendererAudit {
         short[] mutedSamples = muted.copyInterleavedPcm16();
         for (int i = 6656 * 2; i < 12000 * 2; i++) {
             if (mutedSamples[i] != 0) fail("FT master mute while held", Integer.toString(i));
+        }
+    }
+
+    private static void auditFtAmplitudeEnvelope(MldCompiler compiler) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream track = new DataOutputStream(bytes);
+        ftEvent(track, 0x11, 0, 0x40, 0, 0x35, 0xE4, 0x3F, 0xC8, 0x3F, 0x60, 110);
+        track.write(new byte[] {0, (byte)0xFF, (byte)0xDF, 0});
+        NativeProgram program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
+        FtSynthPatch patch = new FtSynthPatch();
+        patch.apply(program.melody.machineSynthCommands.get(0).patchCommand.edits.get(0));
+        eq("FT attack rounds 1401 up to 1680", 1680 << 4, patch.attack);
+        eq("FT decay retains 2034", 2034, patch.decay);
+        eq("FT release retains 2008", 2008, patch.release);
+        eq("FT sustain level", 23 << 10, patch.sustain);
+    }
+
+    private static void auditFtLfo(AudioRenderer renderer, MldCompiler compiler) throws IOException {
+        NativeProgram steady = compiler.compile(ftFixture(false, false, false)).getNativeProgram();
+        NativeProgram vibrato = compiler.compile(ftFixture(false, false, false,
+                new int[] {0x11, 0, 0x61, 0, 0x23, 0x10}, // Rate 49.
+                new int[] {0x11, 0, 0x62, 0, 0x20, 0x50}, // Pitch depth 5.
+                new int[] {0x11, 0, 0x64, 0, 2})).getNativeProgram(); // Delay 192 ms.
+        int onset = 6144 * 2;
+        short[] reference = renderer.render(steady).copyInterleavedPcm16();
+        short[] actual = renderer.render(vibrato).copyInterleavedPcm16();
+        eqShorts("FT vibrato leaves the first 192 ms steady",
+                Arrays.copyOf(reference, onset), Arrays.copyOf(actual, onset));
+        int end = Math.min(reference.length, actual.length);
+        for (int i = onset; i < end; i++) {
+            if (reference[i] != actual[i]) return;
+        }
+        fail("FT vibrato changes pitch after the delay", "no difference in PCM");
+    }
+
+    private static void auditFtPitchBends() {
+        byte[] wave = {0, 16, 23, 25, 24, 15, 3, -8, -14, -22, -25, -23, -11, 5, 11, 19, 6, 0, 16, 23, 25};
+        FtSynthPatch patch = new FtSynthPatch();
+        patch.first = new FtSynthPatch.Wave(wave, 0, 17 << 12, 64, 1024, 0);
+        patch.second = new FtSynthPatch.Wave(wave, 0, 17 << 12, 58, 1000, 0);
+        patch.firstGain = 511;
+        patch.secondGain = 180;
+        patch.level = 52;
+        patch.attack = 1680 << 4;
+        patch.decay = 1984;
+        patch.release = 1932;
+        patch.sustain = 25 << 10;
+        patch.filterAttack = 900 << 4;
+        patch.filterDecay = 1900;
+        patch.filterRelease = 1980;
+        patch.filterSustain = 16 << 10;
+        patch.cutoff = 900 << 4;
+        patch.resonance = -749;
+        patch.filterDepth = 960;
+        patch.lfoRate = 40;
+        patch.lfoPitch = 179;
+        patch.lfoAmplitude = 20;
+
+        FtSynthVoice high = new FtSynthVoice(patch, 119, 10 << 16, 12);
+        FtSynthPatch fixedPatch = patch.copy();
+        fixedPatch.fixedKey = 72;
+        fixedPatch.lfoDelay = 1;
+        FtSynthVoice fixed = new FtSynthVoice(fixedPatch, 64, 0, 12);
+        high.gain(21000, 14000);
+        fixed.gain(21000, 14000);
+
+        // Packed stereo samples for the original FT engine at the same synthesis phases.
+        for (int frame = 0; frame <= 1172; frame++) {
+            if (frame == 1147) fixed.pitch(-(2 * 65536 + 32768));
+            int phase = (frame + 120) & 127;
+            int highPcm = high.nextFrame(phase);
+            int fixedPcm = fixed.nextFrame(phase);
+            if (frame == 2) eq("FT oscillator reads the bent key as a signed byte", 0x3DD93DD9, highPcm);
+            if (frame == 1172) eq("FT bend uses the incoming key after a fixed-key start", 0x9C229C22, fixedPcm);
         }
     }
 
@@ -194,7 +275,7 @@ public final class AudioRendererAudit {
         for (int value : payload) track.writeByte(value);
     }
 
-    private static byte[] ftFixture(boolean silent, boolean auxiliary, boolean bulk) throws IOException {
+    private static byte[] ftFixture(boolean silent, boolean auxiliary, boolean bulk, int[]... edits) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream track = new DataOutputStream(bytes);
         if (auxiliary) {
@@ -232,6 +313,7 @@ public final class AudioRendererAudit {
             ftEvent(track, 0x11, 0, 0x30, 0, 0x3F, 0xFF);
         }
         ftEvent(track, 0x12, 0, 0, 4, 0x80, 0, 0, 0);
+        for (int[] edit : edits) ftEvent(track, edit);
         track.write(new byte[] {0, 15, (byte)(auxiliary ? 20 : 16), 0, (byte)0xFF, (byte)0xDF, 0});
         return trackFile(bytes.toByteArray());
     }

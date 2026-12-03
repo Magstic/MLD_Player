@@ -91,10 +91,23 @@ final class FtSynthRenderer {
         AudioPlaybackSource.mixFinishedVoices(rendered, buses, start, end, firstVoiceMicros);
         for (Voice voice : active) {
             long first = Math.max(start, voice.frame);
-            long last = Math.min(end, voice.frame + voice.length / 2);
+            long last = Math.min(end, voice.frame + voice.frameCount);
             if (first < last && voice.micros >= firstVoiceMicros)
-                AudioPlaybackSource.mixSynth(buses, voice.buffer, voice.route, (int)(first - voice.frame),
+                mixFrames(buses, voice.buffer, voice.route, (int)(first - voice.frame),
                         (int)(first - start), (int)(last - first));
+        }
+    }
+
+    // Store two signed 16-bit samples per stereo frame and restore the FT bus scale during mixing.
+    private static void mixFrames(MfiAudioMixer.Buses buses, int[] frames, int route,
+            int sourceIndex, int targetIndex, int count) {
+        int stored = Math.min(count, Math.max(0, frames.length - sourceIndex));
+        for (int i = 0; i < stored; i++) {
+            int stereo = frames[sourceIndex + i];
+            buses.add(targetIndex + i, route, ((short)stereo) << 7, (stereo >> 16) << 7);
+        }
+        for (int i = stored; i < count; i++) {
+            buses.add(targetIndex + i, route, 0, 0);
         }
     }
 
@@ -229,7 +242,10 @@ final class FtSynthRenderer {
                         int id = edit.value(1);
                         tone.sourceWave = id < waves.length && waves[id] != null ? id : -1;
                         tone.preset = null;
-                        if (tone.sourceWave >= 0) tone.patch.first = waves[id];
+                        if (tone.sourceWave >= 0) {
+                            tone.patch.first = tone.patch.first.withSamples(waves[id]);
+                            tone.patch.fixedKey = -1;
+                        }
                     } else {
                         tone.sourceWave = -1;
                         tone.preset = FtPresetBank.bundled().lookup(edit.value(1), edit.value(2), edit.value(3));
@@ -563,8 +579,8 @@ final class FtSynthRenderer {
         int modulation;
         boolean held;
         boolean released;
-        int[] buffer = new int[BLOCK * 2];
-        int length;
+        int[] buffer = new int[BLOCK];
+        int frameCount;
 
         Voice(long frame, long micros, int channel, int key, int velocity, boolean percussion,
                 int tone, Lane lane, FtSynthVoice synth, int route) {
@@ -588,11 +604,11 @@ final class FtSynthRenderer {
         }
 
         void discardBefore(long start) {
-            int skip = 2 * (int)Math.min(length / 2, Math.max(0, start - frame));
+            int skip = (int)Math.min(frameCount, Math.max(0, start - frame));
             if (skip == 0) return;
-            System.arraycopy(buffer, skip, buffer, 0, length - skip);
-            frame += skip / 2;
-            length -= skip;
+            System.arraycopy(buffer, skip, buffer, 0, frameCount - skip);
+            frame += skip;
+            frameCount -= skip;
         }
 
         void renderBlock(long blockFrame, long discardBefore) {
@@ -600,18 +616,35 @@ final class FtSynthRenderer {
                 for (int i = 0; i < BLOCK; i++) synth.nextFrame((i + 120) & (BLOCK - 1));
                 return;
             }
-            if (length == 0) frame = blockFrame;
-            int size = length + BLOCK * 2;
+            if (frameCount == 0) frame = blockFrame;
+            int size = frameCount + BLOCK;
             if (size > buffer.length) buffer = Arrays.copyOf(buffer, Math.max(size, buffer.length * 2));
             for (int i = 0; i < BLOCK; i++) {
-                long pcm = synth.nextFrame((i + 120) & (BLOCK - 1));
-                buffer[length++] = (int)pcm;
-                buffer[length++] = (int)(pcm >> 32);
+                buffer[frameCount++] = synth.nextFrame((i + 120) & (BLOCK - 1));
             }
         }
 
         AudioPlaybackSource.Voice freeze() {
-            return new AudioPlaybackSource.SynthVoice(micros, frame, BLOCK, buffer, length, route);
+            // Keep the full release length in the schedule. Trailing zero samples need no storage.
+            int stored = frameCount;
+            while (stored > 0 && buffer[stored - 1] == 0) stored--;
+            return new RenderedVoice(micros, frame, frameCount, Arrays.copyOf(buffer, stored), route);
+        }
+    }
+
+    private static final class RenderedVoice extends AudioPlaybackSource.Voice {
+        private final int[] frames;
+        private final int route;
+
+        RenderedVoice(long micros, long frame, int frameCount, int[] frames, int route) {
+            super(micros, frame, frameCount, BLOCK);
+            this.frames = frames;
+            this.route = route;
+        }
+
+        @Override
+        void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
+            mixFrames(buses, frames, route, sourceIndex, targetIndex, count);
         }
     }
 }

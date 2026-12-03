@@ -937,9 +937,15 @@ The FT `11` body contains a patch slot, a parameter command, a reserved byte, an
 | `30` | set patch level |
 | `40` | set amplitude envelope |
 | `50..55` | set filter envelope, mode, cutoff, resonance, envelope depth, and key tracking |
-| `60..64` | set LFO shape, pitch depth, rate, delay, and amplitude depth |
+| `60..64` | set LFO shape, rate, pitch depth, amplitude depth, and delay |
 
 The complete parameter block contains the operands for `10`, `11`, `20`, `21`, `30`, `40`, `50..55`, and `60..64` in that order. Presets select a region by note range and supply the oscillator tables and synthesis parameters for that region.
+
+Selecting an uploaded waveform keeps the first oscillator's root key, tuning step, and mode. It clears the patch's fixed start key.
+
+LFO delay is measured in groups of 24 synthesis blocks. Each block lasts 4 ms. Channel modulation adds one quarter of its signed value to the LFO pitch depth.
+
+A fixed patch key applies at note start. A subsequent pitch bend uses the incoming note key. The adjusted key wraps to a byte and is clamped to a minimum of 21 as an unsigned value. The oscillators and filter key tracking read that byte as signed.
 
 For FT `40`, offsets count from the forwarded command byte. Byte `1` low2 selects one of four auxiliary slots. Bit `6` releases the previous voice and clears its queued actions. Bit `7` enables the slot. Bytes `2..3` give the BE16 delay. Byte `4` bit `7` enables the patch override with the mode in low3, the bank in byte `5` low6 and the program in byte `6` low6.
 
