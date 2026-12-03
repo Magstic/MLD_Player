@@ -4,33 +4,33 @@ import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Dimension;
-import java.awt.EventQueue;
+import java.awt.Component;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.MouseEvent;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
 import java.util.function.DoubleConsumer;
 
+import javax.swing.BorderFactory;
+import javax.swing.DefaultListCellRenderer;
+import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JList;
 import javax.swing.JSlider;
 import javax.swing.ListModel;
+import javax.swing.UIManager;
+import javax.swing.border.Border;
 import javax.swing.SwingUtilities;
-import javax.swing.event.MouseInputAdapter;
 import javax.swing.plaf.basic.BasicSliderUI;
 
-/** Reusable custom widgets and painting details for the Swing view. */
 final class SwingPlayerWidgets {
-    private static final Color PLAYLIST_HINT_COLOR = new Color(140, 140, 140);
-    private static final Color PROGRESS_BG_COLOR = new Color(220, 220, 220);
-    private static final Color PROGRESS_FG_COLOR = new Color(100, 100, 100);
-    private static final Color BUTTON_BG_COLOR = new Color(230, 230, 230);
-    private static final Color BUTTON_FG_COLOR = new Color(80, 80, 80);
-    private static final Color BUTTON_HOVER_COLOR = new Color(210, 210, 210);
     private static final String[] FONT_FALLBACKS = {
         "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "WenQuanYi Micro Hei",
         "Arial Unicode MS", "SansSerif"
@@ -49,12 +49,58 @@ final class SwingPlayerWidgets {
         return new Font(Font.SANS_SERIF, style, size);
     }
 
+    static Color mix(Color base, Color tint, float amount) {
+        return new Color(Math.round(base.getRed() + (tint.getRed() - base.getRed()) * amount),
+                Math.round(base.getGreen() + (tint.getGreen() - base.getGreen()) * amount),
+                Math.round(base.getBlue() + (tint.getBlue() - base.getBlue()) * amount));
+    }
+
+    static Border listBorder() {
+        return BorderFactory.createLineBorder(mix(UIManager.getColor("List.background"),
+                UIManager.getColor("List.foreground"), 0.22f));
+    }
+
+    static final class CassetteIcon implements Icon {
+        public int getIconWidth() { return 84; }
+        public int getIconHeight() { return 56; }
+
+        @Override
+        public void paintIcon(Component component, Graphics graphics, int x, int y) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.translate(x, y);
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            Color ink = component.getForeground();
+            Color paper = UIManager.getColor("List.background");
+            g.setColor(mix(paper, ink, 0.12f));
+            g.fillRoundRect(2, 3, 79, 49, 8, 8);
+            g.setColor(ink);
+            g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.drawRoundRect(2, 3, 79, 49, 8, 8);
+            g.setColor(paper);
+            g.fillRoundRect(12, 13, 59, 21, 18, 18);
+            g.setColor(ink);
+            g.drawRoundRect(12, 13, 59, 21, 18, 18);
+            g.drawOval(18, 18, 11, 11);
+            g.drawOval(54, 18, 11, 11);
+            g.drawLine(35, 23, 47, 23);
+            g.drawPolyline(new int[] {16, 22, 61, 67}, new int[] {51, 41, 41, 51}, 4);
+            g.dispose();
+        }
+    }
+
     static final class PathList extends JList<Path> {
         private static final long serialVersionUID = 1L;
 
         PathList(ListModel<Path> paths) {
             super(paths);
             setToolTipText("");
+            DefaultListCellRenderer renderer = new DefaultListCellRenderer();
+            Border padding = BorderFactory.createEmptyBorder(6, 10, 6, 10);
+            setCellRenderer((list, path, index, selected, focus) -> {
+                renderer.getListCellRendererComponent(list, path.getFileName(), index, selected, focus);
+                renderer.setBorder(padding);
+                return renderer;
+            });
         }
 
         @Override
@@ -66,43 +112,41 @@ final class SwingPlayerWidgets {
         }
     }
 
-static final class PlayButton extends JButton {
+static final class PlayButton extends ControlButton {
     private static final long serialVersionUID = 1L;
 
     private boolean playing;
     private boolean paused;
-    private final int size;
 
     PlayButton(int size) {
-        this.size = size;
+        super("Play");
         setPreferredSize(new Dimension(size, size));
         setMinimumSize(new Dimension(size, size));
         setMaximumSize(new Dimension(size, size));
-        setFocusPainted(false);
-        setBorderPainted(false);
-        setContentAreaFilled(false);
-        setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
     }
 
     void setPlaying(boolean playing) {
         this.playing = playing;
+        updateDescription();
         repaint();
     }
 
     void setPaused(boolean paused) {
         this.paused = paused;
+        updateDescription();
         repaint();
     }
 
+    private void updateDescription() {
+        String action = playing && !paused ? "Pause" : "Play";
+        setDescription(action);
+    }
+
     @Override
-    protected void paintComponent(Graphics g) {
-        Graphics2D g2d = (Graphics2D) g.create();
-        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g2d.setColor(getModel().isRollover() ? BUTTON_HOVER_COLOR : BUTTON_BG_COLOR);
-        g2d.fillOval(0, 0, size, size);
-        g2d.setColor(BUTTON_FG_COLOR);
+    protected void paintIcon(Graphics2D g2d) {
+        int size = ICON_SIZE;
         if (!playing || paused) {
-            int margin = size / 4;
+            int margin = size / 5;
             g2d.fillPolygon(
                     new int[] {margin + 2, margin + 2, size - margin + 2},
                     new int[] {margin, size - margin, size / 2},
@@ -114,20 +158,34 @@ static final class PlayButton extends JButton {
             g2d.fillRoundRect(margin, (size - barHeight) / 2, barWidth, barHeight, 2, 2);
             g2d.fillRoundRect(margin + barWidth * 2, (size - barHeight) / 2, barWidth, barHeight, 2, 2);
         }
-        g2d.dispose();
     }
 }
 
 abstract static class ControlButton extends JButton {
     private static final long serialVersionUID = 1L;
+    static final int ICON_SIZE = 32;
 
     ControlButton(String description) {
-        setPreferredSize(new Dimension(32, 32));
-        setMinimumSize(new Dimension(32, 32));
-        setMaximumSize(new Dimension(32, 32));
-        setFocusPainted(false);
-        setBorderPainted(false);
-        setContentAreaFilled(false);
+        setMargin(new Insets(1, 2, 1, 2));
+        setPreferredSize(new Dimension(ICON_SIZE + 8, ICON_SIZE + 8));
+        Icon icon = new Icon() {
+            @Override public int getIconWidth() { return ICON_SIZE; }
+            @Override public int getIconHeight() { return ICON_SIZE; }
+
+            @Override
+            public void paintIcon(Component component, Graphics g, int x, int y) {
+                // 使用獨立畫筆，避免圖示設定影響其他元件。
+                Graphics2D g2d = (Graphics2D) g.create();
+                g2d.translate(x, y);
+                g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2d.setColor(isEnabled() ? getForeground() : UIManager.getColor("Label.disabledForeground"));
+                g2d.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                ControlButton.this.paintIcon(g2d);
+                g2d.dispose();
+            }
+        };
+        setIcon(icon);
+        setDisabledIcon(icon);
         setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         setDescription(description);
     }
@@ -135,20 +193,6 @@ abstract static class ControlButton extends JButton {
     final void setDescription(String description) {
         setToolTipText(description);
         getAccessibleContext().setAccessibleName(description);
-    }
-
-    @Override
-    protected final void paintComponent(Graphics g) {
-        Graphics2D g2d = (Graphics2D) g.create();
-        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        if (isEnabled() && getModel().isRollover()) {
-            g2d.setColor(BUTTON_HOVER_COLOR);
-            g2d.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
-        }
-        g2d.setColor(isEnabled() ? BUTTON_FG_COLOR : PLAYLIST_HINT_COLOR);
-        g2d.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-        paintIcon(g2d);
-        g2d.dispose();
     }
 
     protected abstract void paintIcon(Graphics2D graphics);
@@ -172,9 +216,9 @@ static final class LoopButton extends ControlButton {
     @Override
     protected void paintIcon(Graphics2D g2d) {
         int left = 6;
-        int right = getWidth() - 6;
+        int right = ICON_SIZE - 6;
         int top = 9;
-        int bottom = getHeight() - 9;
+        int bottom = ICON_SIZE - 9;
         g2d.drawLine(left + 3, top, right - 3, top);
         g2d.drawLine(right - 2, top + 3, right - 2, bottom - 3);
         g2d.drawLine(right - 3, bottom, left + 3, bottom);
@@ -184,8 +228,8 @@ static final class LoopButton extends ControlButton {
         if (mode == PlaylistState.LoopMode.SINGLE_TRACK) {
             g2d.setFont(findFont(Font.BOLD, 10));
             String one = "1";
-            int x = (getWidth() - g2d.getFontMetrics().stringWidth(one)) / 2;
-            int y = (getHeight() + g2d.getFontMetrics().getAscent() - g2d.getFontMetrics().getDescent()) / 2;
+            int x = (ICON_SIZE - g2d.getFontMetrics().stringWidth(one)) / 2;
+            int y = (ICON_SIZE + g2d.getFontMetrics().getAscent() - g2d.getFontMetrics().getDescent()) / 2;
             g2d.drawString(one, x, y);
         }
     }
@@ -195,14 +239,11 @@ static final class ConvertButton extends ControlButton {
     private static final long serialVersionUID = 1L;
 
     ConvertButton() {
-        super("Convert MLD / MIDI");
+        super("Converter");
     }
 
     @Override
     protected void paintIcon(Graphics2D g2d) {
-        if (isFocusOwner()) {
-            g2d.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 8, 8);
-        }
         g2d.drawPolyline(new int[] {5, 5, 21, 27, 27}, new int[] {24, 4, 4, 10, 18}, 5);
         g2d.drawPolyline(new int[] {21, 21, 27}, new int[] {4, 10, 10}, 3);
         g2d.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 8));
@@ -218,14 +259,11 @@ static final class ToneLibraryButton extends ControlButton {
     private static final long serialVersionUID = 1L;
 
     ToneLibraryButton() {
-        super("Tone Library");
+        super("SoundFonts");
     }
 
     @Override
     protected void paintIcon(Graphics2D g2d) {
-        if (isFocusOwner()) {
-            g2d.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 8, 8);
-        }
         g2d.drawRoundRect(6, 13, 20, 13, 3, 3);
         for (int x = 11; x <= 21; x += 5) {
             g2d.drawLine(x, 19, x, 25);
@@ -256,7 +294,7 @@ static final class VolumeIcon extends JComponent {
     protected void paintComponent(Graphics g) {
         Graphics2D g2d = (Graphics2D) g.create();
         g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g2d.setColor(BUTTON_FG_COLOR);
+        g2d.setColor(UIManager.getColor("Label.foreground"));
         g2d.setStroke(new BasicStroke(1.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         g2d.fillPolygon(new int[] {3, 7, 12, 12, 7, 3}, new int[] {9, 9, 5, 19, 15, 15}, 6);
         if (volume == 0) {
@@ -272,7 +310,7 @@ static final class VolumeIcon extends JComponent {
     }
 }
 
-static final class MinimalSliderUI extends BasicSliderUI {
+static class MinimalSliderUI extends BasicSliderUI {
     MinimalSliderUI(JSlider slider) {
         super(slider);
     }
@@ -290,9 +328,11 @@ static final class MinimalSliderUI extends BasicSliderUI {
             @Override
             public void mousePressed(MouseEvent event) {
                 if (!SwingUtilities.isLeftMouseButton(event) || !slider.isEnabled()) return;
+                calculateGeometry();
                 if (slider.isRequestFocusEnabled()) slider.requestFocusInWindow();
                 slider.setValueIsAdjusting(true);
                 if (thumbRect.contains(event.getPoint())) {
+                    // 保留按住滑塊的位置，避免開始拖曳時突然跳動。
                     offset = event.getX() - thumbRect.x;
                 } else {
                     slider.setValue(valueForXPosition(event.getX()));
@@ -310,7 +350,10 @@ static final class MinimalSliderUI extends BasicSliderUI {
 
             @Override
             public void mouseReleased(MouseEvent event) {
-                if (dragging) slider.setValueIsAdjusting(false);
+                if (dragging) {
+                    mouseDragged(event);
+                    slider.setValueIsAdjusting(false);
+                }
                 dragging = false;
                 offset = 0;
             }
@@ -325,9 +368,10 @@ static final class MinimalSliderUI extends BasicSliderUI {
         int startX = trackRect.x;
         int endX = trackRect.x + trackRect.width;
         int thumbX = thumbRect.x + thumbRect.width / 2;
-        g2d.setColor(PROGRESS_BG_COLOR);
+        Color ink = UIManager.getColor("Label.foreground");
+        g2d.setColor(mix(UIManager.getColor("Panel.background"), ink, 0.3f));
         g2d.fillRoundRect(startX, centerY - 2, endX - startX, 4, 4, 4);
-        g2d.setColor(PROGRESS_FG_COLOR);
+        g2d.setColor(ink);
         if (slider.getComponentOrientation().isLeftToRight()) {
             g2d.fillRoundRect(startX, centerY - 2, Math.max(0, thumbX - startX), 4, 4, 4);
         } else {
@@ -338,134 +382,85 @@ static final class MinimalSliderUI extends BasicSliderUI {
 
     @Override
     public void paintThumb(Graphics g) {
+        if (!slider.isEnabled()) return;
         Graphics2D g2d = (Graphics2D) g.create();
         g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         Rectangle thumb = thumbRect;
-        g2d.setColor(BUTTON_FG_COLOR);
+        g2d.setColor(UIManager.getColor("Label.foreground"));
         g2d.fillOval(thumb.x, thumb.y, thumb.width, thumb.height);
         g2d.dispose();
     }
 }
 
-static final class ProgressBar extends JComponent {
+static final class ProgressBar extends JSlider {
     private static final long serialVersionUID = 1L;
-    private static final int THUMB_SIZE = 12;
 
-    private int maximum = 100;
-    private int value;
-    private boolean seekEnabled;
     private boolean dragging;
-    private volatile boolean indeterminate;
-    private volatile float animationOffset;
-    private transient Thread animationThread;
+    private boolean updatingPlayback;
+    private List<Double> loopMarkers = Collections.emptyList();
 
-    ProgressBar(Runnable beginSeek, DoubleConsumer seek) {
+    ProgressBar(Runnable beginSeek, DoubleConsumer preview, DoubleConsumer seek) {
+        super(0, 1000, 0);
+        setUI(new MinimalSliderUI(this) {
+            @Override
+            public void paintTrack(Graphics g) {
+                super.paintTrack(g);
+                if (loopMarkers.isEmpty() || trackRect.width < 4) return;
+                Graphics2D dots = (Graphics2D) g.create();
+                dots.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int top = trackRect.y + trackRect.height / 2 - 2;
+                Color played = UIManager.getColor("Panel.background");
+                Color upcoming = UIManager.getColor("Label.foreground");
+                for (double fraction : loopMarkers) {
+                    int value = (int) Math.round(fraction * slider.getMaximum());
+                    int left = Math.max(trackRect.x, Math.min(xPositionForValue(value) - 2,
+                            trackRect.x + trackRect.width - 4));
+                    dots.setColor(value <= slider.getValue() ? played : upcoming);
+                    dots.fillOval(left, top, 4, 4);
+                }
+                dots.dispose();
+            }
+        });
         setPreferredSize(new Dimension(1, 20));
-        setMaximumSize(new Dimension(Integer.MAX_VALUE, 20));
-        setMinimumSize(new Dimension(50, 20));
-        MouseInputAdapter scrub = new MouseInputAdapter() {
-            @Override
-            public void mousePressed(MouseEvent event) {
-                if (!seekEnabled || indeterminate || !SwingUtilities.isLeftMouseButton(event)) return;
+        getAccessibleContext().setAccessibleName("Playback position");
+        setSeekEnabled(false);
+        addChangeListener(event -> {
+            if (!isEnabled() || updatingPlayback) return;
+            double fraction = (double) getValue() / getMaximum();
+            if (getValueIsAdjusting()) {
+                if (!dragging) beginSeek.run();
                 dragging = true;
-                beginSeek.run();
-                updateDrag(event.getX());
-            }
-
-            @Override
-            public void mouseDragged(MouseEvent event) {
-                if (dragging) updateDrag(event.getX());
-            }
-
-            @Override
-            public void mouseReleased(MouseEvent event) {
-                if (!dragging || !SwingUtilities.isLeftMouseButton(event)) return;
-                updateDrag(event.getX());
+                preview.accept(fraction);
+            } else {
                 dragging = false;
-                seek.accept((double) value / maximum);
+                seek.accept(fraction);
             }
-        };
-        addMouseListener(scrub);
-        addMouseMotionListener(scrub);
+        });
     }
 
     void setSeekEnabled(boolean enabled) {
-        seekEnabled = enabled;
-        dragging = false;
-        setCursor(Cursor.getPredefinedCursor(enabled ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
-        repaint();
-    }
-
-    private void updateDrag(int x) {
-        int left = THUMB_SIZE / 2;
-        int width = Math.max(1, getWidth() - THUMB_SIZE);
-        value = (int) Math.round((double) Math.max(0, Math.min(x - left, width)) * maximum / width);
-        repaint();
-    }
-
-    void setMaximum(int max) {
-        maximum = max;
-        repaint();
-    }
-
-    void setValue(int val) {
-        if (dragging) return;
-        value = Math.max(0, Math.min(val, maximum));
-        repaint();
-    }
-
-    void setIndeterminate(boolean indeterminate) {
-        if (this.indeterminate == indeterminate) return;
-        this.indeterminate = indeterminate;
-        if (indeterminate) {
+        setEnabled(enabled);
+        if (!enabled) {
             dragging = false;
-            startAnimation();
+            setValueIsAdjusting(false);
         }
+        setCursor(Cursor.getPredefinedCursor(enabled ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
+    }
+
+    void setLoopMarkers(List<Double> markers) {
+        loopMarkers = markers;
         repaint();
     }
 
-    private synchronized void startAnimation() {
-        if (animationThread != null && animationThread.isAlive()) return;
-        animationThread = new Thread(() -> {
-            while (indeterminate) {
-                animationOffset += 0.05f;
-                if (animationOffset > 1) animationOffset = 0;
-                EventQueue.invokeLater(this::repaint);
-                try {
-                    Thread.sleep(40L);
-                } catch (InterruptedException e) {
-                    break;
-                }
-            }
-        }, "mld-player-progress-animation");
-        animationThread.setDaemon(true);
-        animationThread.start();
-    }
-
-    @Override
-    protected void paintComponent(Graphics g) {
-        Graphics2D g2d = (Graphics2D) g.create();
-        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        int left = THUMB_SIZE / 2;
-        int w = Math.max(0, getWidth() - THUMB_SIZE);
-        int h = 6;
-        int y = (getHeight() - h) / 2;
-        g2d.setColor(PROGRESS_BG_COLOR);
-        g2d.fillRoundRect(left, y, w, h, h, h);
-        if (indeterminate) {
-            int barWidth = w / 4;
-            int x = left + (int) ((w - barWidth) * animationOffset);
-            g2d.setColor(PROGRESS_FG_COLOR);
-            g2d.fillRoundRect(x, y, barWidth, h, h, h);
-        } else {
-            int fillWidth = (int) ((long) value * w / maximum);
-            g2d.setColor(PROGRESS_FG_COLOR);
-            g2d.fillRoundRect(left, y, fillWidth, h, h, h);
-            if (seekEnabled) {
-                g2d.fillOval(fillWidth, (getHeight() - THUMB_SIZE) / 2, THUMB_SIZE, THUMB_SIZE);
-            }
+    // 拖曳期間保留使用者選定的位置，並避免將進度更新誤認為跳轉。
+    void setPlaybackValue(int value) {
+        if (dragging) return;
+        updatingPlayback = true;
+        try {
+            setValue(value);
+        } finally {
+            updatingPlayback = false;
         }
-        g2d.dispose();
     }
 }
 }

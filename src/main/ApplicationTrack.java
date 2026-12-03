@@ -18,6 +18,8 @@ final class ApplicationTrack {
     final MidiPlan midi;
     final String title;
     final String copyright;
+    final String versionTag;
+    final String contentTag;
     final long durationMillis;
     final boolean renderableAudio;
 
@@ -29,6 +31,8 @@ final class ApplicationTrack {
             MidiPlan midi,
             String title,
             String copyright,
+            int generation,
+            String contentTag,
             long durationMillis,
             boolean renderableAudio) {
         this.inputPath = inputPath;
@@ -38,6 +42,8 @@ final class ApplicationTrack {
         this.midi = midi;
         this.title = title == null ? "" : title;
         this.copyright = copyright == null ? "" : copyright;
+        this.versionTag = generation == 0 ? "" : "MFi" + generation;
+        this.contentTag = contentTag;
         this.durationMillis = Math.max(0L, durationMillis);
         this.renderableAudio = renderableAudio;
     }

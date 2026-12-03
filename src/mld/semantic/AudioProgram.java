@@ -54,6 +54,13 @@ public final class AudioProgram {
         return Collections.unmodifiableList(new ArrayList<T>(source));
     }
 
+    public boolean hasSampleStarts() {
+        for (AudioAction action : executionActions) {
+            if (action.kind == ActionKind.RESOURCE_START || action.kind == ActionKind.SLOT_START) return true;
+        }
+        return false;
+    }
+
     public enum SourceKind {
         HEADER,
         RESOURCE_7F,

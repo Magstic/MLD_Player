@@ -34,6 +34,7 @@ public final class PlaybackTransportAudit {
         auditFiniteNativeLoopTimeline();
         auditInfiniteNativeLoopTimeline();
         auditNativeLoopProgressRewinds();
+        auditNestedLoopPlayhead();
         auditWholeProgramRepeatTimeline();
         auditPcmLoopFrameMapping();
         auditEvolvingNativeLoopPcmUsesCycleTime();
@@ -149,6 +150,8 @@ public final class PlaybackTransportAudit {
         eqBool("finite DD is semantically materialized", false, program.loop.hasInfiniteLoop());
         eqBool("finite DD transport is linear", false, timeline.hasLoopRegion);
         eq("finite DD native rewinds", 2, program.loop.finiteRewindCount);
+        eqLong("finite right edge seeks past all repeats", timeline.totalDurationMicros,
+                timeline.seekTargetMicros(1.0));
         eqLong("finite DD MIDI stays linear", timeline.baseDurationMicros / 2L,
                 timeline.midiPositionMicros(timeline.baseDurationMicros / 2L));
     }
@@ -160,6 +163,11 @@ public final class PlaybackTransportAudit {
                 new PlaybackContent(midi, null, program), 0);
 
         eqBool("native infinite", true, timeline.infinite);
+        List<Double> markers = timeline.loopMarkerFractions();
+        eq("infinite loop marker count", 2, markers.size());
+        eqLong("infinite loop marker seeks to its start", timeline.loopStartMicros,
+                timeline.seekTargetMicros(markers.get(0)));
+        eqBool("infinite loop end at right edge", true, markers.get(1) == 1.0);
         long halfLoop = timeline.loopBodyMicros / 2L;
         eqLong("native infinite intro source", timeline.loopStartMicros - 1L,
                 timeline.midiPositionMicros(timeline.loopStartMicros - 1L));
@@ -187,8 +195,14 @@ public final class PlaybackTransportAudit {
             fail("finite DD progress rewind", "progress did not jump back at parser rewind");
         }
         long afterRewind = finiteProgram.timing.rawTickToMicros(20);
-        eqLong("finite DD slider addresses executed time", afterRewind,
-                finite.seekTargetMicros(finite.progress(afterRewind, false).seekFraction));
+        List<Double> finiteMarkers = finite.loopMarkerFractions();
+        eq("finite loop marker count", 2, finiteMarkers.size());
+        eqLong("finite loop start marker", finiteProgram.timing.rawTickToMicros(10),
+                finite.seekTargetMicros(finiteMarkers.get(0)));
+        eqLong("finite loop end seeks to the continuation", finiteProgram.timing.rawTickToMicros(30),
+                finite.seekTargetMicros(finiteMarkers.get(1)));
+        eqLong("finite DD slider seeks to the first traversal", finiteProgram.timing.rawTickToMicros(10),
+                finite.seekTargetMicros(finite.progress(afterRewind, false).fraction));
 
         NativeProgram infiniteProgram = infiniteLoopProgram(false);
         MidiPlan infiniteMidi = new MidiProjector().project(infiniteProgram);
@@ -201,7 +215,7 @@ public final class PlaybackTransportAudit {
         }
         eqLong("infinite DD slider maps the repeated phase to the first traversal",
                 infinite.loopStartMicros, infinite.seekTargetMicros(
-                        infinite.progress(infinite.loopEndMicros, false).seekFraction));
+                        infinite.progress(infinite.loopEndMicros, false).fraction));
         eqLong("infinite DD right edge stays inside the seek range",
                 infinite.loopEndMicros - 1L, infinite.seekTargetMicros(1.0));
     }
@@ -218,7 +232,34 @@ public final class PlaybackTransportAudit {
 
         TransportTimeline infinite = TransportTimeline.from(content, -1);
         eqBool("whole infinite", true, infinite.infinite);
+        eqBool("player repeat has no file loop markers", true, infinite.loopMarkerFractions().isEmpty());
         eqLong("whole infinite source", 7L, infinite.midiPositionMicros(base + 7L));
+    }
+
+    private static void auditNestedLoopPlayhead() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(system(0, 10, 0xDD, 0x00));
+        events.add(system(1, 20, 0xDD, 0x40));
+        events.add(system(2, 25, 0xC3, 60));
+        events.add(system(3, 30, 0xDD, 0x45));
+        events.add(system(4, 40, 0xDD, 0x05));
+        events.add(system(5, 50, 0xB3, 0x22));
+        NativeProgram program = compile(events, 50);
+        TransportTimeline timeline = TransportTimeline.from(
+                new PlaybackContent(new MidiProjector().project(program), null, program), -1);
+        List<Double> markers = timeline.loopMarkerFractions();
+        eq("two nested regions have four score markers", 4, markers.size());
+        int[] boundaries = {30, 50, 70};
+        int[] destinations = {1, 0, 1};
+        for (int i = 0; i < boundaries.length; i++) {
+            long boundary = program.timing.rawTickToMicros(boundaries[i]);
+            PlaybackMonitor.Progress at = timeline.progress(boundary, false);
+            eqBool("nested rewind lands on its own marker", true, at.fraction == markers.get(destinations[i]));
+            eqBool("clock rewinds with the thumb", true, timeline.progress(boundary - 1, false).position > at.position);
+        }
+        long outro = program.timing.rawTickToMicros(95);
+        eqLong("seek beyond both loops reaches the outro", outro,
+                timeline.seekTargetMicros(timeline.progress(outro, false).fraction));
     }
 
     private static void auditPcmLoopFrameMapping() throws Exception {

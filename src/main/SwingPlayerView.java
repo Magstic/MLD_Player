@@ -4,13 +4,16 @@ import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
+import java.awt.FlowLayout;
+import java.awt.Toolkit;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
-import java.awt.GridLayout;
+import java.awt.event.KeyEvent;
 import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.datatransfer.DataFlavor;
@@ -29,7 +32,10 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
+import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.KeyStroke;
+import javax.swing.UIManager;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -37,6 +43,7 @@ import javax.swing.JList;
 import javax.swing.JTextField;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JSlider;
 import javax.swing.ListCellRenderer;
@@ -50,10 +57,10 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 
 import playback.MidiOutput;
 
-/** Swing widget construction and presentation only. */
 final class SwingPlayerView {
     interface Listener {
         void onPlayRequested();
+        void onAddFilesRequested();
         void onSeekDragStarted();
         void onSeekRequested(double fraction);
         void onLoopModeToggleRequested();
@@ -65,24 +72,9 @@ final class SwingPlayerView {
         void onWindowClosing();
     }
 
-    private static final Color BACKGROUND_COLOR = new Color(245, 245, 245);
-    private static final Color DIVIDER_COLOR = new Color(200, 200, 200);
-    private static final Color TITLE_COLOR = new Color(60, 60, 60);
-    private static final Color COPYRIGHT_COLOR = new Color(100, 100, 100);
-    private static final Color PLAYLIST_SURFACE_COLOR = new Color(252, 252, 252);
-    private static final Color PLAYLIST_HEADER_COLOR = new Color(88, 88, 88);
-    private static final Color PLAYLIST_HINT_COLOR = new Color(140, 140, 140);
-    private static final Color PLAYLIST_ROW_COLOR = new Color(250, 250, 250);
-    private static final Color PLAYLIST_ROW_SELECTED_COLOR = new Color(238, 238, 238);
-    private static final Color PLAYLIST_ROW_ACTIVE_COLOR = new Color(228, 232, 236);
-    private static final Color PLAYLIST_BORDER_COLOR = new Color(220, 220, 220);
-    private static final Color PLAYLIST_SUBTEXT_COLOR = new Color(132, 132, 132);
-    private static final int WINDOW_WIDTH = 600;
-    private static final int WINDOW_HEIGHT = 600;
-    private static final int PLAYER_HEIGHT = 154;
-    private static final int CONTROL_BAR_HEIGHT = 52;
-    private static final int LEFT_PANEL_WIDTH = 100;
-    private static final int BUTTON_SIZE = 64;
+    private static final Color SURFACE = UIManager.getColor("List.background");
+    private static final Color INK = UIManager.getColor("List.foreground");
+    private static final Color MUTED = SwingPlayerWidgets.mix(INK, SURFACE, 0.32f);
 
     private final Listener listener;
     private final int initialVolume;
@@ -90,7 +82,14 @@ final class SwingPlayerView {
     private SwingPlayerWidgets.PlayButton playButton;
     private JLabel titleLabel;
     private JLabel copyrightLabel;
+    private JLabel positionLabel;
+    private JLabel durationLabel;
+    private long positionSeconds = -1;
+    private long totalSeconds = -1;
     private SwingPlayerWidgets.ProgressBar progressBar;
+    private final CardLayout timelineCards = new CardLayout();
+    private final JPanel timelineControl = new JPanel(timelineCards);
+    private final JProgressBar loadingBar = new JProgressBar();
     private JLabel playlistCountLabel;
     private SwingPlayerWidgets.LoopButton loopButton;
     private JList<PlaylistState.Entry> playlistList;
@@ -155,6 +154,7 @@ final class SwingPlayerView {
         return playlistList.getSelectedValue();
     }
 
+    // 搜尋會改變列的位置，因此依曲目尋找並捲動到該列。
     void selectPlaylistEntry(PlaylistState.Entry entry) {
         if (entry == null) {
             playlistList.clearSelection();
@@ -187,28 +187,32 @@ final class SwingPlayerView {
     }
 
     void setLoading(boolean loading) {
-        progressBar.setIndeterminate(loading);
+        loadingBar.setIndeterminate(loading);
+        timelineCards.show(timelineControl, loading ? "loading" : "position");
         playButton.setEnabled(!loading);
         if (loading) {
-            titleLabel.setText("Loading...");
+            showTrackInfo("Loading…", "");
+            showTime(0, 0);
         }
     }
 
     void showTrack(ApplicationTrack track) {
-        titleLabel.setText(track.displayTitle());
-        copyrightLabel.setText(track.displayCopyright());
-        progressBar.setValue(0);
+        // 清除上一首的迴圈標記，待新曲目準備完成後再顯示。
+        setLoopMarkers(java.util.Collections.emptyList());
+        showTrackInfo(track.displayTitle(), track.copyright);
+        showTime(0, track.durationMillis / 1000);
+        progressBar.setPlaybackValue(0);
     }
 
     void showLoadFailure() {
-        titleLabel.setText("Failed to Load");
-        copyrightLabel.setText("Unknown Artist");
-        progressBar.setValue(0);
-        progressBar.setIndeterminate(false);
+        setLoopMarkers(java.util.Collections.emptyList());
+        showTrackInfo("Failed to load", "");
+        showTime(0, 0);
+        progressBar.setPlaybackValue(0);
     }
 
     void setPlaybackStarted() {
-        progressBar.setValue(0);
+        progressBar.setPlaybackValue(0);
         progressBar.setSeekEnabled(true);
         playButton.setPlaying(true);
         playButton.setPaused(false);
@@ -218,8 +222,42 @@ final class SwingPlayerView {
         playButton.setPaused(paused);
     }
 
-    void setPlaybackProgress(double fraction) {
-        progressBar.setValue((int) Math.round(fraction * 1000.0));
+    void setPlaybackProgress(double fraction, long totalMicros) {
+        progressBar.setPlaybackValue((int) Math.round(fraction * 1000.0));
+        showTime((long) (fraction * totalMicros / 1_000_000), totalMicros / 1_000_000);
+    }
+
+    void setLoopMarkers(List<Double> markers) {
+        progressBar.setLoopMarkers(markers);
+    }
+
+    private void showTrackInfo(String title, String copyright) {
+        titleLabel.setText(title);
+        titleLabel.setToolTipText(title);
+        copyrightLabel.setText(copyright.isEmpty() ? "Unknown Artist" : copyright);
+        copyrightLabel.setToolTipText(copyright.isEmpty() ? null : copyright);
+    }
+
+    private void showTime(long seconds, long total) {
+        if (positionSeconds != seconds) {
+            positionSeconds = seconds;
+            positionLabel.setText(formatTime(seconds));
+        }
+        if (totalSeconds != total) {
+            totalSeconds = total;
+            durationLabel.setText(formatTime(total));
+            // 左右時間欄保持等寬，避免時間位數增加時推動滑軌。
+            Dimension timeSize = durationLabel.getUI().getPreferredSize(durationLabel);
+            positionLabel.setPreferredSize(timeSize);
+            durationLabel.setPreferredSize(timeSize);
+        }
+    }
+
+    static String formatTime(long seconds) {
+        if (seconds >= 3600) {
+            return String.format("%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
+        }
+        return String.format("%d:%02d", seconds / 60, seconds % 60);
     }
 
     void setPlaybackStopped() {
@@ -230,12 +268,13 @@ final class SwingPlayerView {
     }
 
     void setProgressValue(int value) {
-        progressBar.setValue(value);
+        progressBar.setPlaybackValue(value);
+        showTime(totalSeconds * value / 1000, totalSeconds);
     }
 
     void showPlaybackFailure() {
-        progressBar.setValue(0);
-        titleLabel.setText("Playback Failed");
+        progressBar.setPlaybackValue(0);
+        showTrackInfo("Playback failed", "");
     }
 
     void showInformation(String message, String title) {
@@ -258,77 +297,76 @@ final class SwingPlayerView {
         });
 
         JPanel root = new JPanel(new BorderLayout());
-        root.setBackground(BACKGROUND_COLOR);
-        root.setPreferredSize(new Dimension(WINDOW_WIDTH, WINDOW_HEIGHT));
-        JPanel top = new JPanel();
-        top.setOpaque(false);
-        top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
+        root.setPreferredSize(new Dimension(680, 680));
+        root.add(createTransport(), BorderLayout.SOUTH);
+        root.add(createPlaylist(), BorderLayout.CENTER);
+        root.setTransferHandler(playlistContentPanel.getTransferHandler());
+        int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMask();
+        root.registerKeyboardAction(e -> {
+            playlistSearchField.requestFocusInWindow();
+            playlistSearchField.selectAll();
+        }, KeyStroke.getKeyStroke(KeyEvent.VK_F, shortcut), JComponent.WHEN_IN_FOCUSED_WINDOW);
+        root.registerKeyboardAction(e -> listener.onAddFilesRequested(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_O, shortcut), JComponent.WHEN_IN_FOCUSED_WINDOW);
+        updatePlaylistChrome(0, 0);
+        frame.setContentPane(root);
+        frame.pack();
+        frame.setMinimumSize(new Dimension(490, 390));
+        frame.setLocationRelativeTo(null);
+    }
 
-        JPanel playerPanel = new JPanel(new BorderLayout());
-        playerPanel.setBackground(BACKGROUND_COLOR);
-        playerPanel.setBorder(new EmptyBorder(16, 16, 14, 16));
-        playerPanel.setPreferredSize(new Dimension(WINDOW_WIDTH, PLAYER_HEIGHT));
-        playerPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, PLAYER_HEIGHT));
-        JPanel playArea = new JPanel(new GridBagLayout());
-        playArea.setBackground(BACKGROUND_COLOR);
-        playArea.setPreferredSize(new Dimension(LEFT_PANEL_WIDTH, PLAYER_HEIGHT));
-        playArea.setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, DIVIDER_COLOR));
-        playButton = new SwingPlayerWidgets.PlayButton(BUTTON_SIZE);
+    private JPanel createTransport() {
+        JPanel deck = new JPanel(new BorderLayout(0, 14));
+        deck.setBorder(new EmptyBorder(10, 22, 22, 22));
+        JPanel transport = new JPanel(new BorderLayout(14, 0));
+        transport.setOpaque(false);
+        playButton = new SwingPlayerWidgets.PlayButton(50);
+        playButton.setContentAreaFilled(false);
+        playButton.setBorderPainted(false);
         playButton.addActionListener(e -> listener.onPlayRequested());
+        JPanel playArea = new JPanel(new GridBagLayout());
+        playArea.setOpaque(false);
         playArea.add(playButton);
-        playerPanel.add(playArea, BorderLayout.WEST);
+        transport.add(playArea, BorderLayout.WEST);
 
-        JPanel trackInfo = new JPanel();
-        trackInfo.setOpaque(false);
-        trackInfo.setBorder(new EmptyBorder(4, 18, 2, 4));
-        trackInfo.setLayout(new BoxLayout(trackInfo, BoxLayout.Y_AXIS));
-        titleLabel = new JLabel("No Track Loaded");
-        titleLabel.setForeground(TITLE_COLOR);
-        titleLabel.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 28));
-        titleLabel.setAlignmentX(JComponent.LEFT_ALIGNMENT);
-        titleLabel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
-        trackInfo.add(titleLabel);
-        trackInfo.add(Box.createVerticalStrut(14));
-        progressBar = new SwingPlayerWidgets.ProgressBar(
-                listener::onSeekDragStarted, listener::onSeekRequested);
-        progressBar.setMaximum(1000);
-        progressBar.setValue(0);
-        progressBar.setAlignmentX(JComponent.LEFT_ALIGNMENT);
-        trackInfo.add(progressBar);
-        trackInfo.add(Box.createVerticalGlue());
-        copyrightLabel = new JLabel("Unknown Artist");
-        copyrightLabel.setForeground(COPYRIGHT_COLOR);
-        copyrightLabel.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 16));
-        copyrightLabel.setHorizontalAlignment(SwingConstants.RIGHT);
-        copyrightLabel.setAlignmentX(JComponent.LEFT_ALIGNMENT);
-        copyrightLabel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 22));
-        trackInfo.add(copyrightLabel);
-        playerPanel.add(trackInfo, BorderLayout.CENTER);
-        top.add(playerPanel);
+        JPanel metadata = new JPanel(new GridBagLayout());
+        metadata.setOpaque(false);
+        // 上下各留一份間距，曲名與藝術家之間合計 6 px。
+        JPanel lines = new JPanel(new BorderLayout(0, 3));
+        lines.setOpaque(false);
+        titleLabel = new JLabel();
+        titleLabel.setFont(SwingPlayerWidgets.findFont(Font.BOLD, 22));
+        copyrightLabel = new JLabel();
+        copyrightLabel.setBorder(new EmptyBorder(0, 1, 0, 0));
+        copyrightLabel.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 15));
+        showTrackInfo("No track loaded", "");
+        lines.add(titleLabel, BorderLayout.NORTH);
+        lines.add(copyrightLabel, BorderLayout.SOUTH);
+        GridBagConstraints textCell = new GridBagConstraints();
+        textCell.fill = GridBagConstraints.HORIZONTAL;
+        textCell.weightx = 1;
+        metadata.add(lines, textCell);
+        transport.add(metadata, BorderLayout.CENTER);
 
         JPanel controls = new JPanel();
-        controls.setBackground(BACKGROUND_COLOR);
-        controls.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 1, 0, DIVIDER_COLOR),
-                new EmptyBorder(7, 16, 7, 16)));
+        controls.setOpaque(false);
         controls.setLayout(new BoxLayout(controls, BoxLayout.X_AXIS));
-        controls.setPreferredSize(new Dimension(WINDOW_WIDTH, CONTROL_BAR_HEIGHT));
-        controls.setMaximumSize(new Dimension(Integer.MAX_VALUE, CONTROL_BAR_HEIGHT));
         loopButton = new SwingPlayerWidgets.LoopButton();
-        loopButton.setMode(PlaylistState.LoopMode.SINGLE_TRACK);
+        loopButton.setContentAreaFilled(false);
+        loopButton.setBorderPainted(false);
         loopButton.addActionListener(e -> listener.onLoopModeToggleRequested());
         controls.add(loopButton);
-        controls.add(Box.createHorizontalStrut(16));
-
+        controls.add(Box.createHorizontalStrut(8));
         final SwingPlayerWidgets.VolumeIcon volumeIcon = new SwingPlayerWidgets.VolumeIcon(initialVolume);
         controls.add(volumeIcon);
         controls.add(Box.createHorizontalStrut(8));
         final JSlider volumeSlider = new JSlider(0, 127, initialVolume);
-        volumeSlider.setOpaque(false);
         volumeSlider.setUI(new SwingPlayerWidgets.MinimalSliderUI(volumeSlider));
+        volumeSlider.setOpaque(false);
         volumeSlider.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        volumeSlider.setPreferredSize(new Dimension(150, 28));
-        volumeSlider.setMaximumSize(new Dimension(170, 28));
+        Dimension volumeSize = new Dimension(92, 24);
+        volumeSlider.setPreferredSize(volumeSize);
+        volumeSlider.setMaximumSize(volumeSize);
         volumeSlider.getAccessibleContext().setAccessibleName("Master volume");
         volumeSlider.addChangeListener(e -> {
             int value = volumeSlider.getValue();
@@ -339,36 +377,70 @@ final class SwingPlayerView {
         volumeSlider.setToolTipText("Master volume "
                 + Math.round(initialVolume * 100f / 127f) + "%");
         controls.add(volumeSlider);
-        controls.add(Box.createHorizontalGlue());
+        transport.add(controls, BorderLayout.EAST);
+        deck.add(transport, BorderLayout.CENTER);
 
+        JPanel timeline = new JPanel(new BorderLayout(8, 0));
+        timeline.setOpaque(false);
+        positionLabel = timeLabel("Position", SwingConstants.LEFT);
+        durationLabel = timeLabel("Duration", SwingConstants.RIGHT);
+        progressBar = new SwingPlayerWidgets.ProgressBar(
+                listener::onSeekDragStarted,
+                fraction -> showTime((long) (totalSeconds * fraction), totalSeconds),
+                listener::onSeekRequested);
+        timelineControl.add(progressBar, "position");
+        timelineControl.add(loadingBar, "loading");
+        timeline.add(positionLabel, BorderLayout.WEST);
+        timeline.add(timelineControl, BorderLayout.CENTER);
+        timeline.add(durationLabel, BorderLayout.EAST);
+        deck.add(timeline, BorderLayout.SOUTH);
+        showTime(0, 0);
+        return deck;
+    }
+
+    private static JLabel timeLabel(String name, int alignment) {
+        JLabel label = new JLabel("", alignment);
+        label.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 14));
+        // 時間文字上移 1 px，與滑軌對齊。
+        label.setBorder(new EmptyBorder(-1, 0, 3, 0));
+        label.getAccessibleContext().setAccessibleName(name);
+        return label;
+    }
+
+    private JPanel createPlaylist() {
+        JPanel playlistPanel = new JPanel(new BorderLayout(0, 12));
+        playlistPanel.setBorder(new EmptyBorder(20, 20, 14, 20));
+        JPanel header = new JPanel(new BorderLayout(0, 12));
+        JPanel heading = new JPanel(new BorderLayout());
+        FlowLayout captionLayout = new FlowLayout(FlowLayout.LEADING, 0, 0);
+        captionLayout.setAlignOnBaseline(true);
+        JPanel caption = new JPanel(captionLayout);
+        JLabel headerTitle = new JLabel("Playlist");
+        headerTitle.setFont(SwingPlayerWidgets.findFont(Font.BOLD, 24));
+        caption.add(headerTitle);
+        playlistCountLabel = new JLabel();
+        playlistCountLabel.setBorder(new EmptyBorder(0, 10, 0, 0));
+        playlistCountLabel.setForeground(MUTED);
+        caption.add(playlistCountLabel);
+        heading.add(caption, BorderLayout.WEST);
+        JPanel tools = new JPanel(new FlowLayout(FlowLayout.TRAILING, 4, 0));
         SwingPlayerWidgets.ToneLibraryButton toneButton = new SwingPlayerWidgets.ToneLibraryButton();
         toneButton.addActionListener(event -> {
             soundSettings.open();
             listener.onMidiOutputSelected(soundSettings.output());
         });
-        controls.add(toneButton);
-        controls.add(Box.createHorizontalStrut(8));
+        tools.add(toneButton);
 
         SwingPlayerWidgets.ConvertButton convertButton = new SwingPlayerWidgets.ConvertButton();
         convertButton.addActionListener(event -> new ConversionDialog(frame).setVisible(true));
-        controls.add(convertButton);
-        top.add(controls);
-        root.add(top, BorderLayout.NORTH);
+        tools.add(convertButton);
+        heading.add(tools, BorderLayout.EAST);
+        header.add(heading, BorderLayout.NORTH);
 
-        JPanel playlistPanel = new JPanel(new BorderLayout(0, 8));
-        playlistPanel.setBackground(BACKGROUND_COLOR);
-        playlistPanel.setBorder(new EmptyBorder(10, 12, 12, 12));
-        JPanel header = new JPanel(new BorderLayout(12, 0));
-        header.setOpaque(false);
-        JLabel headerTitle = new JLabel("Playlist");
-        headerTitle.setForeground(TITLE_COLOR);
-        headerTitle.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 16));
-        header.add(headerTitle, BorderLayout.WEST);
-
+        JPanel filter = new JPanel(new BorderLayout(10, 0));
         playlistSearchField = new SearchTextField();
-        playlistSearchField.setColumns(18);
-        playlistSearchField.setPreferredSize(new Dimension(210, 32));
-        playlistSearchField.setMaximumSize(new Dimension(240, 32));
+        playlistSearchField.getAccessibleContext().setAccessibleName("Search playlist");
+        playlistSearchField.setPreferredSize(new Dimension(180, 34));
         playlistSearchField.setToolTipText("Search playlist");
         playlistSearchField.getDocument().addDocumentListener(new DocumentListener() {
             @Override
@@ -386,21 +458,29 @@ final class SwingPlayerView {
                 handleSearchFieldChanged();
             }
         });
-        header.add(playlistSearchField, BorderLayout.CENTER);
-
-        playlistCountLabel = new JLabel();
-        playlistCountLabel.setForeground(PLAYLIST_HINT_COLOR);
-        playlistCountLabel.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 12));
-        playlistCountLabel.setHorizontalAlignment(SwingConstants.RIGHT);
-        playlistCountLabel.setBorder(new EmptyBorder(0, 8, 0, 0));
-        header.add(playlistCountLabel, BorderLayout.EAST);
+        filter.add(playlistSearchField, BorderLayout.CENTER);
+        JButton add = new JButton("Add");
+        add.addActionListener(e -> listener.onAddFilesRequested());
+        filter.add(add, BorderLayout.EAST);
+        header.add(filter, BorderLayout.SOUTH);
 
         playlistModel = new DefaultListModel<PlaylistState.Entry>();
-        playlistList = new JList<PlaylistState.Entry>(playlistModel);
+        playlistList = new JList<PlaylistState.Entry>(playlistModel) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public boolean getScrollableTracksViewportWidth() {
+                return true;
+            }
+        };
+        playlistList.setToolTipText("");
         playlistList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        playlistList.setFixedCellHeight(56);
-        playlistList.setBackground(PLAYLIST_SURFACE_COLOR);
-        playlistList.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+        playlistList.getAccessibleContext().setAccessibleName("Playlist");
+        playlistList.registerKeyboardAction(e -> listener.onPlaylistEntryActivated(selectedPlaylistEntry()),
+                KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED);
+        playlistList.setFixedCellHeight(48);
+        playlistList.setBackground(SURFACE);
+        playlistList.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
         playlistList.setCellRenderer(playlistRenderer);
         playlistList.addMouseListener(new MouseAdapter() {
             @Override
@@ -409,6 +489,7 @@ final class SwingPlayerView {
                     return;
                 }
                 int index = playlistList.locationToIndex(event.getPoint());
+                // 雙擊空白處時不播放最接近的曲目。
                 if (index >= 0 && index < playlistModel.size()
                         && playlistList.getCellBounds(index, index) != null
                         && playlistList.getCellBounds(index, index).contains(event.getPoint())) {
@@ -423,81 +504,46 @@ final class SwingPlayerView {
         playlistList.setTransferHandler(transferHandler);
         JScrollPane scrollPane = new JScrollPane(playlistList);
         scrollPane.setBorder(BorderFactory.createEmptyBorder());
-        scrollPane.getViewport().setBackground(PLAYLIST_SURFACE_COLOR);
+        scrollPane.getViewport().setBackground(SURFACE);
+        scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scrollPane.setTransferHandler(transferHandler);
 
-        JPanel emptyState = createPlaylistEmptyState();
+        JPanel emptyState = new JPanel(new GridBagLayout());
+        emptyState.setBackground(SURFACE);
+        JLabel drop = new JLabel("Drop files here", new SwingPlayerWidgets.CassetteIcon(), JLabel.CENTER);
+        drop.setVerticalTextPosition(JLabel.BOTTOM);
+        drop.setHorizontalTextPosition(JLabel.CENTER);
+        drop.setIconTextGap(12);
+        drop.setForeground(MUTED);
+        emptyState.add(drop);
         emptyState.setTransferHandler(transferHandler);
         playlistCardLayout = new CardLayout();
         playlistContentPanel = new JPanel(playlistCardLayout);
-        playlistContentPanel.setBackground(PLAYLIST_SURFACE_COLOR);
-        playlistContentPanel.setBorder(BorderFactory.createLineBorder(PLAYLIST_BORDER_COLOR));
+        playlistContentPanel.setBackground(SURFACE);
+        playlistContentPanel.setBorder(SwingPlayerWidgets.listBorder());
         playlistContentPanel.add(emptyState, "empty");
+        JLabel noMatches = new JLabel("No matching tracks", JLabel.CENTER);
+        noMatches.setForeground(MUTED);
+        playlistContentPanel.add(noMatches, "noMatches");
         playlistContentPanel.add(scrollPane, "list");
         playlistContentPanel.setTransferHandler(transferHandler);
 
         playlistPanel.setTransferHandler(transferHandler);
         playlistPanel.add(header, BorderLayout.NORTH);
         playlistPanel.add(playlistContentPanel, BorderLayout.CENTER);
-        root.setTransferHandler(transferHandler);
-        root.add(playlistPanel, BorderLayout.CENTER);
-
-        updatePlaylistChrome(0, 0);
-        frame.setContentPane(root);
-        frame.pack();
-        frame.setMinimumSize(new Dimension(500, 480));
-        frame.setLocationRelativeTo(null);
+        return playlistPanel;
     }
 
     void updatePlaylistChrome(int visibleCount, int totalCount) {
-        if (playlistCountLabel != null) {
-            if (totalCount <= 0) {
-                playlistCountLabel.setText("0 tracks");
-            } else if (visibleCount == totalCount) {
-                playlistCountLabel.setText(totalCount + (totalCount == 1 ? " track" : " tracks"));
-            } else {
-                playlistCountLabel.setText(visibleCount + " / " + totalCount);
-            }
-        }
-        if (playlistCardLayout != null && playlistContentPanel != null) {
-            playlistCardLayout.show(playlistContentPanel, totalCount == 0 ? "empty" : "list");
-        }
+        playlistCountLabel.setText(visibleCount == totalCount
+                ? totalCount + (totalCount == 1 ? " track" : " tracks")
+                : visibleCount + " / " + totalCount);
+        String card = totalCount == 0 ? "empty" : visibleCount == 0 ? "noMatches" : "list";
+        playlistCardLayout.show(playlistContentPanel, card);
     }
 
     private void handleSearchFieldChanged() {
-        if (playlistSearchField != null) {
-            playlistSearchField.repaint();
-        }
-        if (listener != null && playlistSearchField != null) {
-            listener.onPlaylistSearchChanged(playlistSearchField.getText());
-        }
-    }
-
-    private JPanel createPlaylistEmptyState() {
-        JPanel emptyState = new JPanel(new GridBagLayout());
-        emptyState.setBackground(PLAYLIST_SURFACE_COLOR);
-
-        JPanel lines = new JPanel();
-        lines.setOpaque(false);
-        lines.setLayout(new BoxLayout(lines, BoxLayout.Y_AXIS));
-        lines.add(emptyStateLine("How to Play ?", new Color(112, 112, 112), 19));
-        lines.add(Box.createVerticalStrut(12));
-        lines.add(emptyStateLine("Tap Play to load", PLAYLIST_HINT_COLOR, 16));
-        lines.add(Box.createVerticalStrut(7));
-        lines.add(emptyStateLine("Drag Mld to here", PLAYLIST_HINT_COLOR, 16));
-        lines.add(Box.createVerticalStrut(7));
-        lines.add(emptyStateLine("Drag JAR or Scratchpad", PLAYLIST_HINT_COLOR, 16));
-        emptyState.add(lines);
-        return emptyState;
-    }
-
-    private JLabel emptyStateLine(String text, Color color, int fontSize) {
-        JLabel label = new JLabel(text);
-        label.setForeground(color);
-        label.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, fontSize));
-        label.setAlignmentX(JComponent.CENTER_ALIGNMENT);
-        label.setHorizontalAlignment(SwingConstants.CENTER);
-        return label;
+        listener.onPlaylistSearchChanged(playlistSearchField.getText());
     }
 
     private static final class SearchTextField extends JTextField {
@@ -505,6 +551,8 @@ final class SwingPlayerView {
         private static final int CLEAR_REGION_WIDTH = 26;
 
         SearchTextField() {
+            registerKeyboardAction(e -> setText(""), KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                    JComponent.WHEN_FOCUSED);
             addMouseListener(new MouseAdapter() {
                 @Override
                 public void mouseClicked(MouseEvent event) {
@@ -533,21 +581,29 @@ final class SwingPlayerView {
         @Override
         public Insets getInsets() {
             Insets insets = super.getInsets();
-            int extraRight = hasClearIcon() ? CLEAR_REGION_WIDTH - 4 : 0;
-            return new Insets(insets.top, insets.left, insets.bottom, insets.right + extraRight);
+            return new Insets(insets.top, insets.left + 26, insets.bottom, insets.right + CLEAR_REGION_WIDTH);
         }
 
         @Override
         protected void paintComponent(Graphics graphics) {
             super.paintComponent(graphics);
-            if (!hasClearIcon()) {
-                return;
-            }
             Graphics2D g2d = (Graphics2D) graphics.create();
             g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             Color color = getForeground();
             g2d.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 150));
             g2d.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            int y = getHeight() / 2;
+            int x = super.getInsets().left + 6;
+            g2d.drawOval(x, y - 6, 9, 9);
+            g2d.drawLine(x + 8, y + 2, x + 13, y + 7);
+            if (!hasClearIcon()) {
+                if (getText().isEmpty()) {
+                    g2d.setFont(getFont());
+                    g2d.drawString("Search playlist", getInsets().left, getBaseline(getWidth(), getHeight()));
+                }
+                g2d.dispose();
+                return;
+            }
             int centerX = getWidth() - 13;
             int centerY = getHeight() / 2;
             int radius = 4;
@@ -598,30 +654,75 @@ final class SwingPlayerView {
         return paths;
     }
 
+    /** 共用列元件顯示曲目資料，每次繪製時更新內容，避免沿用上一列的資料。 */
     static final class PlaylistCellRenderer implements ListCellRenderer<PlaylistState.Entry> {
         private final JPanel panel = new JPanel(new BorderLayout(10, 0));
         private final JLabel title = new JLabel();
         private final JLabel duration = new JLabel();
-        private final JLabel subtitle = new JLabel();
+        private final Font normalFont = SwingPlayerWidgets.findFont(Font.PLAIN, 18);
+        private final JLabel versionTag = createVersionTag();
+        private final Font activeFont = normalFont.deriveFont(Font.BOLD);
         private PlaylistState.Entry activeEntry;
 
         PlaylistCellRenderer() {
-            panel.setBorder(new EmptyBorder(8, 12, 8, 12));
-            JPanel textPanel = new JPanel(new GridLayout(2, 1, 0, 2));
-            textPanel.setOpaque(false);
-            title.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 14));
-            subtitle.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 11));
-            subtitle.setForeground(PLAYLIST_SUBTEXT_COLOR);
-            duration.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 12));
-            duration.setForeground(PLAYLIST_SUBTEXT_COLOR);
-            textPanel.add(title);
-            textPanel.add(subtitle);
-            panel.add(textPanel, BorderLayout.CENTER);
-            panel.add(duration, BorderLayout.EAST);
+            JPanel details = new JPanel();
+            details.setLayout(new BoxLayout(details, BoxLayout.X_AXIS));
+            details.setOpaque(false);
+            panel.setBorder(new EmptyBorder(0, 14, 0, 4));
+            duration.setFont(SwingPlayerWidgets.findFont(Font.PLAIN, 13));
+            duration.setHorizontalAlignment(SwingConstants.RIGHT);
+            int timeWidth = duration.getFontMetrics(duration.getFont()).stringWidth("00:00:00");
+            duration.setPreferredSize(new Dimension(timeWidth, duration.getFontMetrics(duration.getFont()).getHeight()));
+            details.add(versionTag);
+            details.add(Box.createHorizontalStrut(24));
+            details.add(duration);
+            panel.add(title, BorderLayout.CENTER);
+            panel.add(details, BorderLayout.EAST);
         }
 
         void setActiveEntry(PlaylistState.Entry entry) {
             activeEntry = entry;
+        }
+
+        private JLabel createVersionTag() {
+            // 按最寬的標籤預留空間，切換邊框或顯示 Broken 時都維持對齊。
+            JLabel label = new JLabel("", SwingConstants.CENTER);
+            label.setFont(normalFont.deriveFont(15f));
+            label.setBorder(new EmptyBorder(2, 6, 2, 6));
+            Dimension size = new Dimension();
+            for (String value : new String[] {"MFi1", "MFi2", "MFi3", "MFi4", "MFi5", "Broken"}) {
+                label.setText(value);
+                Dimension preferred = label.getPreferredSize();
+                size.width = Math.max(size.width, preferred.width);
+                size.height = Math.max(size.height, preferred.height);
+            }
+            label.setText("");
+            label.setBorder(null);
+            label.setMinimumSize(size);
+            label.setPreferredSize(size);
+            label.setMaximumSize(size);
+            return label;
+        }
+
+        private void showVersionTag(String version, String content, Color ink, Color background) {
+            // 旋律用底色，取樣用外框，混合則兩者都有。顏色跟隨清單外觀和選取狀態。
+            String text = "Broken".equals(content) ? content : version;
+            boolean visible = !text.isEmpty();
+            boolean outlined = "Samp".equals(content) || "Mix".equals(content);
+            versionTag.setText(text);
+            versionTag.setBorder(visible && outlined ? BorderFactory.createLineBorder(ink) : null);
+            versionTag.setOpaque(visible && !"Samp".equals(content));
+            versionTag.setForeground(ink);
+            versionTag.setBackground(SwingPlayerWidgets.mix(background, ink, 0.2f));
+        }
+
+        private static String contentDescription(String content) {
+            switch (content) {
+                case "Melo": return "Melody";
+                case "Samp": return "Samples";
+                case "Mix": return "Melody + samples";
+                default: return content;
+            }
         }
 
         @Override
@@ -632,24 +733,24 @@ final class SwingPlayerView {
                 boolean isSelected,
                 boolean cellHasFocus) {
             String display = value.displayTitle;
+            String content = value.contentTag();
             if (value.metadataLoading && value.loadedTrack == null) {
                 display += "  (loading...)";
-            } else if (value.failed && value.loadedTrack == null) {
+            } else if (value.loadFailure != null && content.isEmpty()) {
                 display += "  (failed)";
             }
             title.setText(display);
-            subtitle.setText(value.inputPath.getFileName() == null ? "" : value.inputPath.getFileName().toString());
             duration.setText(value.durationText == null ? "--:--" : value.durationText);
-            if (value == activeEntry) {
-                panel.setBackground(PLAYLIST_ROW_ACTIVE_COLOR);
-                title.setForeground(TITLE_COLOR);
-            } else if (isSelected) {
-                panel.setBackground(PLAYLIST_ROW_SELECTED_COLOR);
-                title.setForeground(TITLE_COLOR);
-            } else {
-                panel.setBackground(PLAYLIST_ROW_COLOR);
-                title.setForeground(PLAYLIST_HEADER_COLOR);
-            }
+            panel.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
+            String description = contentDescription(content);
+            panel.setToolTipText(display + (description.isEmpty() ? "" : "  ·  " + description)
+                    + "  ·  " + value.inputPath);
+            title.setFont(value == activeEntry ? activeFont : normalFont);
+            title.setForeground(isSelected ? list.getSelectionForeground() : list.getForeground());
+            Color detail = isSelected ? list.getSelectionForeground() : MUTED;
+            ApplicationTrack track = value.loadedTrack;
+            showVersionTag(track == null ? "" : track.versionTag, content, title.getForeground(), panel.getBackground());
+            duration.setForeground(detail);
             panel.setOpaque(true);
             return panel;
         }

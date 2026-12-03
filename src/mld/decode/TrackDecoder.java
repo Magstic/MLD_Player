@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 import mld.format.MldDocument;
+import mld.format.MldFormatException;
 import mld.format.TrackChunk;
 
 public final class TrackDecoder {
@@ -55,7 +56,7 @@ public final class TrackDecoder {
                 machineCount = 0;
             }
             if (offset + 2 > payload.length) {
-                throw new IOException("Truncated event in track " + track.index + " at 0x" + Integer.toHexString(offset));
+                throw new MldFormatException("Truncated event in track " + track.index + " at 0x" + Integer.toHexString(offset));
             }
 
             int deltaLow = payload[offset] & 0xFF;
@@ -67,7 +68,7 @@ public final class TrackDecoder {
 
             if (status == 0x7F) {
                 if (offset >= payload.length) {
-                    throw new IOException("Truncated 7F resource event in track " + track.index);
+                    throw new MldFormatException("Truncated 7F resource event in track " + track.index);
                 }
 
                 int command = payload[offset] & 0xFF;
@@ -98,7 +99,7 @@ public final class TrackDecoder {
 
             if ((status & 0x3F) == 0x3F && status != 0xFF) {
                 if (offset >= payload.length) {
-                    throw new IOException(String.format(
+                    throw new MldFormatException(String.format(
                             "Truncated %02X reserved envelope in track %d", status, track.index));
                 }
                 int command = payload[offset] & 0xFF;
@@ -127,7 +128,7 @@ public final class TrackDecoder {
 
             if (status == 0xFF) {
                 if (offset >= payload.length) {
-                    throw new IOException("Truncated FF event in track " + track.index);
+                    throw new MldFormatException("Truncated FF event in track " + track.index);
                 }
 
                 int command = payload[offset] & 0xFF;
@@ -157,7 +158,7 @@ public final class TrackDecoder {
                 }
 
                 if (offset >= payload.length) {
-                    throw new IOException("Truncated system event value in track " + track.index);
+                    throw new MldFormatException("Truncated system event value in track " + track.index);
                 }
 
                 int value = payload[offset] & 0xFF;
@@ -187,7 +188,7 @@ public final class TrackDecoder {
             }
 
             if (offset >= payload.length) {
-                throw new IOException("Truncated note gate in track " + track.index);
+                throw new MldFormatException("Truncated note gate in track " + track.index);
             }
 
             int gate = payload[offset] & 0xFF;
@@ -199,7 +200,7 @@ public final class TrackDecoder {
             if (noteExtraBytes > 0) {
                 // Parse the first extra byte for velocity and octave shift
                 if (offset >= payload.length) {
-                    throw new IOException("Truncated note attr in track " + track.index);
+                    throw new MldFormatException("Truncated note attr in track " + track.index);
                 }
                 int attr = payload[offset] & 0xFF;
                 offset += 1;
@@ -209,7 +210,7 @@ public final class TrackDecoder {
                 if (noteExtraBytes > 1) {
                     int skip = noteExtraBytes - 1;
                     if (offset + skip > payload.length) {
-                        throw new IOException("Truncated note extra bytes in track " + track.index);
+                        throw new MldFormatException("Truncated note extra bytes in track " + track.index);
                     }
                     offset += skip;
                 }
@@ -244,7 +245,7 @@ public final class TrackDecoder {
     }
 
     private static IOException invalidCuePoint(TrackChunk track, long cue) {
-        return new IOException("Invalid cue point in track " + track.index + " at 0x" + Long.toHexString(cue));
+        return new MldFormatException("Invalid cue point in track " + track.index + " at 0x" + Long.toHexString(cue));
     }
 
     public static String commandName(int command) {
@@ -271,13 +272,13 @@ public final class TrackDecoder {
             int offset) throws IOException {
         if (longForm) {
             if (offset + 2 > payload.length) {
-                throw new IOException(String.format(
+                throw new MldFormatException(String.format(
                         "Truncated %02X long envelope in track %d", status, trackIndex));
             }
             int length = readBe16(payload, offset);
             int bodyStart = offset + 2;
             if (bodyStart + length > payload.length) {
-                throw new IOException(String.format(
+                throw new MldFormatException(String.format(
                         "%02X long envelope payload overruns track %d", status, trackIndex));
             }
             return Arrays.copyOfRange(payload, bodyStart, bodyStart + length);
@@ -285,7 +286,7 @@ public final class TrackDecoder {
 
         int bodyLength = bodyLengthForSpecialCommand(command, exstSize);
         if (offset + bodyLength > payload.length) {
-            throw new IOException(String.format(
+            throw new MldFormatException(String.format(
                     "Truncated %02X envelope body in track %d", status, trackIndex));
         }
         return Arrays.copyOfRange(payload, offset, offset + bodyLength);

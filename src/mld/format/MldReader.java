@@ -45,27 +45,27 @@ public final class MldReader {
         }
         int limit = data.limit();
         if (offset < 0 || offset > limit - 13) {
-            throw new IOException("MLD frame is too small");
+            throw new MldFormatException("MLD frame is too small");
         }
         if (u8(data, offset) != 'm'
                 || u8(data, offset + 1) != 'e'
                 || u8(data, offset + 2) != 'l'
                 || u8(data, offset + 3) != 'o') {
-            throw new IOException("Unsupported MLD magic");
+            throw new MldFormatException("Unsupported MLD magic");
         }
         long containerLength = readBe32(data, offset + 4) + 8L;
         if (containerLength < 13L) {
-            throw new IOException("Declared MLD size ends before fixed header");
+            throw new MldFormatException("Declared MLD size ends before fixed header");
         }
         if (containerLength > Integer.MAX_VALUE || containerLength > limit - offset) {
-            throw new IOException("Truncated MLD container");
+            throw new MldFormatException("Truncated MLD container");
         }
         return (int) containerLength;
     }
 
     public MldDocument read(byte[] data) throws IOException {
         if (data.length < 13) {
-            throw new IOException("MLD file too small");
+            throw new MldFormatException("MLD file too small");
         }
 
         ByteBuffer source = ByteBuffer.wrap(data);
@@ -89,26 +89,26 @@ public final class MldReader {
 
         while (offset < logicalEnd) {
             if (offset + 4 > logicalEnd) {
-                throw new IOException("Truncated top-level chunk id at 0x" + Integer.toHexString(offset));
+                throw new MldFormatException("Truncated top-level chunk id at 0x" + Integer.toHexString(offset));
             }
 
             String chunkId = new String(data, offset, 4, ASCII);
             ChunkSpec chunkSpec = specForTopLevelChunk(chunkId);
             if (chunkSpec == null) {
-                throw new IOException("Unsupported top-level chunk: " + chunkId + " at 0x" + Integer.toHexString(offset));
+                throw new MldFormatException("Unsupported top-level chunk: " + chunkId + " at 0x" + Integer.toHexString(offset));
             }
 
             int payloadLength;
             int payloadStart;
             if (chunkSpec.lengthFieldBytes == 2) {
                 if (offset + 6 > logicalEnd) {
-                    throw new IOException("Truncated top-level chunk header at 0x" + Integer.toHexString(offset));
+                    throw new MldFormatException("Truncated top-level chunk header at 0x" + Integer.toHexString(offset));
                 }
                 payloadLength = Short.toUnsignedInt(source.getShort(offset + 4));
                 payloadStart = offset + 6;
             } else {
                 if (offset + 8 > logicalEnd) {
-                    throw new IOException("Truncated top-level chunk header at 0x" + Integer.toHexString(offset));
+                    throw new MldFormatException("Truncated top-level chunk header at 0x" + Integer.toHexString(offset));
                 }
                 payloadLength = (int) readBe32(source, offset + 4);
                 payloadStart = offset + 8;
@@ -132,7 +132,7 @@ public final class MldReader {
             if ("note".equals(chunkId)) {
                 if (!noteSeen) {
                     if (payloadLength != 2) {
-                        throw new IOException("Top-level note chunk must use a 2-byte payload");
+                        throw new MldFormatException("Top-level note chunk must use a 2-byte payload");
                     }
                     noteExtraBytes = Short.toUnsignedInt(source.getShort(payloadStart));
                     noteSeen = true;
@@ -140,7 +140,7 @@ public final class MldReader {
             } else if ("exst".equals(chunkId)) {
                 if (!exstSeen) {
                     if (payloadLength != 2) {
-                        throw new IOException("Top-level exst chunk must use a 2-byte payload");
+                        throw new MldFormatException("Top-level exst chunk must use a 2-byte payload");
                     }
                     exstSize = Short.toUnsignedInt(source.getShort(payloadStart));
                     exstSeen = true;
@@ -186,7 +186,7 @@ public final class MldReader {
 
     private static void ensureRange(int length, int start, int end, String label) throws IOException {
         if (start < 0 || end < start || end > length) {
-            throw new IOException("Invalid range for " + label);
+            throw new MldFormatException("Invalid range for " + label);
         }
     }
 
@@ -204,7 +204,7 @@ public final class MldReader {
     private static List<Long> parseCuePointOffsets(ByteBuffer source, int offset, int length, int trackCount)
             throws IOException {
         if (length != trackCount * 4) {
-            throw new IOException("Top-level cuep chunk must contain one 32-bit offset per declared track");
+            throw new MldFormatException("Top-level cuep chunk must contain one 32-bit offset per declared track");
         }
         List<Long> offsets = new ArrayList<Long>();
         for (int i = 0; i < trackCount; i++) {

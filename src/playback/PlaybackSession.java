@@ -47,7 +47,8 @@ public final class PlaybackSession {
                     describeMode(content),
                     timeline.describeLoop(),
                     describeBackend(midi != null, pcm),
-                    describeOutput(midiConnection, pcm));
+                    describeOutput(midiConnection, pcm),
+                    timeline.loopMarkerFractions());
             safeMonitor.onPlaybackPrepared(descriptor);
             safeMonitor.onPlaybackProgress(timeline.progress(0L, false));
 

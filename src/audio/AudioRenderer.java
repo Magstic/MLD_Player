@@ -14,17 +14,17 @@ public final class AudioRenderer {
 
     public boolean hasRenderableAudio(NativeProgram program) {
         return program != null && SampledVoiceScheduler.supports(program.audio)
-                && (hasResolvedStart(program) || offlineSynthBackend(program) != SynthBackend.NONE);
+                && (program.audio.hasSampleStarts() || offlineSynthBackend(program) != SynthBackend.NONE);
     }
 
     /** Live playback keeps the MIDI projection for normal-synth replacement notes. */
     public boolean hasPlayableAudio(NativeProgram program) {
         return program != null && SampledVoiceScheduler.supports(program.audio)
-                && (hasResolvedStart(program) || FtSynthRenderer.hasFtSound(program));
+                && (program.audio.hasSampleStarts() || FtSynthRenderer.hasFtSound(program));
     }
 
     public boolean hasRenderableSampledAudio(NativeProgram program) {
-        return program != null && SampledVoiceScheduler.supports(program.audio) && hasResolvedStart(program);
+        return program != null && SampledVoiceScheduler.supports(program.audio) && program.audio.hasSampleStarts();
     }
 
     public StereoPcm render(NativeProgram program) {
@@ -53,16 +53,6 @@ public final class AudioRenderer {
         long micros = AudioPlaybackSource.frameToMicrosCeil(
                 frames, AudioPlaybackSource.NATIVE_SAMPLE_RATE);
         return micros / 1000L + (micros % 1000L == 0L ? 0L : 1L);
-    }
-
-    private static boolean hasResolvedStart(NativeProgram program) {
-        for (AudioProgram.AudioAction action : program.audio.executionActions) {
-            if (action.kind == AudioProgram.ActionKind.RESOURCE_START
-                    || action.kind == AudioProgram.ActionKind.SLOT_START) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static long estimateLinearFrameCount(NativeProgram program) {

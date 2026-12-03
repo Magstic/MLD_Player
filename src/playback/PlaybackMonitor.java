@@ -1,5 +1,9 @@
 package playback;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 public interface PlaybackMonitor {
     PlaybackMonitor NONE = new PlaybackMonitor() {
         @Override
@@ -39,12 +43,14 @@ public interface PlaybackMonitor {
         public final String loopDescription;
         public final String backend;
         public final String output;
+        public final List<Double> loopMarkers;
 
-        public Descriptor(String mode, String loopDescription, String backend, String output) {
+        public Descriptor(String mode, String loopDescription, String backend, String output, List<Double> loopMarkers) {
             this.mode = mode;
             this.loopDescription = loopDescription;
             this.backend = backend;
             this.output = output;
+            this.loopMarkers = Collections.unmodifiableList(new ArrayList<Double>(loopMarkers));
         }
     }
 
@@ -52,15 +58,13 @@ public interface PlaybackMonitor {
         public final long position;
         public final long total;
         public final double fraction;
-        public final double seekFraction;
         public final String label;
 
-        Progress(long position, long total, double fraction, String label, double seekFraction) {
+        Progress(long position, long total, double fraction, String label) {
             this.position = position;
             this.total = total;
             this.fraction = fraction;
             this.label = label;
-            this.seekFraction = seekFraction;
         }
     }
 }

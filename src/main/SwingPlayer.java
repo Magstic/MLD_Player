@@ -4,7 +4,6 @@ import java.awt.EventQueue;
 
 import javax.swing.UIManager;
 
-/** Swing entry point; composition lives in SwingPlayerController/SwingPlayerView. */
 public final class SwingPlayer {
     private SwingPlayer() {
     }
@@ -12,6 +11,7 @@ public final class SwingPlayer {
     public static void main(String[] args) {
         final String[] launchArgs = args == null ? new String[0] : args.clone();
         installLookAndFeel();
+        // 在 Swing 的畫面執行緒建立視窗，確保後續操作與畫面更新依序進行。
         EventQueue.invokeLater(() -> new SwingPlayerController(launchArgs).show());
     }
 
@@ -19,6 +19,7 @@ public final class SwingPlayer {
         try {
             UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
         } catch (Exception ignored) {
+            // 系統外觀無法載入時沿用 Swing 預設外觀。
         }
     }
 }

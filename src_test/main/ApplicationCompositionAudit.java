@@ -31,31 +31,70 @@ public final class ApplicationCompositionAudit {
         auditNormalSynthPlaybackComposition();
         auditSampledAudioDisplayDuration();
         auditPlaylistState();
+        auditBrokenTag();
         auditPlaylistFilteringHelpers();
         auditEmbeddedMldScanner();
         auditPlaybackProgressDrag();
         System.out.println("ApplicationCompositionAudit: PASS");
     }
 
+    private static void auditBrokenTag() throws Exception {
+        Path input = Files.createTempFile("mld-broken-", ".mld");
+        PlaylistState.Entry entry = new PlaylistState.Entry(input);
+        MldApplicationWorkflow workflow = new MldApplicationWorkflow();
+        try {
+            byte[] valid = fixture();
+            byte[] unknownChunk = valid.clone();
+            unknownChunk[13] = 'x';
+            byte[] truncated = java.util.Arrays.copyOf(valid, valid.length - 1);
+            byte[] eventOverrun = fixture(new byte[] {0, (byte) 0xFF, (byte) 0xF1, 0, 7});
+            for (byte[] bytes : new byte[][] {unknownChunk, truncated, eventOverrun}) {
+                Files.write(input, bytes);
+                try {
+                    workflow.load(input);
+                    throw new AssertionError("Malformed MLD loaded");
+                } catch (IOException failure) {
+                    entry.loadFailure = failure;
+                    eq("malformed file tag", "Broken", entry.contentTag());
+                }
+            }
+        } finally {
+            Files.deleteIfExists(input);
+        }
+        try {
+            workflow.load(input);
+            throw new AssertionError("Missing MLD loaded");
+        } catch (IOException failure) {
+            entry.loadFailure = failure;
+            eq("missing file has no content tag", "", entry.contentTag());
+        }
+    }
+
     private static void auditPlaybackProgressDrag() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             double[] requested = {-1.0};
+            double[] preview = {-1.0};
             boolean[] dragging = {false};
             SwingPlayerWidgets.ProgressBar progress =
                     new SwingPlayerWidgets.ProgressBar(() -> dragging[0] = true,
-                            fraction -> requested[0] = fraction);
+                            fraction -> preview[0] = fraction, fraction -> requested[0] = fraction);
             progress.setSize(212, 20);
             progress.setSeekEnabled(true);
+            progress.setPlaybackValue(100);
+            yes("playback updates do not request a seek", requested[0] < 0.0);
             progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_PRESSED, 0L,
                     MouseEvent.BUTTON1_DOWN_MASK, 46, 10, 1, false, MouseEvent.BUTTON1));
             progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_DRAGGED, 0L,
                     MouseEvent.BUTTON1_DOWN_MASK, 156, 10, 0, false, MouseEvent.NOBUTTON));
-            progress.setValue(10);
+            progress.setPlaybackValue(10);
+            yes("pointer previews the three-quarter position", Math.abs(preview[0] - 0.75) < 0.02);
+            yes("playback update preserves the drag preview",
+                    progress.getValue() == Math.round(preview[0] * progress.getMaximum()));
             yes("drag holds playback while choosing a target", dragging[0]);
             yes("drag waits for release", requested[0] < 0.0);
             progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_RELEASED, 0L,
                     0, 156, 10, 1, false, MouseEvent.BUTTON1));
-            yes("drag commits the pointer position", requested[0] == 0.75);
+            yes("drag commits the previewed position", requested[0] == preview[0]);
         });
     }
 
@@ -68,6 +107,8 @@ public final class ApplicationCompositionAudit {
 
             eq("title", "Workflow Song", track.title);
             eq("copyright", "Round10", track.copyright);
+            eq("major version tag", "MFi3", track.versionTag);
+            eq("melody tag", "Melo", track.contentTag);
             eq("declared tracks", 1, track.trackCount);
             eq("decoded tracks", 1, track.decodedTracks.size());
             yes("track playable", track.isPlayable());
@@ -149,6 +190,8 @@ public final class ApplicationCompositionAudit {
                     null,
                     "Alpha Song",
                     "Round10",
+                    0,
+                    "",
                     0L,
                     false);
 
@@ -290,6 +333,8 @@ public final class ApplicationCompositionAudit {
             ApplicationTrack track = new MldApplicationWorkflow().load(input);
             no("audio-only MIDI absent", track.hasMidi());
             yes("audio-only renderable", track.renderableAudio);
+            eq("no version tag without a version header", "", track.versionTag);
+            eq("sample tag", "Samp", track.contentTag);
             long melodyDuration = Math.round(track.midi.durationMicros() / 1000.0);
             if (track.durationMillis <= melodyDuration) {
                 fail(
@@ -297,6 +342,8 @@ public final class ApplicationCompositionAudit {
                         "expected PCM tail beyond melody duration " + melodyDuration
                                 + ", got " + track.durationMillis);
             }
+            Files.write(input, audioFixture(new byte[] {0, 10, 5}));
+            eq("sample and melody in one track", "Mix", new MldApplicationWorkflow().load(input).contentTag);
         } finally {
             Files.deleteIfExists(input);
         }
@@ -313,6 +360,7 @@ public final class ApplicationCompositionAudit {
         ByteArrayOutputStream chunks = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(chunks);
         writeBe16Chunk(out, "titl", "Workflow Song".getBytes(StandardCharsets.US_ASCII));
+        writeBe16Chunk(out, "vers", "0301".getBytes(StandardCharsets.US_ASCII));
         writeBe16Chunk(out, "copy", "Round10".getBytes(StandardCharsets.US_ASCII));
         writeBe32Chunk(out, "trac", track);
         out.flush();
@@ -331,17 +379,17 @@ public final class ApplicationCompositionAudit {
         return fileBytes.toByteArray();
     }
 
-    private static byte[] audioFixture() throws Exception {
+    private static byte[] audioFixture(byte... notes) throws Exception {
         ByteArrayOutputStream chunks = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(chunks);
-        writeBe32Chunk(out, "trac", new byte[] {
+        writeBe32Chunk(out, "trac", concat(notes, new byte[] {
                 0x00, (byte) 0xFF, (byte) 0xFF, 0x00, 0x0B,
                 0x71, (byte) 0x84,
                 0x00, 0x45, 0x00,
                 0x00, 0x00, 0x00, 0x02,
                 0x12, 0x34,
                 0x00, (byte) 0xFF, (byte) 0xDF, 0x00
-        });
+        }));
         out.flush();
 
         byte[] body = chunks.toByteArray();

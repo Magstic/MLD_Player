@@ -22,7 +22,10 @@ import playback.PlaybackContent;
 import playback.PlaybackMonitor;
 import playback.PlaybackSession;
 
-/** Swing application controller; owns playlist, loading, and playback. */
+/**
+ * 接收畫面操作並安排開檔、搜尋和播放。耗時工作在背景進行，
+ * 完成後再更新畫面，讓視窗等待期間仍能回應操作。
+ */
 final class SwingPlayerController implements SwingPlayerView.Listener {
     private static final boolean DEBUG_LOG = Boolean.getBoolean("mld.gui.debug");
 
@@ -31,6 +34,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     private final EmbeddedMldScanner embeddedMldScanner = new EmbeddedMldScanner();
     private final PlaylistState playlist = new PlaylistState();
     private final MasterVolume masterVolume = new MasterVolume(127);
+    // 曲目正在預讀時若被選中播放，沿用同一次讀取，避免重複載入。
     private final Map<PlaylistState.Entry, SwingWorker<ApplicationTrack, Void>> inFlightLoads =
             new HashMap<PlaylistState.Entry, SwingWorker<ApplicationTrack, Void>>();
     private final SwingPlayerView view;
@@ -45,6 +49,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     private volatile ApplicationTrack currentTrack;
     private volatile PlaylistState.Entry currentEntry;
     private volatile PlaylistState.Entry pendingPlaybackEntry;
+    // 記錄等待載入後播放的曲目，避免一般預讀完成時自動播放。
     private PlaylistState.Entry foregroundLoadEntry;
     private String playlistSearchQuery = "";
 
@@ -82,7 +87,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         }
         if (currentTrack == null || !currentTrack.isPlayable()) {
             if (!discoveringInputs) {
-                chooseAndOpenTracks();
+                chooseAndOpenTracks(true);
             }
         } else {
             startPlayback(currentTrack);
@@ -164,6 +169,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             if (entry == currentEntry) {
                 return;
             }
+            // 等目前曲目停止後再換曲，避免同時發聲。
             pendingPlaybackEntry = entry;
             paused = false;
             view.setPaused(false);
@@ -191,10 +197,17 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         return entry;
     }
 
-    private void chooseAndOpenTracks() {
+    @Override
+    public void onAddFilesRequested() {
+        if (!discoveringInputs) {
+            chooseAndOpenTracks(playlist.isEmpty());
+        }
+    }
+
+    private void chooseAndOpenTracks(boolean autoPlayFirst) {
         List<Path> selected = view.chooseOpenPaths();
         if (!selected.isEmpty()) {
-            scanAndAddInputs(selected, true);
+            scanAndAddInputs(selected, autoPlayFirst);
         }
     }
 
@@ -215,9 +228,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                 try {
                     List<Path> files = get();
                     if (files.isEmpty()) {
-                        if (autoPlayFirst) {
-                            view.showInformation("No MLD / MFi data were found.", "Nothing to open");
-                        }
+                        view.showInformation("No MLD / MFi data were found.", "Nothing to open");
                         return;
                     }
                     addFilesToPlaylist(files, autoPlayFirst);
@@ -226,11 +237,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                 } catch (Exception e) {
                     Throwable cause = e.getCause() == null ? e : e.getCause();
                     debugException("Input discovery failed", cause);
-                    if (autoPlayFirst) {
-                        view.showError(
-                                cause.getMessage() == null ? "Unable to scan the selected input." : cause.getMessage(),
-                                "Open failed");
-                    }
+                    view.showError(
+                            cause.getMessage() == null ? "Unable to scan the selected input." : cause.getMessage(),
+                            "Open failed");
                 }
             }
         };
@@ -264,6 +273,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         return resolved;
     }
 
+    // 從遊戲資料或壓縮檔取出的曲目先存成暫存檔，再用一般曲目的流程載入。
     private void discoverFile(Path input, List<Path> resolved) throws IOException {
         if (PlaylistState.accepts(input)) {
             resolved.add(input);
@@ -310,7 +320,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         entry.metadataLoading = true;
-        entry.failed = false;
+        entry.loadFailure = null;
         view.repaintPlaylist();
         SwingWorker<ApplicationTrack, Void> worker = new SwingWorker<ApplicationTrack, Void>() {
             @Override
@@ -323,15 +333,14 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                 inFlightLoads.remove(entry);
                 entry.metadataLoading = false;
                 ApplicationTrack track = null;
-                Exception failure = null;
                 try {
                     track = get();
                     applyLoadedTrackToEntry(entry, track);
                 } catch (Exception e) {
-                    failure = e;
-                    entry.failed = true;
+                    entry.loadFailure = e instanceof java.util.concurrent.ExecutionException ? e.getCause() : e;
                     entry.durationText = "--:--";
                 }
+                // 只有使用者要求播放的曲目會在讀取完成後啟動，其他曲目只更新清單。
                 if (entry == foregroundLoadEntry) {
                     foregroundLoadEntry = null;
                     loading = false;
@@ -341,7 +350,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                         applyTrack(entry);
                         startPlayback(track);
                     } else {
-                        debugException("Load failed", failure);
+                        debugException("Load failed", entry.loadFailure);
                         showLoadFailure(entry);
                     }
                 }
@@ -358,8 +367,8 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         }
         entry.loadedTrack = track;
         entry.displayTitle = track.displayTitle();
-        entry.durationText = formatDuration(track.durationMillis);
-        entry.failed = false;
+        entry.durationText = SwingPlayerView.formatTime(track.durationMillis / 1000);
+        entry.loadFailure = null;
         refreshPlaylistView();
     }
 
@@ -393,7 +402,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
     private void showLoadFailure(PlaylistState.Entry entry) {
         currentTrack = null;
-        entry.failed = true;
         entry.durationText = "--:--";
         refreshPlaylistView();
         view.showLoadFailure();
@@ -423,14 +431,16 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
                     @Override
                     public void onPlaybackPrepared(Descriptor descriptor) {
+                        EventQueue.invokeLater(() -> view.setLoopMarkers(descriptor.loopMarkers));
                     }
 
                     @Override
                     public void onPlaybackProgress(final Progress progress) {
                         SeekRequest appliedSeek = consumedSeek;
                         EventQueue.invokeLater(() -> {
-                            if (appliedSeek == seekRequest) {
-                                view.setPlaybackProgress(progress.seekFraction);
+                            // 忽略拖曳前或跳轉前的舊進度，避免滑塊被拉回先前位置。
+                            if (!draggingProgress && appliedSeek == seekRequest) {
+                                view.setPlaybackProgress(progress.fraction, progress.total);
                             }
                         });
                     }
@@ -453,6 +463,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                         return paused || draggingProgress;
                     }
                 };
+                // 單曲循環由播放端處理，清單循環則在結束後安排下一首。
                 int loopCount = playlist.loopMode() == PlaylistState.LoopMode.PLAYLIST ? 0 : -1;
                 PlaybackContent content = workflow.preparePlayback(track);
                 completed = new PlaybackSession().play(
@@ -570,19 +581,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             haystack.append(entry.loadedTrack.displayCopyright()).append(' ');
         }
         return haystack.toString().toLowerCase(Locale.ROOT).contains(needle);
-    }
-
-    private static String formatDuration(long durationMillis) {
-        int rounded = Math.max(0, (int) Math.round(durationMillis / 1000.0));
-        int hours = rounded / 3600;
-        int minutes = (rounded % 3600) / 60;
-        int seconds = rounded % 60;
-        if (hours > 0) {
-            return String.format(
-                    "%d:%02d:%02d",
-                    Integer.valueOf(hours), Integer.valueOf(minutes), Integer.valueOf(seconds));
-        }
-        return String.format("%02d:%02d", Integer.valueOf(minutes), Integer.valueOf(seconds));
     }
 
     private static void debugLog(String message) {

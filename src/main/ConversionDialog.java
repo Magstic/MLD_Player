@@ -4,11 +4,13 @@ import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.UnsupportedFlavorException;
+import java.awt.event.KeyEvent;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -20,10 +22,10 @@ import java.util.concurrent.ExecutionException;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.DefaultComboBoxModel;
-import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
@@ -33,6 +35,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
+import javax.swing.KeyStroke;
 import javax.swing.SwingWorker;
 import javax.swing.TransferHandler;
 import javax.swing.filechooser.FileNameExtensionFilter;
@@ -48,6 +51,7 @@ final class ConversionDialog extends JDialog {
     private final JComboBox<Format> target = new JComboBox<Format>(new Format[] {Format.MLD, Format.MIDI});
     private final JComboBox<MfiVersion> version = new JComboBox<MfiVersion>(MfiVersion.values());
     private final JPanel versionField = field("MFi version", version);
+    // 依頁面和來源格式保存待轉檔案，切換後仍可恢復先前的清單。
     private final DefaultListModel<Path> mldFiles = new DefaultListModel<Path>();
     private final DefaultListModel<Path> midiFiles = new DefaultListModel<Path>();
     private final DefaultListModel<Path> sampledFiles = new DefaultListModel<Path>();
@@ -57,13 +61,13 @@ final class ConversionDialog extends JDialog {
     private final JLabel dropHint = new JLabel("", JLabel.CENTER);
     private final JScrollPane filePane = new JScrollPane(fileList);
     private final JTabbedPane tabs = new JTabbedPane();
-    private final JButton add = new JButton("Add files…");
+    private final JButton add = new JButton("Add");
     private final JButton remove = new JButton("Remove");
-    private final JButton convert = new JButton("Convert…");
+    private final JButton convert = new JButton("Conv");
     private boolean busy;
 
     ConversionDialog(JFrame owner) {
-        super(owner, "MLD Converter", true);
+        super(owner, "Converter", true);
         target.setSelectedItem(Format.MIDI);
         version.setSelectedItem(MfiVersion.MFI_3_0);
         source.addActionListener(event -> syncFormats(source, target));
@@ -73,6 +77,7 @@ final class ConversionDialog extends JDialog {
         add.addActionListener(event -> chooseInputs());
         remove.addActionListener(event -> {
             int[] selected = fileList.getSelectedIndices();
+            // 從後往前移除，避免影響尚未移除項目的位置。
             for (int i = selected.length - 1; i >= 0; i--) {
                 files().remove(selected[i]);
             }
@@ -94,11 +99,14 @@ final class ConversionDialog extends JDialog {
             selected.add(filePane, BorderLayout.CENTER);
             refreshActions();
         });
-        JPanel content = new JPanel(new BorderLayout(0, 12));
-        content.setBorder(BorderFactory.createEmptyBorder(14, 14, 14, 14));
+        JPanel content = new JPanel(new BorderLayout(0, 14));
+        content.setBorder(BorderFactory.createEmptyBorder(18, 18, 16, 18));
         content.add(tabs, BorderLayout.CENTER);
         content.add(footer, BorderLayout.SOUTH);
         setContentPane(content);
+        content.registerKeyboardAction(e -> {
+            if (!busy) dispose();
+        }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_IN_FOCUSED_WINDOW);
         getRootPane().setDefaultButton(convert);
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         refreshActions();
@@ -111,20 +119,16 @@ final class ConversionDialog extends JDialog {
         JPanel formats = settingsGrid();
         addSettingsRow(formats, 0, field("From", source), field("To", target), versionField);
 
-        DefaultListCellRenderer renderer = new DefaultListCellRenderer();
-        fileList.setCellRenderer((list, path, index, selected, focus) -> {
-            renderer.getListCellRendererComponent(list, path.getFileName(), index, selected, focus);
-            renderer.setBorder(BorderFactory.createEmptyBorder(5, 8, 5, 8));
-            return renderer;
-        });
+        fileList.getAccessibleContext().setAccessibleName("Conversion files");
+        filePane.setBorder(SwingPlayerWidgets.listBorder());
         dropHint.setOpaque(true);
         dropHint.setBackground(fileList.getBackground());
-        dropHint.setBorder(BorderFactory.createDashedBorder(fileList.getForeground(), 3, 3));
+        dropHint.setForeground(SwingPlayerWidgets.mix(fileList.getForeground(), fileList.getBackground(), 0.3f));
         DropFiles transfer = new DropFiles();
         dropHint.setTransferHandler(transfer);
         fileList.setTransferHandler(transfer);
         filePane.setTransferHandler(transfer);
-        filePane.setPreferredSize(new Dimension(470, 190));
+        filePane.setPreferredSize(new Dimension(490, 192));
         filePane.setViewportView(dropHint);
 
         JPanel melody = new JPanel();
@@ -134,11 +138,12 @@ final class ConversionDialog extends JDialog {
     }
 
     private static void layoutTab(JPanel tab, JPanel settings) {
-        tab.setLayout(new BorderLayout(0, 10));
-        tab.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        tab.setLayout(new BorderLayout(0, 16));
+        tab.setBorder(BorderFactory.createEmptyBorder(14, 14, 14, 14));
         tab.add(settings, BorderLayout.NORTH);
     }
 
+    // 兩個頁籤共用欄寬，切換時選單位置保持一致。
     private static JPanel settingsGrid() {
         GridBagLayout layout = new GridBagLayout();
         layout.columnWidths = new int[] {104, 104, 224};
@@ -160,10 +165,10 @@ final class ConversionDialog extends JDialog {
     private static JPanel field(String text, JComboBox<?> combo) {
         JLabel label = new JLabel(text);
         label.setLabelFor(combo);
+        label.setFont(label.getFont().deriveFont(Font.BOLD));
         JPanel field = new JPanel(new BorderLayout(0, 4)) {
             private static final long serialVersionUID = 1L;
 
-            // The shared grid owns the column width in both tabs.
             @Override
             public Dimension getPreferredSize() {
                 return new Dimension(0, super.getPreferredSize().height);
@@ -218,7 +223,7 @@ final class ConversionDialog extends JDialog {
         add.setEnabled(!busy);
         remove.setEnabled(!busy && !fileList.isSelectionEmpty());
         convert.setEnabled(!busy && !files().isEmpty());
-        convert.setText(busy ? "Converting…" : "Convert…");
+        convert.setText(busy ? "Converting…" : "Conv");
     }
 
     private void chooseInputs() {
@@ -400,6 +405,7 @@ final class ConversionDialog extends JDialog {
             return output.getSelectedItem() == Format.MLD;
         }
 
+        // WAV 只能轉成 MLD，切回 MLD 來源時恢復先前選擇的目標。
         private void updateOutputChoices() {
             if (readsWav() == (output.getItemCount() == 1)) return;
             if (readsWav()) {

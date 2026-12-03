@@ -4,11 +4,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Pure playlist model for the Swing controller. */
 final class PlaylistState {
     private final List<Entry> entries = new ArrayList<Entry>();
     private LoopMode loopMode = LoopMode.SINGLE_TRACK;
 
+    // 整理路徑後再比對，避免同一檔案因路徑寫法不同而重複加入。
     Entry ensure(Path inputPath) {
         if (inputPath == null) {
             return null;
@@ -104,13 +104,19 @@ final class PlaylistState {
         }
     }
 
+    /** 曲目加入清單時先以檔名和「--:--」佔位，解析完成後再顯示曲目資料。 */
     static final class Entry {
         final Path inputPath;
         volatile ApplicationTrack loadedTrack;
         volatile String displayTitle;
         volatile String durationText;
         volatile boolean metadataLoading;
-        volatile boolean failed;
+        volatile Throwable loadFailure;
+
+        String contentTag() {
+            if (MldApplicationWorkflow.isMalformedInput(loadFailure)) return "Broken";
+            return loadedTrack == null ? "" : loadedTrack.contentTag;
+        }
 
         Entry(Path inputPath) {
             this.inputPath = inputPath;

@@ -1,5 +1,10 @@
 package playback;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.TreeSet;
+
 import mld.semantic.LoopModel;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.TimingModel;
@@ -15,7 +20,7 @@ final class TransportTimeline {
     final long baseDurationMicros;
     final long totalDurationMicros;
     final int totalPasses;
-    private final TimingModel timing;
+    private final LoopPlayhead playhead;
     private final LoopModel loop;
     private volatile NativeLoopRuntime.Cycle observedNativeCycle;
     private volatile long observedNativeCycleNumber = 2L;
@@ -40,8 +45,9 @@ final class TransportTimeline {
         this.baseDurationMicros = Math.max(1L, baseDurationMicros);
         this.totalDurationMicros = infinite ? Long.MAX_VALUE : Math.max(1L, totalDurationMicros);
         this.totalPasses = totalPasses;
-        this.timing = timing;
         this.loop = loop;
+        playhead = loop != null && timing != null && loop.hasNativeLoops()
+                ? new LoopPlayhead(timing, loop, nativeLoop ? this.loopEndMicros : this.baseDurationMicros) : null;
     }
 
     static TransportTimeline from(PlaybackContent content, int requestedLoopCount) {
@@ -153,15 +159,11 @@ final class TransportTimeline {
                 : (infinite ? baseDurationMicros : totalDurationMicros);
         long displayPosition;
         double fraction;
-        if (loopHasSourcePlayhead()) {
-            long executedMicros = midiPositionMicros(position);
-            int executedRaw = timing.microsToRawTick(executedMicros);
-            int sourceRaw = loop.sourceRawTickAt(executedRaw);
-            displayPosition = executedMicros;
-            int sourceDisplayEnd = loop.hasInfiniteLoop()
-                    ? loop.infiniteRegion.sourceEndRawTick
-                    : loop.sourceEndRawTick;
-            fraction = (double) sourceRaw / (double) Math.max(1, sourceDisplayEnd);
+        if (playhead != null) {
+            displayTotal = playhead.durationMicros();
+            displayPosition = !infinite && position >= totalDurationMicros ? displayTotal
+                    : playhead.displayMicros(midiPositionMicros(position));
+            fraction = (double) displayPosition / displayTotal;
         } else if (infinite) {
             long source = sourcePositionMicros(position);
             displayPosition = Math.max(0L, source);
@@ -175,14 +177,15 @@ final class TransportTimeline {
                 displayPosition,
                 Math.max(1L, displayTotal),
                 fraction,
-                label(position, finalFrame),
-                (double) (infinite ? sourcePositionMicros(position) : position) / seekRangeMicros());
+                label(position, finalFrame));
     }
 
     long seekTargetMicros(double fraction) {
-        long range = seekRangeMicros();
+        long range = playhead == null ? seekRangeMicros() : playhead.durationMicros();
         long target = Math.round(Math.max(0.0, Math.min(1.0, fraction)) * range);
-        return infinite ? Math.min(target, range - 1L) : target;
+        if (!infinite && target == range) return totalDurationMicros;
+        if (infinite) target = Math.min(target, range - 1L);
+        return playhead == null ? target : playhead.seekMicros(target);
     }
 
     private long seekRangeMicros() {
@@ -190,8 +193,19 @@ final class TransportTimeline {
         return nativeLoop ? loopEndMicros : baseDurationMicros;
     }
 
-    private boolean loopHasSourcePlayhead() {
-        return loop != null && loop.hasNativeLoops() && loop.sourceEndRawTick > 0;
+    List<Double> loopMarkerFractions() {
+        if (playhead == null) return Collections.emptyList();
+        TreeSet<Long> points = new TreeSet<Long>();
+        for (LoopModel.Activation activation : loop.activations) {
+            points.add(playhead.displayAtTick(activation.sourceStartRawTick));
+            points.add(playhead.displayAtTick(activation.sourceEndRawTick));
+        }
+        long range = playhead.durationMicros();
+        List<Double> markers = new ArrayList<Double>(points.size());
+        for (long point : points) {
+            if (point <= range) markers.add((double) point / range);
+        }
+        return markers;
     }
 
     boolean isComplete(long transportMicros) {

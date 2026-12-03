@@ -3,12 +3,12 @@ package main;
 import java.awt.AlphaComposite;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
-import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GridLayout;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.io.File;
@@ -25,8 +25,8 @@ import java.util.prefs.Preferences;
 
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
+import javax.swing.Box;
 import javax.swing.ButtonGroup;
-import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JComponent;
@@ -47,7 +47,6 @@ import playback.MidiOutput;
 import playback.MidiOutput.Backend;
 import playback.MidiOutputCatalog;
 
-/** Selects the player output and keeps the user's FluidSynth SoundFont list. */
 final class SoundSettingsDialog extends JDialog {
     private static final long serialVersionUID = 1L;
     private static final String FONT_COUNT = "soundFontCount";
@@ -64,22 +63,23 @@ final class SoundSettingsDialog extends JDialog {
     private final JPanel fontContent = new JPanel(fontCards);
     private final JPanel details = new JPanel(new BorderLayout());
     private final JPanel soundFonts = new JPanel(new BorderLayout(0, 8));
+    private final JPanel soundFontActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
     private final JButton configure = new JButton("Open VirtualMIDISynth Configurator");
     private final JButton remove = new JButton("Remove");
     private final JButton apply = new JButton("Apply");
-    private MidiOutput output;
-    private Backend selectedBackend;
+    private MidiOutput output; // 已套用的設定。
+    private Backend selectedBackend; // 視窗中暫選的合成器。
 
     SoundSettingsDialog(JFrame owner, List<MidiOutput> availableOutputs) {
-        super(owner, "Tone Library", true);
+        super(owner, "SoundFonts", true);
         for (MidiOutput available : availableOutputs) {
             outputs.put(available.backend(), available);
         }
 
-        JPanel root = new JPanel(new BorderLayout(0, 16));
-        root.setBorder(BorderFactory.createEmptyBorder(16, 18, 14, 18));
-        JPanel middle = new JPanel(new BorderLayout(0, 10));
-        JPanel backends = new JPanel(new FlowLayout(FlowLayout.LEADING, 12, 0));
+        JPanel root = new JPanel(new BorderLayout(0, 18));
+        root.setBorder(BorderFactory.createEmptyBorder(18, 18, 16, 18));
+        JPanel middle = new JPanel(new BorderLayout(0, 16));
+        JPanel backends = new JPanel(new GridLayout(1, 3, 8, 0));
         ButtonGroup backendGroup = new ButtonGroup();
         addBackend(backends, backendGroup, Backend.JAVA_SYNTH, "System GM");
         addBackend(backends, backendGroup, Backend.FLUIDSYNTH, "FluidSynth");
@@ -87,39 +87,34 @@ final class SoundSettingsDialog extends JDialog {
         Dimension backendSize = backends.getPreferredSize();
         int selectorWidth = Math.max(420, backendSize.width);
         backends.setPreferredSize(new Dimension(selectorWidth, backendSize.height));
-        middle.add(backends, BorderLayout.NORTH);
+        JPanel selector = new JPanel(new BorderLayout(0, 6));
+        JLabel outputLabel = new JLabel("MIDI output");
+        outputLabel.setFont(outputLabel.getFont().deriveFont(Font.BOLD));
+        selector.add(outputLabel, BorderLayout.NORTH);
+        selector.add(backends, BorderLayout.CENTER);
+        middle.add(selector, BorderLayout.NORTH);
         middle.add(details, BorderLayout.CENTER);
         root.add(middle, BorderLayout.CENTER);
 
-        JButton add = new JButton("+ Add");
+        JButton add = new JButton("Add");
         add.addActionListener(event -> addFonts());
         remove.addActionListener(event -> removeFont());
-        JPanel fontActions = new JPanel(new FlowLayout(FlowLayout.TRAILING, 6, 0));
-        fontActions.add(add);
-        fontActions.add(remove);
-        JPanel fontHeader = new JPanel(new BorderLayout());
+        soundFontActions.add(add);
+        soundFontActions.add(Box.createHorizontalStrut(6));
+        soundFontActions.add(remove);
         JLabel fontLabel = new JLabel("SoundFonts");
         fontLabel.setFont(fontLabel.getFont().deriveFont(Font.BOLD));
         fontLabel.setLabelFor(fontList);
-        fontHeader.add(fontLabel, BorderLayout.LINE_START);
-        fontHeader.add(fontActions, BorderLayout.LINE_END);
-        soundFonts.add(fontHeader, BorderLayout.NORTH);
+        soundFonts.add(fontLabel, BorderLayout.NORTH);
 
         fontList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        fontList.setFixedCellHeight(28);
-        DefaultListCellRenderer fontRenderer = new DefaultListCellRenderer();
-        fontList.setCellRenderer((list, path, index, selected, focus) -> {
-            fontRenderer.getListCellRendererComponent(list, path.getFileName(), index, selected, focus);
-            fontRenderer.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
-            return fontRenderer;
-        });
+        fontList.getAccessibleContext().setAccessibleName("SoundFonts");
         JScrollPane scroll = new JScrollPane(fontList);
         scroll.setBorder(BorderFactory.createEmptyBorder());
         emptyList.setOpaque(true);
         emptyList.setBackground(fontList.getBackground());
         fontContent.setPreferredSize(new Dimension(selectorWidth, 156));
-        fontContent.setBorder(BorderFactory.createLineBorder(
-                tint(fontList.getBackground(), fontList.getForeground(), 5)));
+        fontContent.setBorder(SwingPlayerWidgets.listBorder());
         fontContent.add(emptyList, "empty");
         fontContent.add(scroll, "list");
         soundFonts.add(fontContent, BorderLayout.CENTER);
@@ -129,10 +124,13 @@ final class SoundSettingsDialog extends JDialog {
         JButton cancel = new JButton("Cancel");
         cancel.addActionListener(event -> setVisible(false));
         apply.addActionListener(event -> applySelection());
+        JPanel footer = new JPanel(new BorderLayout());
+        footer.add(soundFontActions, BorderLayout.LINE_START);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.TRAILING, 6, 0));
         actions.add(cancel);
         actions.add(apply);
-        root.add(actions, BorderLayout.SOUTH);
+        footer.add(actions, BorderLayout.LINE_END);
+        root.add(footer, BorderLayout.SOUTH);
         root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "cancel");
         root.getActionMap().put("cancel", new AbstractAction() {
             private static final long serialVersionUID = 1L;
@@ -154,6 +152,7 @@ final class SoundSettingsDialog extends JDialog {
         return output;
     }
 
+    // 重新開啟時還原已套用的設定，捨棄上次取消的修改。
     void open() {
         loadFonts();
         Backend backend = output == null ? null : output.backend();
@@ -192,16 +191,10 @@ final class SoundSettingsDialog extends JDialog {
         radios.put(backend, radio);
     }
 
-    private static Color tint(Color background, Color foreground, int divisor) {
-        return new Color(
-                background.getRed() + (foreground.getRed() - background.getRed()) / divisor,
-                background.getGreen() + (foreground.getGreen() - background.getGreen()) / divisor,
-                background.getBlue() + (foreground.getBlue() - background.getBlue()) / divisor);
-    }
-
     private void showBackend(Backend backend) {
         selectedBackend = backend;
         details.removeAll();
+        soundFontActions.setVisible(backend == Backend.FLUIDSYNTH);
         details.setVisible(backend == Backend.FLUIDSYNTH || backend == Backend.MIDI_DEVICE);
         if (backend == Backend.FLUIDSYNTH) {
             details.add(soundFonts, BorderLayout.CENTER);
@@ -252,7 +245,7 @@ final class SoundSettingsDialog extends JDialog {
                     try {
                         return available.withSoundFont(fontList.getSelectedValue());
                     } catch (IllegalArgumentException ignored) {
-                        // A saved SoundFont may have been changed since it was listed.
+                        // 音色庫可能已變更，改用其他可用的合成器。
                     }
                 }
             }
@@ -341,6 +334,7 @@ final class SoundSettingsDialog extends JDialog {
         setVisible(false);
     }
 
+    // 開啟設定程式期間停用按鈕，避免重複啟動。
     private void openConfigurator() {
         configure.setEnabled(false);
         new SwingWorker<Void, Void>() {

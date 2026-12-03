@@ -8,6 +8,8 @@ import audio.AudioRenderer;
 import midi.MidiPlan;
 import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
+import mld.format.MldFormatException;
+import mld.semantic.NativeProgram;
 import playback.PlaybackContent;
 
 /** Shared application workflow used by CLI and Swing composition layers. */
@@ -37,8 +39,22 @@ final class MldApplicationWorkflow {
                 midi,
                 cleanInfoText(compilation.getDocument().lastInfoText("titl")),
                 cleanInfoText(compilation.getDocument().lastInfoText("copy")),
+                compilation.getDocument().mfiGeneration(),
+                contentTag(compilation.getNativeProgram()),
                 durationMillis,
                 renderableAudio);
+    }
+
+    static boolean isMalformedInput(Throwable failure) {
+        return failure instanceof MldFormatException;
+    }
+
+    private static String contentTag(NativeProgram program) {
+        boolean melody = !program.melody.noteActions.isEmpty();
+        if (program.audio.hasSampleStarts()) {
+            return melody ? "Mix" : "Samp";
+        }
+        return melody ? "Melo" : "";
     }
 
     PlaybackContent preparePlayback(ApplicationTrack track) {

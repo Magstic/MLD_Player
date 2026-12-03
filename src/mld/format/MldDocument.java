@@ -52,6 +52,14 @@ public final class MldDocument {
         return null;
     }
 
+    /** Major version from the first vers chunk, or zero for an unknown generation. */
+    public int mfiGeneration() {
+        TopLevelChunk version = firstTopLevelChunk("vers");
+        if (version == null || version.payloadLength() != 4 || version.payloadByte(0) != '0') return 0;
+        int generation = version.payloadByte(1) - '0';
+        return generation >= 1 && generation <= 5 ? generation : 0;
+    }
+
     public TopLevelChunk firstTopLevelChunk(String id) {
         if (id == null) return null;
         for (TopLevelChunk chunk : topLevelChunks) if (id.equals(chunk.id)) return chunk;
