@@ -26,6 +26,7 @@ public final class StandardMidiFile {
     private static final int HEADER = 0x4D546864;
     private static final int TRACK = 0x4D54726B;
     private static final Charset WINDOWS_JAPANESE = Charset.forName("MS932");
+    private static final Charset SIMPLIFIED_CHINESE = Charset.forName("GB2312");
 
     public final int type;
     public final int trackCount;
@@ -141,18 +142,36 @@ public final class StandardMidiFile {
         for (int index = 0; index < track.size(); index++) {
             MidiMessage message = track.get(index).getMessage();
             if (!(message instanceof MetaMessage) || ((MetaMessage) message).getType() != type) continue;
-            byte[] data = ((MetaMessage) message).getData();
-            String text;
-            try {
-                text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
-            } catch (CharacterCodingException e) {
-                text = new String(data, WINDOWS_JAPANESE);
-            }
+            String text = decodeText(((MetaMessage) message).getData());
             int nul = text.indexOf('\0');
             text = (nul < 0 ? text : text.substring(0, nul)).trim();
             if (!text.isEmpty()) return text;
         }
         return "";
+    }
+
+    private static String decodeText(byte[] data) {
+        String utf8 = tryDecode(data, StandardCharsets.UTF_8);
+        if (utf8 != null) return utf8;
+
+        String japanese = tryDecode(data, WINDOWS_JAPANESE);
+        // GB2312 can appear as only halfwidth katakana and private-use characters in MS932.
+        if (japanese != null && japanese.codePoints().anyMatch(cp -> cp > 0x7F
+                && (cp < 0xFF61 || cp > 0xFF9F) && Character.getType(cp) != Character.PRIVATE_USE)) {
+            return japanese;
+        }
+
+        String chinese = tryDecode(data, SIMPLIFIED_CHINESE);
+        if (chinese != null && chinese.codePoints().anyMatch(Character::isIdeographic)) return chinese;
+        return japanese == null ? "" : japanese;
+    }
+
+    private static String tryDecode(byte[] data, Charset charset) {
+        try {
+            return charset.newDecoder().decode(ByteBuffer.wrap(data)).toString();
+        } catch (CharacterCodingException invalidText) {
+            return null;
+        }
     }
 
     public static final class Event {
