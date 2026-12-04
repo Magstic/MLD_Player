@@ -81,6 +81,7 @@ final class SwingPlayerView {
         void onMidiOutputSelected(MidiOutput output);
         void onMasterVolumeChanged(int value);
         void onPlaylistEntryActivated(PlaylistState.Entry entry);
+        void onPlaylistDeleteRequested(List<PlaylistState.Entry> entries);
         void onPlaylistSearchChanged(String query);
         void onPlaylistExportRequested(List<PlaylistState.Entry> entries);
         void onFilesDropped(List<Path> files);
@@ -225,11 +226,11 @@ final class SwingPlayerView {
     }
 
     void showTrack(PlaylistState.Entry entry) {
-        ApplicationTrack track = entry.loadedTrack;
+        ApplicationTrack track = entry == null ? null : entry.loadedTrack;
         // 清除上一首的迴圈標記，待新曲目準備完成後再顯示。
         setLoopMarkers(java.util.Collections.emptyList());
-        showTrackInfo(entry.displayTitle(), track.copyright);
-        showTime(0, track.durationMillis / 1000);
+        showTrackInfo(track == null ? "No track loaded" : entry.displayTitle(), track == null ? "" : track.copyright);
+        showTime(0, track == null ? 0 : track.durationMillis / 1000);
         progressBar.setPlaybackValue(0);
     }
 
@@ -325,7 +326,7 @@ final class SwingPlayerView {
 
     Path chooseExportDirectory() {
         JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Export MLD files");
+        chooser.setDialogTitle("Choose where to create Save");
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setAcceptAllFileFilterUsed(false);
         return chooser.showDialog(frame, "Select folder") == JFileChooser.APPROVE_OPTION
@@ -501,15 +502,6 @@ final class SwingPlayerView {
         deck.setBorder(new EmptyBorder(10, 22, 22, 22));
         JPanel transport = new JPanel(new BorderLayout(14, 0));
         transport.setOpaque(false);
-        playButton = new SwingPlayerWidgets.PlayButton(50);
-        playButton.setContentAreaFilled(false);
-        playButton.setBorderPainted(false);
-        playButton.addActionListener(e -> listener.onPlayRequested());
-        JPanel playArea = new JPanel(new GridBagLayout());
-        playArea.setOpaque(false);
-        playArea.add(playButton);
-        transport.add(playArea, BorderLayout.WEST);
-
         JPanel metadata = new JPanel(new GridBagLayout());
         metadata.setOpaque(false);
         // 上下各留一份間距，曲名與藝術家之間合計 6 px。
@@ -528,6 +520,16 @@ final class SwingPlayerView {
         textCell.weightx = 1;
         metadata.add(lines, textCell);
         transport.add(metadata, BorderLayout.CENTER);
+
+        playButton = new SwingPlayerWidgets.PlayButton(lines.getPreferredSize().height);
+        playButton.setContentAreaFilled(false);
+        playButton.addActionListener(e -> listener.onPlayRequested());
+        JPanel playArea = new JPanel(new GridBagLayout());
+        playArea.setOpaque(false);
+        GridBagConstraints playCell = new GridBagConstraints();
+        playCell.insets = new Insets(2, 0, -2, 0);
+        playArea.add(playButton, playCell);
+        transport.add(playArea, BorderLayout.WEST);
 
         JPanel controls = new JPanel();
         controls.setOpaque(false);
@@ -660,6 +662,8 @@ final class SwingPlayerView {
         playlistList.getAccessibleContext().setAccessibleName("Playlist");
         playlistList.registerKeyboardAction(e -> listener.onPlaylistEntryActivated(selectedPlaylistEntry()),
                 KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED);
+        playlistList.registerKeyboardAction(e -> listener.onPlaylistDeleteRequested(playlistList.getSelectedValuesList()),
+                KeyStroke.getKeyStroke(KeyEvent.VK_DELETE, 0), JComponent.WHEN_FOCUSED);
         playlistList.setFixedCellHeight(48);
         playlistList.setBackground(SURFACE);
         playlistList.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
@@ -744,12 +748,16 @@ final class SwingPlayerView {
 
     private void showPlaylistMenu(MouseEvent event, int index) {
         if (!event.isPopupTrigger() || index < 0) return;
+        playlistList.requestFocusInWindow();
         if (!playlistList.isSelectedIndex(index)) playlistList.setSelectedIndex(index);
         List<PlaylistState.Entry> selected = playlistList.getSelectedValuesList();
         ConversionDialog.PlaylistMode mode = ConversionDialog.PlaylistMode.forSelection(selected);
         JPopupMenu menu = new JPopupMenu();
 
-        JMenuItem convert = menu.add("Convert…");
+        JMenuItem export = addPlaylistMenuItem(menu, "Save");
+        export.addActionListener(e -> listener.onPlaylistExportRequested(selected));
+
+        JMenuItem convert = addPlaylistMenuItem(menu, "Convert");
         convert.setEnabled(mode != null);
         convert.addActionListener(e -> {
             ConversionDialog dialog = new ConversionDialog(frame);
@@ -757,14 +765,23 @@ final class SwingPlayerView {
             dialog.setVisible(true);
         });
 
-        JMenuItem export = menu.add("Export MLD…");
-        export.addActionListener(e -> listener.onPlaylistExportRequested(selected));
+        JMenuItem delete = addPlaylistMenuItem(menu, "Delete");
+        delete.addActionListener(e -> listener.onPlaylistDeleteRequested(selected));
 
-        JMenuItem info = menu.add("Info");
+        JMenuItem info = addPlaylistMenuItem(menu, "Info");
         PlaylistState.Entry entry = selected.size() == 1 ? selected.get(0) : null;
         info.setEnabled(entry != null && (entry.loadedTrack != null || entry.loadFailure != null));
         info.addActionListener(e -> showTrackInformation(entry));
         menu.show(playlistList, event.getX(), event.getY());
+    }
+
+    private static JMenuItem addPlaylistMenuItem(JPopupMenu menu, String title) {
+        JMenuItem item = menu.add(title);
+        Font font = item.getFont();
+        item.setFont(font.deriveFont(font.getSize2D() + 1f));
+        Dimension size = item.getPreferredSize();
+        item.setPreferredSize(new Dimension(size.width + 18, size.height + 6));
+        return item;
     }
 
     void updatePlaylistChrome(int visibleCount, int totalCount) {
@@ -967,8 +984,7 @@ final class SwingPlayerView {
             duration.setText(value.durationText == null ? "--:--" : value.durationText);
             panel.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             String description = contentDescription(content);
-            panel.setToolTipText(display + (description.isEmpty() ? "" : "  ·  " + description)
-                    + "  ·  " + value.sourcePath);
+            panel.setToolTipText(display + (description.isEmpty() ? "" : "  ·  " + description));
             title.setFont(value == activeEntry ? activeFont : normalFont);
             title.setForeground(isSelected ? list.getSelectionForeground() : list.getForeground());
             Color detail = isSelected ? list.getSelectionForeground() : MUTED;

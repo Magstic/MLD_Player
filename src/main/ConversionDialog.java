@@ -80,17 +80,14 @@ final class ConversionDialog extends JDialog {
         fileList.addListSelectionListener(event -> refreshActions());
         add.addActionListener(event -> chooseInputs());
         remove.addActionListener(event -> {
-            int[] selected = fileList.getSelectedIndices();
-            // 從後往前移除，避免影響尚未移除項目的位置。
-            for (int i = selected.length - 1; i >= 0; i--) {
-                files().remove(selected[i]);
-            }
+            fileList.removeSelectedPaths(files());
             refreshActions();
         });
+        fileList.bindDeleteKey(remove);
         convert.addActionListener(event -> chooseOutput());
 
-        tabs.addTab("Melody", createMelodyTab());
-        tabs.addTab("Samples", sampleOptions);
+        addTab("Melody", createMelodyTab());
+        addTab("Samples", sampleOptions);
         JPanel fileActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
         fileActions.add(add);
         fileActions.add(Box.createHorizontalStrut(6));
@@ -117,6 +114,14 @@ final class ConversionDialog extends JDialog {
         pack();
         setMinimumSize(getSize());
         setLocationRelativeTo(owner);
+    }
+
+    private void addTab(String title, JPanel content) {
+        tabs.addTab(title, content);
+        JLabel label = new JLabel(title);
+        label.setFont(tabs.getFont());
+        label.setBorder(BorderFactory.createEmptyBorder(0, 3, 0, 3));
+        tabs.setTabComponentAt(tabs.getTabCount() - 1, label);
     }
 
     enum PlaylistMode {
@@ -271,6 +276,9 @@ final class ConversionDialog extends JDialog {
         version.setEnabled(!busy);
         sampleOptions.setEnabled(!busy);
         tabs.setEnabled(!busy);
+        for (int tab = 0; tab < tabs.getTabCount(); tab++) {
+            tabs.getTabComponentAt(tab).setEnabled(!busy);
+        }
         fileList.setEnabled(!busy);
         add.setEnabled(!busy);
         remove.setEnabled(!busy && !fileList.isSelectionEmpty());

@@ -125,7 +125,7 @@ public final class ExportService {
 
     /** Saves the original bytes of each selected MLD. A null name keeps the source file name. */
     public BatchArtifacts copyMldFiles(Map<Path, String> inputs, Path selectedDirectory) throws IOException {
-        Path outputDir = selectedDirectory.toAbsolutePath().normalize();
+        Path outputDir = outputRoot(selectedDirectory, "Save");
         return writeBatch(inputs.keySet(), outputDir, (input, root, stems, warnings) -> {
             String fileName = input.getFileName().toString();
             int dot = fileName.lastIndexOf('.');

@@ -80,6 +80,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         if (sessionActive) {
+            if (currentEntry == null) return;
             paused = !paused;
             view.setPaused(paused);
             return;
@@ -134,6 +135,35 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     @Override
     public void onPlaylistEntryActivated(PlaylistState.Entry entry) {
         openPlaylistEntry(entry);
+    }
+
+    @Override
+    public void onPlaylistDeleteRequested(List<PlaylistState.Entry> selected) {
+        if (!playlist.removeAll(selected)) return;
+        if (selected.contains(pendingPlaybackEntry)) pendingPlaybackEntry = null;
+
+        boolean removedCurrent = selected.contains(currentEntry);
+        if (removedCurrent) {
+            currentEntry = null;
+            currentTrack = null;
+            if (sessionActive) stopRequested = true;
+        }
+        boolean removedLoading = selected.contains(foregroundLoadEntry);
+        if (removedLoading) {
+            foregroundLoadEntry = null;
+            loading = false;
+            view.setLoading(false);
+        }
+
+        // 先解除待載入的曲目，再取消工作，避免完成回呼啟動已移除的曲目。
+        for (PlaylistState.Entry entry : selected) {
+            SwingWorker<ApplicationTrack, Void> worker = inFlightLoads.remove(entry);
+            if (worker != null) worker.cancel(false);
+        }
+        if ((removedCurrent || removedLoading) && !loading) {
+            view.showTrack(currentTrack == null ? null : currentEntry);
+        }
+        refreshPlaylistView();
     }
 
     @Override
@@ -351,7 +381,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
             @Override
             protected void done() {
-                inFlightLoads.remove(entry);
+                if (inFlightLoads.remove(entry) != this) return;
                 entry.metadataLoading = false;
                 ApplicationTrack track = null;
                 try {
@@ -447,7 +477,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
                     @Override
                     public void onPlaybackPrepared(Descriptor descriptor) {
-                        EventQueue.invokeLater(() -> view.setLoopMarkers(descriptor.loopMarkers));
+                        EventQueue.invokeLater(() -> {
+                            if (currentTrack == track) view.setLoopMarkers(descriptor.loopMarkers);
+                        });
                     }
 
                     @Override
@@ -455,7 +487,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                         SeekRequest appliedSeek = consumedSeek;
                         EventQueue.invokeLater(() -> {
                             // 忽略拖曳前或跳轉前的舊進度，避免滑塊被拉回先前位置。
-                            if (!draggingProgress && appliedSeek == seekRequest) {
+                            if (currentTrack == track && !draggingProgress && appliedSeek == seekRequest) {
                                 view.setPlaybackProgress(progress.fraction, progress.total);
                             }
                         });
@@ -520,6 +552,10 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         view.setPlaybackStopped();
         PlaylistState.Entry queuedEntry = pendingPlaybackEntry;
         pendingPlaybackEntry = null;
+        if (currentEntry == null) {
+            if (queuedEntry != null) openPlaylistEntry(queuedEntry);
+            return;
+        }
         if (failureMessage != null) {
             view.setProgressValue(0);
             view.showPlaybackFailure();

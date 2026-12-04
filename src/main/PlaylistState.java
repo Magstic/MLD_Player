@@ -39,6 +39,10 @@ final class PlaylistState {
         return new ArrayList<Entry>(entries);
     }
 
+    boolean removeAll(List<Entry> selected) {
+        return entries.removeAll(selected);
+    }
+
     int indexOf(Entry entry) {
         if (entry == null) {
             return -1;

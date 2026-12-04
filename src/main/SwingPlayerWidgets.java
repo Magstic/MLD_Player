@@ -11,6 +11,7 @@ import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -20,12 +21,15 @@ import java.util.function.Function;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListCellRenderer;
+import javax.swing.DefaultListModel;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JList;
 import javax.swing.JSlider;
+import javax.swing.KeyStroke;
 import javax.swing.ListModel;
+import javax.swing.ListSelectionModel;
 import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.border.Border;
@@ -71,6 +75,7 @@ final class SwingPlayerWidgets {
 
         PathList(ListModel<Path> paths, Function<Path, ?> titleForPath) {
             super(paths);
+            setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
             setToolTipText("");
             DefaultListCellRenderer renderer = new DefaultListCellRenderer();
             Border padding = BorderFactory.createEmptyBorder(6, 10, 6, 10);
@@ -79,6 +84,19 @@ final class SwingPlayerWidgets {
                 renderer.setBorder(padding);
                 return renderer;
             });
+        }
+
+        void bindDeleteKey(JButton remove) {
+            registerKeyboardAction(event -> remove.doClick(0), KeyStroke.getKeyStroke(KeyEvent.VK_DELETE, 0),
+                    JComponent.WHEN_FOCUSED);
+        }
+
+        void removeSelectedPaths(DefaultListModel<Path> paths) {
+            int[] selected = getSelectedIndices();
+            // 從後往前移除，避免尚未移除的項目索引改變。
+            for (int i = selected.length - 1; i >= 0; i--) {
+                paths.remove(selected[i]);
+            }
         }
 
         @Override
@@ -118,6 +136,17 @@ static final class PlayButton extends ControlButton {
     private void updateDescription() {
         String action = playing && !paused ? "Pause" : "Play";
         setDescription(action);
+    }
+
+    @Override
+    protected void paintBorder(Graphics graphics) {
+        int side = Math.min(getWidth(), getHeight()) - 8;
+        Graphics2D g2d = (Graphics2D) graphics.create();
+        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g2d.setColor(mix(getBackground(), getForeground(), 0.42f));
+        g2d.setStroke(new BasicStroke(1.25f));
+        g2d.drawRoundRect((getWidth() - side) / 2, (getHeight() - side) / 2, side - 1, side - 1, 10, 10);
+        g2d.dispose();
     }
 
     @Override

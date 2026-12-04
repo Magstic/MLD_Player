@@ -39,7 +39,6 @@ import javax.swing.JPanel;
 import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.KeyStroke;
-import javax.swing.ListSelectionModel;
 import javax.swing.SwingWorker;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
@@ -98,7 +97,7 @@ final class SoundSettingsDialog extends JDialog {
 
         JButton add = new JButton("Add");
         add.addActionListener(event -> addFonts());
-        remove.addActionListener(event -> removeFont());
+        remove.addActionListener(event -> removeFonts());
         soundFontActions.add(add);
         soundFontActions.add(Box.createHorizontalStrut(6));
         soundFontActions.add(remove);
@@ -107,7 +106,7 @@ final class SoundSettingsDialog extends JDialog {
         fontLabel.setLabelFor(fontList);
         soundFonts.add(fontLabel, BorderLayout.NORTH);
 
-        fontList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        fontList.bindDeleteKey(remove);
         fontList.getAccessibleContext().setAccessibleName("SoundFonts");
         JScrollPane scroll = new JScrollPane(fontList);
         scroll.setBorder(BorderFactory.createEmptyBorder());
@@ -121,15 +120,10 @@ final class SoundSettingsDialog extends JDialog {
         fontList.addListSelectionListener(event -> refreshFontActions());
         configure.addActionListener(event -> openConfigurator());
 
-        JButton cancel = new JButton("Cancel");
-        cancel.addActionListener(event -> setVisible(false));
         apply.addActionListener(event -> applySelection());
         JPanel footer = new JPanel(new BorderLayout());
         footer.add(soundFontActions, BorderLayout.LINE_START);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.TRAILING, 6, 0));
-        actions.add(cancel);
-        actions.add(apply);
-        footer.add(actions, BorderLayout.LINE_END);
+        footer.add(apply, BorderLayout.LINE_END);
         root.add(footer, BorderLayout.SOUTH);
         root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "cancel");
         root.getActionMap().put("cancel", new AbstractAction() {
@@ -206,10 +200,11 @@ final class SoundSettingsDialog extends JDialog {
     }
 
     private void refreshFontActions() {
-        boolean hasSelection = fontList.getSelectedValue() != null;
+        boolean hasSelection = !fontList.isSelectionEmpty();
+        boolean singleSelection = hasSelection && fontList.getMinSelectionIndex() == fontList.getMaxSelectionIndex();
         fontCards.show(fontContent, fonts.isEmpty() ? "empty" : "list");
         remove.setEnabled(hasSelection);
-        apply.setEnabled(selectedBackend != null && (selectedBackend != Backend.FLUIDSYNTH || hasSelection));
+        apply.setEnabled(selectedBackend != null && (selectedBackend != Backend.FLUIDSYNTH || singleSelection));
     }
 
     private void loadFonts() {
@@ -295,9 +290,10 @@ final class SoundSettingsDialog extends JDialog {
         }
     }
 
-    private void removeFont() {
+    private void removeFonts() {
         int index = fontList.getSelectedIndex();
-        fonts.remove(index);
+        if (index < 0) return;
+        fontList.removeSelectedPaths(fonts);
         fontList.setSelectedIndex(Math.min(index, fonts.getSize() - 1));
         refreshFontActions();
     }
@@ -305,6 +301,11 @@ final class SoundSettingsDialog extends JDialog {
     private void applySelection() {
         MidiOutput selection = outputs.get(selectedBackend);
         Path path = fontList.getSelectedValue();
+        if (fontList.getMinSelectionIndex() != fontList.getMaxSelectionIndex()) {
+            // 套用其他後端時，保留仍在清單中的既有選擇。
+            Path previous = existingPath(settings.get(SELECTED_FONT, ""));
+            path = fonts.contains(previous) ? previous : null;
+        }
         if (selectedBackend == Backend.FLUIDSYNTH) {
             try {
                 selection = selection.withSoundFont(path);
