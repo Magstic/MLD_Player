@@ -13,6 +13,7 @@ public final class AudioPcmTimeline {
     private final long totalFrames;
     private final Auxiliary3dTimeline spatial;
     private final NativePcmLoop continuingPcm;
+    private final MelodyActivity melody;
 
     AudioPcmTimeline(
             List<AudioPlaybackSource.Voice> voices,
@@ -20,7 +21,8 @@ public final class AudioPcmTimeline {
             long wholePassMicros,
             long linearFrameCount,
             Auxiliary3dTimeline spatial,
-            NativePcmLoop continuingPcm) {
+            NativePcmLoop continuingPcm,
+            MelodyActivity melody) {
         this.voices = voices;
         this.requestedWholeLoopCount = requestedWholeLoopCount;
         this.totalWholePasses = requestedWholeLoopCount < 0 ? -1 : Math.max(1, requestedWholeLoopCount + 1);
@@ -29,6 +31,7 @@ public final class AudioPcmTimeline {
         this.infinite = continuingPcm != null || requestedWholeLoopCount < 0;
         this.totalFrames = infinite ? Long.MAX_VALUE : finiteTotalFrames();
         this.continuingPcm = continuingPcm;
+        this.melody = melody;
         if (spatial == null || continuingPcm != null) {
             this.spatial = null;
         } else if (requestedWholeLoopCount != 0) {
@@ -62,6 +65,7 @@ public final class AudioPcmTimeline {
         if (continuingPcm != null) {
             continuingPcm.mix(buses, transportStartFrame, chunkEnd, firstStartMicros);
         } else {
+            buses.balanceSamples(melody, transportStartFrame, wholePassMicros, totalWholePasses);
             for (AudioPlaybackSource.Voice voice : voices) {
                 mixVoiceInstances(buses, transportStartFrame, chunkEnd, voice, firstStartMicros);
             }

@@ -25,11 +25,13 @@ final class SampledVoiceScheduler {
             new WeakHashMap<AudioProgram.SampledResource, DecodedSampledResource>();
     private final List<MutableVoice> voiceBuilders = new ArrayList<MutableVoice>();
     private final int globalSampledLevel;
+    private final boolean balanceSamples;
     private int resourceLevel = DEFAULT_RESOURCE_LEVEL;
     private int resourcePan = DEFAULT_RESOURCE_PAN;
 
-    SampledVoiceScheduler(int globalSampledLevel) {
+    SampledVoiceScheduler(int globalSampledLevel, boolean balanceSamples) {
         this.globalSampledLevel = globalSampledLevel;
+        this.balanceSamples = balanceSamples;
     }
 
     static boolean supports(AudioProgram audio) {
@@ -130,6 +132,9 @@ final class SampledVoiceScheduler {
         int rightGain = MfiAudioMixer.rightVoiceGain(
                 resourceLevel, startLevel, channelLevel, globalSampledLevel,
                 resourcePan, channelPan);
+        double playbackGain = balanceSamples
+                ? MfiAudioMixer.mixedSampleGain(decoded, voiceFrameCount, leftGain, rightGain, route)
+                : 1.0;
         MutableVoice started = new MutableVoice(
                 micros,
                 frame,
@@ -142,7 +147,8 @@ final class SampledVoiceScheduler {
                 leftGain,
                 rightGain,
                 route,
-                followsChannelRoute);
+                followsChannelRoute,
+                playbackGain);
         stopOldestIfNativePoolFull(voiceBuilders, started);
         voiceBuilders.add(started);
     }
@@ -163,7 +169,7 @@ final class SampledVoiceScheduler {
             long overlapStart = Math.max(start, voice.startFrame);
             long overlapEnd = Math.min(end, AudioPlaybackSource.safeAdd(voice.startFrame, voice.frameCount));
             if (overlapStart >= overlapEnd) continue;
-            AudioPlaybackSource.mixSampled(buses, voice.resource, voice.gainSegments,
+            AudioPlaybackSource.mixSampled(buses, voice.resource, voice.gainSegments, voice.playbackGain,
                     (int)(overlapStart - voice.startFrame), (int)(overlapStart - start),
                     (int)(overlapEnd - overlapStart));
         }
@@ -296,6 +302,7 @@ final class SampledVoiceScheduler {
         final long startMicros;
         final DecodedSampledResource resource;
         final int startLevel;
+        final double playbackGain;
         boolean followsChannelRoute;
         int route;
         final List<AudioPlaybackSource.GainSegment> gainSegments =
@@ -313,13 +320,15 @@ final class SampledVoiceScheduler {
                 int leftGain,
                 int rightGain,
                 int route,
-                boolean followsChannelRoute) {
+                boolean followsChannelRoute,
+                double playbackGain) {
             super(startFrame, frameCount, logicalChannel, slot, audioType);
             this.startMicros = startMicros;
             this.resource = resource;
             this.startLevel = startLevel;
             this.route = route;
             this.followsChannelRoute = followsChannelRoute;
+            this.playbackGain = playbackGain;
             addGainSegment(0, leftGain, rightGain);
         }
 
@@ -343,7 +352,7 @@ final class SampledVoiceScheduler {
 
         AudioPlaybackSource.Voice freeze() {
             return new AudioPlaybackSource.SampledVoice(
-                    startMicros, startFrame, resource, (int)frameCount, gainSegments);
+                    startMicros, startFrame, resource, (int)frameCount, gainSegments, playbackGain);
         }
     }
 

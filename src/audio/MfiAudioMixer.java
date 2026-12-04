@@ -93,19 +93,53 @@ public final class MfiAudioMixer {
         return (int)(((long)sample * (long)gain) >> 15);
     }
 
+    private static final float AUX_GAIN = 0x1.6a09e6p-1f;
+    private static final int FULL_SCALE_BUS = 32768 << 6;
+    private static final int MIXED_SAMPLE_PEAK_THRESHOLD = FULL_SCALE_BUS / 16;
+
+    /**
+     * Playback headroom for a sample sharing the mix with melody. Above the peak
+     * threshold, halve the excess in dB when the melody envelope is fully active.
+     */
+    static double mixedSampleGain(DecodedSampledResource resource, int frames,
+            int leftGain, int rightGain, int route) {
+        long peak = 0;
+        for (int frame = 0; frame < frames; frame++) {
+            long left = applyVoiceGain(resource.leftAt(frame), leftGain);
+            long right = applyVoiceGain(resource.rightAt(frame), rightGain);
+            long magnitude = route == 0 ? Math.max(Math.abs(left), Math.abs(right)) : Math.abs(left + right);
+            peak = Math.max(peak, magnitude);
+        }
+        double outputPeak = route == 0 ? peak : peak * (double)AUX_GAIN;
+        return outputPeak <= MIXED_SAMPLE_PEAK_THRESHOLD ? 1.0 : Math.sqrt(MIXED_SAMPLE_PEAK_THRESHOLD / outputPeak);
+    }
+
     /** Per-route accumulators for one render window and the ordinary SoundLib output. */
     static final class Buses {
-        private static final float AUX_GAIN = 0x1.6a09e6p-1f;
         private final int[] left;
         private final int[] right;
         private final int[][] auxiliary = new int[Auxiliary3dTimeline.SOURCE_COUNT][];
         private boolean hasAuxiliary;
         private Auxiliary3dTimeline.Gains[][] spatial;
         private int spatialFrameOffset;
+        private float[] sampleActivity;
 
         Buses(int frames) {
             left = new int[frames];
             right = new int[frames];
+        }
+
+        void balanceSamples(MelodyActivity melody, long startFrame, long passMicros, int passes) {
+            if (melody != null) sampleActivity = melody.forFrames(startFrame, left.length, passMicros, passes);
+        }
+
+        void addSampled(int frame, int route, int mixedLeft, int mixedRight, double playbackGain) {
+            if (sampleActivity != null && playbackGain < 1.0) {
+                double gain = 1.0 - sampleActivity[frame] * (1.0 - playbackGain);
+                mixedLeft = (int)Math.round(mixedLeft * gain);
+                mixedRight = (int)Math.round(mixedRight * gain);
+            }
+            add(frame, route, mixedLeft, mixedRight);
         }
 
         void positionAuxiliary(Auxiliary3dTimeline timeline, long firstFrame, long seekMicros) {

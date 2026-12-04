@@ -43,7 +43,7 @@ public final class AudioRenderer {
     public AudioPlaybackSource preparePlayback(NativeProgram program) {
         requireVerifiedProgram(program);
         SynthBackend synth = FtSynthRenderer.hasFtSound(program) ? SynthBackend.FT : SynthBackend.NONE;
-        return prepareNativePlayback(program, synth, program.nativeLoop != null);
+        return prepareNativePlayback(program, synth, true);
     }
 
     /** Estimates linear duration from semantic start/stop actions without decoding sample payloads. */
@@ -110,8 +110,16 @@ public final class AudioRenderer {
 
 
     private AudioPlaybackSource prepareNativePlayback(
-            NativeProgram program, SynthBackend synth, boolean continuePcm) {
-        SampledVoiceScheduler sampled = new SampledVoiceScheduler(program.audio.globalSampledLevel);
+            NativeProgram program, SynthBackend synth, boolean playback) {
+        boolean continuePcm = playback && program.nativeLoop != null;
+        MelodyActivity melody = null;
+        if (playback && !continuePcm && program.audio.hasSampleStarts() && !program.melody.noteActions.isEmpty()) {
+            melody = new MelodyActivity();
+            melody.append(program.melody.noteActions, Integer.MAX_VALUE,
+                    tick -> AudioPlaybackSource.playbackMicrosAt(program, tick));
+            if (melody.isEmpty()) melody = null;
+        }
+        SampledVoiceScheduler sampled = new SampledVoiceScheduler(program.audio.globalSampledLevel, melody != null);
         for (AudioProgram.AudioAction action : program.audio.executionActions) {
             sampled.apply(action, AudioPlaybackSource.playbackMicrosAt(program, action.rawTick));
         }
@@ -142,7 +150,8 @@ public final class AudioRenderer {
                 replacedNoteOrders,
                 spatial.isEmpty() ? null : spatial,
                 continuePcm ? program : null,
-                synth == SynthBackend.FT);
+                synth == SynthBackend.FT,
+                melody);
     }
 
     private static void requireVerifiedProgram(NativeProgram program) {

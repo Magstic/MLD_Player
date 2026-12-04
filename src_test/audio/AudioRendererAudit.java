@@ -13,6 +13,7 @@ import java.util.zip.CRC32;
 import mld.compile.MldCompiler;
 import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
+import mld.decode.NoteEvent;
 import mld.decode.ResourceEvent;
 import mld.decode.SystemEvent;
 import mld.decode.TrackDecoder;
@@ -21,6 +22,7 @@ import mld.format.MldDocument;
 import mld.format.TopLevelChunk;
 import mld.semantic.AudioProgram;
 import mld.semantic.Diagnostic;
+import mld.semantic.MelodyProgram;
 import mld.semantic.NativeCompiler;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
@@ -39,6 +41,7 @@ public final class AudioRendererAudit {
         Sfx8001FixtureVectors.audit();
         Sfx8001TwoBitFixtureVectors.audit();
         auditVerifiedMixerVectors();
+        auditMixedPlaybackBalance();
         auditVerifiedLegacyRendererWiring();
         auditActiveAdatRendererWiring();
         auditAdatSelectorSubchunks();
@@ -1090,6 +1093,103 @@ public final class AudioRendererAudit {
                 renderer.render(appended).copyInterleavedPcm16());
     }
 
+    private static void auditMixedPlaybackBalance() throws IOException {
+        MldCompiler compiler = new MldCompiler();
+        AudioRenderer renderer = new AudioRenderer();
+        byte[] start = {0, 0x7F, 0, 0};
+        byte[] mix = {0, 0x7F, 0, 0, 8, 15, 16};
+        byte[] loud = new byte[4096];
+        Arrays.fill(loud, (byte)0x77);
+        byte[] adat = adatPayload(0x81, 3, 16, 4, 1, loud);
+        NativeProgram sampled = compiler.compile(adatFixture('5', 1, adat, null, start)).getNativeProgram();
+        NativeProgram mixed = compiler.compile(adatFixture('5', 1, adat, null, mix)).getNativeProgram();
+        eq("mixed balance fixture contains melody", 1, mixed.melody.notes.size());
+        short[] original = renderer.render(sampled).copyInterleavedPcm16();
+        int frames = original.length / 2;
+        eqShorts("sample-only playback keeps native PCM", original, playbackSamples(renderer, sampled, frames));
+        eqShorts("mixed sample export keeps native PCM", original,
+                Arrays.copyOf(renderer.renderSampled(mixed, 32000).copyInterleavedPcm16(), original.length));
+
+        short[] balanced = playbackSamples(renderer, mixed, frames);
+        MelodyProgram.NativeNote note = mixed.melody.notes.get(0);
+        long onset = AudioPlaybackSource.playbackMicrosAt(mixed, note.rawStartTick);
+        long release = AudioPlaybackSource.playbackMicrosAt(mixed, note.rawEndTick);
+        int onsetFrame = (int)AudioPlaybackSource.microsToFrameCeil(onset, 32000);
+        int fullGainFrame = (int)AudioPlaybackSource.microsToFrameCeil(release + 100000L, 32000);
+        eqShorts("loud sample keeps its level before melody", Arrays.copyOf(original, onsetFrame * 2),
+                Arrays.copyOf(balanced, onsetFrame * 2));
+        if (fullGainFrame >= frames) fail("fixture has a sample tail", Integer.toString(fullGainFrame));
+        eqShorts("loud sample regains its level after melody",
+                Arrays.copyOfRange(original, fullGainFrame * 2, original.length),
+                Arrays.copyOfRange(balanced, fullGainFrame * 2, balanced.length));
+        int originalPeak = 0;
+        int balancedPeak = 0;
+        int fullyDucked = (int)AudioPlaybackSource.microsToFrameCeil(onset + 8000L, 32000);
+        int releaseFrame = (int)AudioPlaybackSource.microsToFrameFloor(release, 32000);
+        for (int i = fullyDucked * 2; i < releaseFrame * 2; i++) {
+            originalPeak = Math.max(originalPeak, Math.abs((int)original[i]));
+            balancedPeak = Math.max(balancedPeak, Math.abs((int)balanced[i]));
+        }
+        if (balancedPeak <= 2048 || balancedPeak >= originalPeak) {
+            fail("mixed playback adds headroom for loud samples", originalPeak + " -> " + balancedPeak);
+        }
+        float settledGain = balancedPeak / (float)originalPeak;
+        int duringAttack = onsetFrame + 128;
+        float attackGain = balanced[duringAttack * 2] / (float)original[duringAttack * 2];
+        int duringRelease = releaseFrame + 1600;
+        float releaseGain = balanced[duringRelease * 2] / (float)original[duringRelease * 2];
+        if (!(settledGain < attackGain && attackGain < 1.0f)
+                || !(settledGain < releaseGain && releaseGain < 1.0f)) {
+            fail("mixed playback fades into and out of attenuation", attackGain + " / " + releaseGain);
+        }
+
+        AudioPlaybackSource mixedSource = renderer.preparePlayback(mixed);
+        AudioPcmTimeline mixedTimeline = mixedSource.forTransport(0, mixedSource.getLinearDurationMicros());
+        short[] seek = new short[257 * 2];
+        ByteBuffer.wrap(mixedTimeline.renderFrames(duringAttack, 257))
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(seek);
+        eqShorts("mix envelope is independent of the render window",
+                Arrays.copyOfRange(balanced, duringAttack * 2, (duringAttack + 257) * 2), seek);
+
+        byte[] loopTrack = ByteBuffer.allocate(mix.length + 8)
+                .put(new byte[] {0, (byte)0xFF, (byte)0xDD, 0})
+                .put(mix)
+                .put(new byte[] {64, (byte)0xFF, (byte)0xDD, 1}).array();
+        NativeProgram looped = compiler.compile(adatFixture('5', 1, adat, null, loopTrack)).getNativeProgram();
+        AudioPlaybackSource source = renderer.preparePlayback(looped);
+        AudioPcmTimeline timeline = source.forTransport(0, source.getLinearDurationMicros());
+        long repeat = timeline.frameAtMicros(looped.nativeLoop.initialEndMicros());
+        ByteBuffer repeatedPcm = ByteBuffer.wrap(timeline.renderFrames(repeat, frames))
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (short sample : balanced) eq("native loop retains mixed sample balance", sample, repeatedPcm.getShort());
+
+        byte[] quiet = adatPayload(0x81, 3, 16, 4, 1, new byte[] {0x12, 0x34});
+        NativeProgram quietMix = compiler.compile(adatFixture('5', 1, quiet, null, mix)).getNativeProgram();
+        short[] quietPcm = renderer.renderSampled(quietMix, 32000).copyInterleavedPcm16();
+        eqShorts("quiet samples in mixed playback keep their level", quietPcm,
+                playbackSamples(renderer, quietMix, quietPcm.length / 2));
+
+        MldDocument cueDocument = activeAdatDocument(16, 4, 1, loud);
+        NativeProgram cue = compile(cueDocument, Arrays.asList(
+                new SystemEvent(0, 0, 0, 0, 0xE5, 9, TrackDecoder.commandName(0xE5), 0, -1),
+                resource(1, 0, 0x00, 0),
+                new NoteEvent(0, 2, 8, 8, 7, 0, 7, 16, 1, 0, 1)), 24);
+        eq("timing cue uses the quietest nominal drum velocity", 2, cue.melody.notes.get(0).velocity);
+        if (!cue.melody.notes.get(0).channel.percussion) fail("timing cue", "expected percussion");
+        StereoPcm cuePcm = renderer.renderSampled(cue, 32000);
+        assertSignalInRange("timing cue overlaps a sample", cuePcm, onsetFrame, releaseFrame);
+        eqShorts("minimum-velocity drum cues do not attenuate the sample", cuePcm.copyInterleavedPcm16(),
+                playbackSamples(renderer, cue, cuePcm.getFrameCount()));
+    }
+
+    private static short[] playbackSamples(AudioRenderer renderer, NativeProgram program, int frames) {
+        AudioPlaybackSource source = renderer.preparePlayback(program);
+        byte[] bytes = source.forTransport(0, source.getLinearDurationMicros()).renderFrames(0, frames);
+        short[] samples = new short[bytes.length / 2];
+        ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples);
+        return samples;
+    }
+
     private static void auditMfi4DirectAdatPlayback() throws IOException {
         byte[] adat = adatPayload(0x81, 3, 8, 4, 1, new byte[] {0x12, 0x34});
         byte[] extraAdat = adatPayload(0x81, 3, 8, 4, 1, repeatedEncoded(128));
@@ -1945,6 +2045,7 @@ public final class AudioRendererAudit {
                 -1,
                 passMicros,
                 1L,
+                null,
                 null,
                 null);
         long frame = passMicros * 1000L * AudioPlaybackSource.NATIVE_SAMPLE_RATE / 1000000L;

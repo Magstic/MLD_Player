@@ -24,6 +24,7 @@ public final class AudioPlaybackSource {
     private final Auxiliary3dTimeline spatial;
     private final NativeProgram continuingProgram;
     private final boolean playFt;
+    private final MelodyActivity melody;
 
     AudioPlaybackSource(
             long semanticEndMicros,
@@ -31,12 +32,14 @@ public final class AudioPlaybackSource {
             Set<Integer> replacedNoteOrders,
             Auxiliary3dTimeline spatial,
             NativeProgram continuingProgram,
-            boolean playFt) {
+            boolean playFt,
+            MelodyActivity melody) {
         this.voices = Collections.unmodifiableList(new ArrayList<Voice>(voices));
         this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
         this.spatial = spatial;
         this.continuingProgram = continuingProgram;
         this.playFt = playFt;
+        this.melody = melody;
         long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
             end = Math.max(end, safeAdd(voice.startFrame, voice.frameCount));
@@ -97,7 +100,8 @@ public final class AudioPlaybackSource {
                 wholePassMicros,
                 linearFrameCount,
                 spatial,
-                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, playFt));
+                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, playFt),
+                melody);
     }
 
     public long transportDurationMicros(int requestedLoopCount, long wholePassMicros) {
@@ -139,9 +143,10 @@ public final class AudioPlaybackSource {
     static final class SampledVoice extends Voice {
         private final DecodedSampledResource resource;
         private final List<GainSegment> gainSegments;
+        private final double playbackGain;
 
         SampledVoice(long startMicros, long startFrame, DecodedSampledResource resource,
-                int frameCount, List<GainSegment> gainSegments) {
+                int frameCount, List<GainSegment> gainSegments, double playbackGain) {
             super(startMicros, startFrame, frameCount, 1);
             if (resource == null) throw new IllegalArgumentException("resource == null");
             if (gainSegments == null || gainSegments.isEmpty()) {
@@ -152,6 +157,7 @@ public final class AudioPlaybackSource {
             }
             this.resource = resource;
             this.gainSegments = new ArrayList<GainSegment>(gainSegments);
+            this.playbackGain = playbackGain;
             if (this.gainSegments.get(0).sourceFrame != 0) {
                 throw new IllegalArgumentException("first gain segment must start at source frame 0");
             }
@@ -159,7 +165,7 @@ public final class AudioPlaybackSource {
 
         @Override
         void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
-            mixSampled(buses, resource, gainSegments, sourceIndex, targetIndex, count);
+            mixSampled(buses, resource, gainSegments, playbackGain, sourceIndex, targetIndex, count);
         }
     }
 
@@ -232,7 +238,7 @@ public final class AudioPlaybackSource {
     }
 
     static void mixSampled(MfiAudioMixer.Buses buses, DecodedSampledResource resource,
-            List<GainSegment> gainSegments, int sourceIndex, int targetIndex, int count) {
+            List<GainSegment> gainSegments, double playbackGain, int sourceIndex, int targetIndex, int count) {
         int segmentIndex = gainSegmentAt(gainSegments, sourceIndex);
         GainSegment segment = gainSegments.get(segmentIndex);
         for (int i = 0; i < count; i++) {
@@ -243,7 +249,7 @@ public final class AudioPlaybackSource {
             }
             int left = MfiAudioMixer.applyVoiceGain(resource.leftAt(sourceFrame), segment.leftGain);
             int right = MfiAudioMixer.applyVoiceGain(resource.rightAt(sourceFrame), segment.rightGain);
-            buses.add(targetIndex + i, segment.route, left, right);
+            buses.addSampled(targetIndex + i, segment.route, left, right, playbackGain);
         }
     }
 

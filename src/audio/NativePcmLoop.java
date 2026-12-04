@@ -18,6 +18,7 @@ final class NativePcmLoop {
     private List<AudioProgram.AudioAction> actions;
     private List<AudioProgram.ResourceEventState> resourceEvents;
     private Auxiliary3dTimeline spatial;
+    private MelodyActivity melody;
     private int actionIndex;
     private int resourceEventIndex;
     private long previousWindowStart;
@@ -60,6 +61,8 @@ final class NativePcmLoop {
             actionIndex++;
         }
         scheduler.discardBefore(start);
+        melody.discardBefore(AudioPlaybackSource.frameToMicrosCeil(start, AudioPlaybackSource.NATIVE_SAMPLE_RATE));
+        buses.balanceSamples(melody, start, 0L, 1);
         scheduler.mix(buses, start, end, firstVoiceMicros);
         if (ftSynth != null) ftSynth.mix(buses, start, end, firstVoiceMicros);
         if (!spatial.isEmpty()) {
@@ -82,7 +85,7 @@ final class NativePcmLoop {
     }
 
     private void reset() {
-        scheduler = new SampledVoiceScheduler(program.audio.globalSampledLevel);
+        scheduler = new SampledVoiceScheduler(program.audio.globalSampledLevel, true);
         runtime = null;
         cycle = null;
         actions = program.audio.executionActions;
@@ -96,6 +99,8 @@ final class NativePcmLoop {
         resourceEventIndex = 0;
         previousWindowStart = 0L;
         nextCycleMicros = program.nativeLoop.initialEndMicros();
+        melody = new MelodyActivity();
+        melody.append(program.melody.noteActions, program.nativeLoop.initialEndRawTick(), this::actionMicros);
     }
 
     private void advanceCycle() {
@@ -114,6 +119,7 @@ final class NativePcmLoop {
         actionIndex = 0;
         resourceEventIndex = 0;
         nextCycleMicros = cycle.transportEndMicros;
+        melody.append(cycle.program.melody.noteActions, Integer.MAX_VALUE, this::actionMicros);
     }
 
     private long actionMicros(int rawTick) {
