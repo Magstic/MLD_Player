@@ -1,6 +1,7 @@
 package playback;
 
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 import javax.sound.midi.MidiDevice;
 import javax.sound.midi.MidiSystem;
@@ -36,11 +37,12 @@ final class MidiOutputConnection implements AutoCloseable {
         this.output = output;
     }
 
-    static MidiOutputConnection open(MidiOutput requestedOutput, MasterVolume masterVolume)
-            throws MidiUnavailableException {
+    static MidiOutputConnection open(MidiOutput requestedOutput, MasterVolume masterVolume,
+            BooleanSupplier stopRequested) throws MidiUnavailableException, InterruptedException {
         boolean explicit = requestedOutput != null;
         MidiOutput output = explicit ? requestedOutput : MidiOutputCatalog.preferredAutomaticOutput();
-        OpenedOutput opened = openRaw(output, explicit);
+        OpenedOutput opened = openRaw(output, explicit, stopRequested);
+        if (opened == null) return null;
         Receiver receiver = opened.receiver;
         MasterVolumeReceiver volumeReceiver = null;
         if (masterVolume != null) {
@@ -100,9 +102,11 @@ final class MidiOutputConnection implements AutoCloseable {
         }
     }
 
-    private static OpenedOutput openRaw(MidiOutput output, boolean explicit) throws MidiUnavailableException {
+    private static OpenedOutput openRaw(MidiOutput output, boolean explicit, BooleanSupplier stopRequested)
+            throws MidiUnavailableException, InterruptedException {
         if (output.backend == MidiOutput.Backend.FLUIDSYNTH) {
-            return new OpenedOutput(null, null, FluidSynthBackend.openReceiver(output), output);
+            Receiver receiver = FluidSynthBackend.openReceiver(output, stopRequested);
+            return receiver == null ? null : new OpenedOutput(null, null, receiver, output);
         }
         if (output.backend == MidiOutput.Backend.MIDI_DEVICE) {
             MidiDevice device = MidiOutputCatalog.findReceiverDevice(output.deviceNameFragment);

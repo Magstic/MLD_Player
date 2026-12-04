@@ -56,7 +56,6 @@ import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
-import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JSlider;
 import javax.swing.ListCellRenderer;
@@ -105,7 +104,7 @@ final class SwingPlayerView {
     private SwingPlayerWidgets.ProgressBar progressBar;
     private final CardLayout timelineCards = new CardLayout();
     private final JPanel timelineControl = new JPanel(timelineCards);
-    private final JProgressBar loadingBar = new JProgressBar();
+    private final SwingPlayerWidgets.LoadingBar loadingBar = new SwingPlayerWidgets.LoadingBar();
     private JLabel playlistCountLabel;
     private SwingPlayerWidgets.LoopButton loopButton;
     private JList<PlaylistState.Entry> playlistList;
@@ -216,13 +215,24 @@ final class SwingPlayerView {
     }
 
     void setLoading(boolean loading) {
-        loadingBar.setIndeterminate(loading);
-        timelineCards.show(timelineControl, loading ? "loading" : "position");
-        playButton.setEnabled(!loading);
+        setTimelineLoading(loading);
         if (loading) {
             showTrackInfo("Loading…", "");
             showTime(0, 0);
         }
+    }
+
+    void setPlaybackPreparing() {
+        progressBar.setPlaybackValue(0);
+        showTime(0, totalSeconds);
+        setTimelineLoading(true);
+    }
+
+    private void setTimelineLoading(boolean loading) {
+        if (loading) progressBar.setSeekEnabled(false);
+        loadingBar.setIndeterminate(loading);
+        timelineCards.show(timelineControl, loading ? "loading" : "position");
+        playButton.setEnabled(!loading);
     }
 
     void showTrack(PlaylistState.Entry entry) {
@@ -242,6 +252,7 @@ final class SwingPlayerView {
     }
 
     void setPlaybackStarted() {
+        setTimelineLoading(false);
         progressBar.setPlaybackValue(0);
         progressBar.setSeekEnabled(true);
         playButton.setPlaying(true);
@@ -300,6 +311,7 @@ final class SwingPlayerView {
     }
 
     void setPlaybackStopped() {
+        setTimelineLoading(false);
         progressBar.setSeekEnabled(false);
         playButton.setPlaying(false);
         playButton.setPaused(false);
@@ -571,8 +583,16 @@ final class SwingPlayerView {
                 listener::onSeekDragStarted,
                 fraction -> showTime((long) (totalSeconds * fraction), totalSeconds),
                 listener::onSeekRequested);
+        // 原生載入動畫和滑軌共用同一行，置中顯示。
+        JPanel loadingTrack = new JPanel(new GridBagLayout());
+        loadingTrack.setOpaque(false);
+        GridBagConstraints loadingCell = new GridBagConstraints();
+        loadingCell.weightx = 1;
+        loadingCell.fill = GridBagConstraints.HORIZONTAL;
+        loadingCell.insets = new Insets(0, 8, 0, 8);
+        loadingTrack.add(loadingBar, loadingCell);
         timelineControl.add(progressBar, "position");
-        timelineControl.add(loadingBar, "loading");
+        timelineControl.add(loadingTrack, "loading");
         timeline.add(positionLabel, BorderLayout.WEST);
         timeline.add(timelineControl, BorderLayout.CENTER);
         timeline.add(durationLabel, BorderLayout.EAST);

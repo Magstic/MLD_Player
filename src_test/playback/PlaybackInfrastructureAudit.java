@@ -11,6 +11,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import javax.sound.midi.MidiMessage;
 import javax.sound.midi.Receiver;
@@ -142,6 +145,7 @@ public final class PlaybackInfrastructureAudit {
         boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
         Path launcher = directory.resolve(windows ? "synth.cmd" : "synth.sh");
         Path record = directory.resolve("arguments.txt");
+        Path replyGate = directory.resolve("startup-reply");
         Path soundFont = directory.resolve("Sound Font.sf2");
         String java = Paths.get(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java").toString();
         String classpath = System.getProperty("java.class.path");
@@ -149,6 +153,7 @@ public final class PlaybackInfrastructureAudit {
                 ? "@echo off\r\n\"" + java + "\" -cp \"" + classpath + "\" playback.PlaybackInfrastructureAudit --fake-fluid-synth \"" + record + "\" %*\r\n"
                 : "#!/bin/sh\nexec " + shellQuote(java) + " -cp " + shellQuote(classpath)
                         + " playback.PlaybackInfrastructureAudit --fake-fluid-synth " + shellQuote(record.toString()) + " \"$@\"\n";
+        FutureTask<Void> playback = null;
         try {
             Files.write(launcher, script.getBytes(StandardCharsets.UTF_8));
             if (!windows && !launcher.toFile().setExecutable(true)) {
@@ -157,13 +162,32 @@ public final class PlaybackInfrastructureAudit {
             Files.write(soundFont, new byte[0]);
             MidiOutput output = new MidiOutput(
                     "test", MidiOutput.Backend.FLUIDSYNTH, null, launcher.toString(), soundFont);
-            try (MidiOutputConnection connection = MidiOutputConnection.open(output, new MasterVolume(64))) {
-                connection.sendBatch(Arrays.asList(
-                        shortMessage(ShortMessage.CONTROL_CHANGE, 0, 7, 100),
-                        shortMessage(ShortMessage.NOTE_ON, 0, 60, 90),
-                        shortMessage(ShortMessage.NOTE_ON, 1, 64, 87),
-                        shortMessage(ShortMessage.NOTE_OFF, 0, 60, 0)));
+            playback = new FutureTask<Void>(() -> {
+                try (MidiOutputConnection connection = MidiOutputConnection.open(output, new MasterVolume(64), () -> false)) {
+                    connection.sendBatch(Arrays.asList(
+                            shortMessage(ShortMessage.CONTROL_CHANGE, 0, 7, 100),
+                            shortMessage(ShortMessage.NOTE_ON, 0, 60, 90),
+                            shortMessage(ShortMessage.NOTE_ON, 1, 64, 87),
+                            shortMessage(ShortMessage.NOTE_OFF, 0, 60, 0)));
+                }
+                return null;
+            });
+            Thread player = new Thread(playback, "FluidSynth startup audit");
+            player.setDaemon(true);
+            player.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!Files.exists(replyGate) && !playback.isDone() && System.nanoTime() - deadline < 0) {
+                Thread.sleep(10L);
             }
+            if (!Files.exists(replyGate)) throw new AssertionError("FluidSynth startup was not queried");
+            try {
+                playback.get(100L, TimeUnit.MILLISECONDS);
+                throw new AssertionError("The receiver opened before FluidSynth could answer");
+            } catch (TimeoutException expected) {
+                // The simulated loader deliberately withholds its response.
+            }
+            Files.delete(replyGate);
+            playback.get(5L, TimeUnit.SECONDS);
             List<String> lines = Files.readAllLines(record, StandardCharsets.UTF_8);
             String inputrc = lines.get(0);
             if ("null".equals(inputrc) || inputrc.equals(System.getenv("INPUTRC"))
@@ -189,6 +213,8 @@ public final class PlaybackInfrastructureAudit {
                 throw new AssertionError("FluidSynth launch/send/close lifecycle lost or reordered commands");
             }
         } finally {
+            if (playback != null) playback.cancel(true);
+            Files.deleteIfExists(replyGate);
             Files.deleteIfExists(record);
             Files.deleteIfExists(launcher);
             Files.deleteIfExists(soundFont);
@@ -206,7 +232,8 @@ public final class PlaybackInfrastructureAudit {
     }
 
     private static void runFakeFluidSynth(String[] args) throws Exception {
-        try (PrintWriter record = new PrintWriter(Files.newBufferedWriter(Paths.get(args[1]), StandardCharsets.UTF_8));
+        Path logPath = Paths.get(args[1]);
+        try (PrintWriter record = new PrintWriter(Files.newBufferedWriter(logPath, StandardCharsets.UTF_8));
                 BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
             String inputrc = System.getenv("INPUTRC");
             record.println(inputrc);
@@ -219,6 +246,15 @@ public final class PlaybackInfrastructureAudit {
             String line;
             while ((line = input.readLine()) != null) {
                 record.println(line);
+                if (line.startsWith("echo ")) {
+                    System.out.println("> " + line);
+                    System.out.flush();
+                    Path replyGate = logPath.resolveSibling("startup-reply");
+                    Files.createFile(replyGate);
+                    while (Files.exists(replyGate)) Thread.sleep(10L);
+                    System.out.println("> " + line.substring(5));
+                    System.out.flush();
+                }
                 if ("quit".equals(line)) break;
             }
         }

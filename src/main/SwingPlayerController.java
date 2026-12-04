@@ -464,7 +464,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         draggingProgress = false;
         stopRequested = false;
         seekRequest = null;
-        view.setPlaybackStarted();
+        view.setPlaybackPreparing();
         view.repaintPlaylist();
 
         Thread worker = new Thread(() -> {
@@ -478,7 +478,10 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                     @Override
                     public void onPlaybackPrepared(Descriptor descriptor) {
                         EventQueue.invokeLater(() -> {
-                            if (currentTrack == track) view.setLoopMarkers(descriptor.loopMarkers);
+                            if (currentTrack == track && !stopRequested) {
+                                view.setLoopMarkers(descriptor.loopMarkers);
+                                view.setPlaybackStarted();
+                            }
                         });
                     }
 

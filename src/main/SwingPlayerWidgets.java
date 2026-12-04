@@ -26,6 +26,7 @@ import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JList;
+import javax.swing.JProgressBar;
 import javax.swing.JSlider;
 import javax.swing.KeyStroke;
 import javax.swing.ListModel;
@@ -354,6 +355,12 @@ static final class VolumeIcon extends JComponent {
 }
 
 static class MinimalSliderUI extends BasicSliderUI {
+    static final int TRACK_HEIGHT = 4;
+
+    static Color unplayedTrackColor() {
+        return mix(UIManager.getColor("Panel.background"), UIManager.getColor("Label.foreground"), 0.3f);
+    }
+
     MinimalSliderUI(JSlider slider) {
         super(slider);
     }
@@ -407,18 +414,18 @@ static class MinimalSliderUI extends BasicSliderUI {
     public void paintTrack(Graphics g) {
         Graphics2D g2d = (Graphics2D) g.create();
         g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        int centerY = trackRect.y + trackRect.height / 2;
+        int top = trackRect.y + (trackRect.height - TRACK_HEIGHT) / 2;
         int startX = trackRect.x;
         int endX = trackRect.x + trackRect.width;
         int thumbX = thumbRect.x + thumbRect.width / 2;
         Color ink = UIManager.getColor("Label.foreground");
-        g2d.setColor(mix(UIManager.getColor("Panel.background"), ink, 0.3f));
-        g2d.fillRoundRect(startX, centerY - 2, endX - startX, 4, 4, 4);
+        g2d.setColor(unplayedTrackColor());
+        g2d.fillRoundRect(startX, top, endX - startX, TRACK_HEIGHT, TRACK_HEIGHT, TRACK_HEIGHT);
         g2d.setColor(ink);
         if (slider.getComponentOrientation().isLeftToRight()) {
-            g2d.fillRoundRect(startX, centerY - 2, Math.max(0, thumbX - startX), 4, 4, 4);
+            g2d.fillRoundRect(startX, top, Math.max(0, thumbX - startX), TRACK_HEIGHT, TRACK_HEIGHT, TRACK_HEIGHT);
         } else {
-            g2d.fillRoundRect(thumbX, centerY - 2, Math.max(0, endX - thumbX), 4, 4, 4);
+            g2d.fillRoundRect(thumbX, top, Math.max(0, endX - thumbX), TRACK_HEIGHT, TRACK_HEIGHT, TRACK_HEIGHT);
         }
         g2d.dispose();
     }
@@ -432,6 +439,31 @@ static class MinimalSliderUI extends BasicSliderUI {
         g2d.setColor(UIManager.getColor("Label.foreground"));
         g2d.fillOval(thumb.x, thumb.y, thumb.width, thumb.height);
         g2d.dispose();
+    }
+}
+
+static final class LoadingBar extends JProgressBar {
+    private static final long serialVersionUID = 1L;
+
+    LoadingBar() {
+        setOpaque(false);
+        setBorder(BorderFactory.createEmptyBorder());
+        setBorderPainted(false);
+        setPreferredSize(new Dimension(1, MinimalSliderUI.TRACK_HEIGHT));
+        getAccessibleContext().setAccessibleName("Preparing playback");
+    }
+
+    @Override
+    protected void paintComponent(Graphics graphics) {
+        Graphics2D track = (Graphics2D) graphics.create();
+        track.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        track.setColor(MinimalSliderUI.unplayedTrackColor());
+        int height = getHeight();
+        track.fillRoundRect(0, 0, getWidth(), height, height, height);
+        track.dispose();
+
+        // 主題仍負責繪製移動的區塊，整條滑軌使用播放器的底色。
+        getUI().paint(graphics, this);
     }
 }
 

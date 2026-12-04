@@ -12,7 +12,9 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import javax.sound.midi.MidiMessage;
 import javax.sound.midi.MidiUnavailableException;
@@ -36,17 +38,24 @@ final class FluidSynthBackend {
         return new MidiOutput(displayName, MidiOutput.Backend.FLUIDSYNTH, null, command, soundFont);
     }
 
-    static Receiver openReceiver(MidiOutput output) throws MidiUnavailableException {
+    static Receiver openReceiver(MidiOutput output, BooleanSupplier stopRequested)
+            throws MidiUnavailableException, InterruptedException {
         if (output.soundFont == null || !Files.isRegularFile(output.soundFont)) {
             throw new MidiUnavailableException("Choose an SF2 or SF3 SoundFont for FluidSynth.");
         }
+        FluidSynthReceiver receiver = null;
+        boolean opened = false;
         try {
-            return new FluidSynthReceiver(output.command, output.soundFont);
+            receiver = new FluidSynthReceiver(output.command, output.soundFont);
+            opened = receiver.awaitReady(stopRequested);
+            return opened ? receiver : null;
         } catch (IOException e) {
             MidiUnavailableException unavailable = new MidiUnavailableException(
                     "FluidSynth could not start: " + e.getMessage());
             unavailable.initCause(e);
             throw unavailable;
+        } finally {
+            if (!opened && receiver != null) receiver.close();
         }
     }
 
@@ -171,11 +180,14 @@ final class FluidSynthBackend {
 
     static final class FluidSynthReceiver
             implements Receiver, MasterVolumeTarget, PlaybackReceiverHealth {
+        private static final String READY_REPLY = "mld-player-ready";
         private final Process process;
         private final BufferedWriter writer;
         private final Path readlineConfig;
+        private final CountDownLatch startupReply = new CountDownLatch(1);
         private volatile IOException failure;
         private volatile String diagnostic;
+        private volatile boolean ready;
         private volatile boolean closed;
 
         private FluidSynthReceiver(String command, Path soundFont) throws IOException {
@@ -203,6 +215,21 @@ final class FluidSynthBackend {
             startDiagnosticDrainer();
         }
 
+        private boolean awaitReady(BooleanSupplier stopRequested)
+                throws IOException, InterruptedException, MidiUnavailableException {
+            if (stopRequested.getAsBoolean()) return false;
+            // Stdin can accept commands long before FluidSynth has loaded the font and opened audio.
+            writeLine("echo " + READY_REPLY);
+            writer.flush();
+            while (!stopRequested.getAsBoolean()) {
+                boolean replied = startupReply.await(50L, TimeUnit.MILLISECONDS);
+                if (stopRequested.getAsBoolean()) return false;
+                checkHealth();
+                if (replied) return ready;
+            }
+            return false;
+        }
+
         private void startDiagnosticDrainer() {
             Thread outputDrainer = new Thread(new Runnable() {
                 @Override
@@ -211,12 +238,22 @@ final class FluidSynthBackend {
                             new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
                         while ((line = reader.readLine()) != null) {
-                            if (!line.trim().isEmpty()) {
-                                diagnostic = line.trim();
+                            String text = line.trim();
+                            if (!ready && (READY_REPLY.equals(text) || ("> " + READY_REPLY).equals(text))) {
+                                ready = true;
+                                startupReply.countDown();
+                            } else if (!text.isEmpty()) {
+                                diagnostic = text;
                             }
                         }
-                    } catch (IOException ignored) {
-                        // Closing the backend also closes its diagnostic stream.
+                    } catch (IOException e) {
+                        if (!ready && !closed) failure = e;
+                    } finally {
+                        if (!ready && !closed && failure == null) {
+                            failure = new IOException("the command output closed before FluidSynth was ready"
+                                    + (diagnostic == null ? "" : ": " + diagnostic));
+                        }
+                        startupReply.countDown();
                     }
                 }
             }, "FluidSynth diagnostics");
@@ -296,10 +333,13 @@ final class FluidSynthBackend {
                 return;
             }
             closed = true;
+            if (!ready) process.destroyForcibly();
             try {
-                writeLine("reset");
-                writeLine("quit");
-                writer.flush();
+                if (ready) {
+                    writeLine("reset");
+                    writeLine("quit");
+                    writer.flush();
+                }
             } catch (IOException ignored) {
                 // The process may already have exited after an audio-driver failure.
             } finally {

@@ -28,8 +28,10 @@ public final class PlaybackSession {
         boolean paused = false;
 
         try {
+            if (safeMonitor.isStopRequested()) return false;
             if (content.hasMidi()) {
-                midiConnection = MidiOutputConnection.open(midiOutput, masterVolume);
+                midiConnection = MidiOutputConnection.open(midiOutput, masterVolume, safeMonitor::isStopRequested);
+                if (midiConnection == null) return false;
                 midiConnection.checkHealth();
                 midi = MidiPlaybackParticipant.open(
                         content,
@@ -42,6 +44,7 @@ public final class PlaybackSession {
                 pcm = PcmPlaybackParticipant.open(pcmTimeline, masterVolume);
                 pcm.prime();
             }
+            if (safeMonitor.isStopRequested()) return false;
 
             PlaybackMonitor.Descriptor descriptor = new PlaybackMonitor.Descriptor(
                     describeMode(content),
