@@ -7,6 +7,9 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -27,6 +30,7 @@ final class EmbeddedTrackScanner {
     private static final int MAX_DECODED_BLOB_BYTES = 128 * 1024 * 1024;
     private static final long MAX_TOTAL_DECODED_BYTES = 512L * 1024L * 1024L;
     private static final long MAX_TOTAL_TRACK_BYTES = 512L * 1024L * 1024L;
+    private static final Charset LEGACY_ZIP_CHARSET = Charset.forName("windows-31j");
     private static final Pattern NUMBERED_MEMBER = Pattern.compile(".*\\.(?:sp|jar)_[0-9]+", Pattern.CASE_INSENSITIVE);
 
     private final MldReader reader = new MldReader();
@@ -149,7 +153,8 @@ final class EmbeddedTrackScanner {
         if ((flags & 1) != 0 || (method != 0 && method != 8) || offset + headerLength > source.capacity()) {
             return null;
         }
-        try (ZipInputStream zip = new ZipInputStream(open(source, offset))) {
+        // Preserve unflagged filename bytes. ZipInputStream still uses UTF-8 when the ZIP flag is set.
+        try (ZipInputStream zip = new ZipInputStream(open(source, offset), StandardCharsets.ISO_8859_1)) {
             ZipEntry entry = zip.getNextEntry();
             if (entry == null || entry.isDirectory()) {
                 return null;
@@ -159,7 +164,10 @@ final class EmbeddedTrackScanner {
                 return null;
             }
             String name = entry.getName();
-            if (name == null || name.isEmpty()) {
+            if ((flags & 0x0800) == 0) {
+                name = decodeUnflaggedZipName(name);
+            }
+            if (name.isEmpty()) {
                 name = "zip-member@0x" + Integer.toHexString(offset);
             }
             return new DecodedBlob(
@@ -169,8 +177,17 @@ final class EmbeddedTrackScanner {
                     zipConsumedHint(source, offset, flags, headerLength));
         } catch (ScanLimitException limit) {
             throw limit;
-        } catch (IOException invalidZipCandidate) {
+        } catch (IOException | IllegalArgumentException invalidZipCandidate) {
             return null;
+        }
+    }
+
+    private static String decodeUnflaggedZipName(String name) {
+        byte[] bytes = name.getBytes(StandardCharsets.ISO_8859_1);
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException legacyName) {
+            return new String(bytes, LEGACY_ZIP_CHARSET);
         }
     }
 

@@ -3,6 +3,7 @@ package main;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -146,14 +147,15 @@ public final class ApplicationCompositionAudit {
                 deleteTree(staged.getParent());
             }
 
-            byte[] innerZip = zip("deep/song.bin", melody, false);
-            byte[] outerZip = zip("opaque/container.dat", innerZip, false);
+            byte[] innerZip = zip("deep/曲名.mld", melody, false, Charset.forName("windows-31j"));
+            byte[] outerZip = zip("opaque/音樂.dat", innerZip, false);
             Path nestedJar = base.resolve("nested.jar");
             Files.write(nestedJar, outerZip);
             List<EmbeddedTrackScanner.FoundTrack> nested = scanner.scan(nestedJar);
             eq("nested ZIP MLD count", 1, nested.size());
             bytes("nested ZIP MLD bytes", melody, nested.get(0).copyData());
-            yes("nested ZIP origin", nested.get(0).origin.contains("!opaque/container.dat!deep/song.bin"));
+            yes("nested ZIP origin", nested.get(0).origin.contains("!opaque/音樂.dat!deep/曲名.mld"));
+            eq("legacy ZIP member title", "曲名", nested.get(0).fallbackTitle);
 
             Path gzipSp = base.resolve("gzip.sp");
             Files.write(gzipSp, concat(new byte[13], gzip(melody), new byte[5]));
@@ -187,8 +189,12 @@ public final class ApplicationCompositionAudit {
     }
 
     private static byte[] zip(String name, byte[] payload, boolean stored) throws Exception {
+        return zip(name, payload, stored, StandardCharsets.UTF_8);
+    }
+
+    private static byte[] zip(String name, byte[] payload, boolean stored, Charset charset) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        ZipOutputStream zip = new ZipOutputStream(bytes);
+        ZipOutputStream zip = new ZipOutputStream(bytes, charset);
         ZipEntry entry = new ZipEntry(name);
         if (stored) {
             CRC32 crc = new CRC32();
