@@ -60,34 +60,6 @@ final class SwingPlayerWidgets {
                 UIManager.getColor("List.foreground"), 0.22f));
     }
 
-    static final class CassetteIcon implements Icon {
-        public int getIconWidth() { return 84; }
-        public int getIconHeight() { return 56; }
-
-        @Override
-        public void paintIcon(Component component, Graphics graphics, int x, int y) {
-            Graphics2D g = (Graphics2D) graphics.create();
-            g.translate(x, y);
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            Color ink = component.getForeground();
-            Color paper = UIManager.getColor("List.background");
-            g.setColor(mix(paper, ink, 0.12f));
-            g.fillRoundRect(2, 3, 79, 49, 8, 8);
-            g.setColor(ink);
-            g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            g.drawRoundRect(2, 3, 79, 49, 8, 8);
-            g.setColor(paper);
-            g.fillRoundRect(12, 13, 59, 21, 18, 18);
-            g.setColor(ink);
-            g.drawRoundRect(12, 13, 59, 21, 18, 18);
-            g.drawOval(18, 18, 11, 11);
-            g.drawOval(54, 18, 11, 11);
-            g.drawLine(35, 23, 47, 23);
-            g.drawPolyline(new int[] {16, 22, 61, 67}, new int[] {51, 41, 41, 51}, 4);
-            g.dispose();
-        }
-    }
-
     static final class PathList extends JList<Path> {
         private static final long serialVersionUID = 1L;
 

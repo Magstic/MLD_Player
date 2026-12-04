@@ -11,6 +11,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -23,6 +25,7 @@ final class EmbeddedMldScanner {
     private static final int MAX_DECODED_BLOB_BYTES = 128 * 1024 * 1024;
     private static final long MAX_TOTAL_DECODED_BYTES = 512L * 1024L * 1024L;
     private static final long MAX_TOTAL_MLD_BYTES = 512L * 1024L * 1024L;
+    private static final Pattern NUMBERED_MEMBER = Pattern.compile(".*\\.(?:sp|jar)_[0-9]+", Pattern.CASE_INSENSITIVE);
 
     private final MldReader reader = new MldReader();
     private Path playbackDirectory;
@@ -43,7 +46,7 @@ final class EmbeddedMldScanner {
         ScanState state = new ScanState();
         try (FileChannel channel = FileChannel.open(normalized, StandardOpenOption.READ)) {
             MappedByteBuffer mapped = channel.map(FileChannel.MapMode.READ_ONLY, 0L, size);
-            scanBlob(mapped, normalized.getFileName().toString(), 0, state);
+            scanBlob(mapped, normalized.getFileName().toString(), null, 0, state);
         }
         return state.results;
     }
@@ -64,7 +67,8 @@ final class EmbeddedMldScanner {
         return output;
     }
 
-    private void scanBlob(ByteBuffer source, String origin, int depth, ScanState state) throws IOException {
+    private void scanBlob(ByteBuffer source, String origin, String memberName, int depth, ScanState state)
+            throws IOException {
         if (depth > MAX_DEPTH) {
             throw new ScanLimitException("Nested compression exceeds 12 layers");
         }
@@ -72,7 +76,7 @@ final class EmbeddedMldScanner {
         for (int offset = 0; offset <= length - 4; offset++) {
             int first = u8(source, offset);
             if (first == 'm') {
-                int span = tryMld(source, offset, origin, state);
+                int span = tryMld(source, offset, origin, memberName, state);
                 if (span > 0) {
                     offset += span - 1;
                     continue;
@@ -81,7 +85,7 @@ final class EmbeddedMldScanner {
             if (first == 'P' && isZipLocalHeader(source, offset)) {
                 DecodedBlob decoded = tryZipMember(source, offset, origin, state);
                 if (decoded != null) {
-                    scanBlob(ByteBuffer.wrap(decoded.data), decoded.origin, depth + 1, state);
+                    scanBlob(ByteBuffer.wrap(decoded.data), decoded.origin, decoded.memberName, depth + 1, state);
                     if (decoded.consumedHint > 1) {
                         offset += decoded.consumedHint - 1;
                     }
@@ -91,13 +95,14 @@ final class EmbeddedMldScanner {
             if (first == 0x1F && isGzipHeader(source, offset)) {
                 DecodedBlob decoded = tryGzip(source, offset, origin, state);
                 if (decoded != null) {
-                    scanBlob(ByteBuffer.wrap(decoded.data), decoded.origin, depth + 1, state);
+                    scanBlob(ByteBuffer.wrap(decoded.data), decoded.origin, decoded.memberName, depth + 1, state);
                 }
             }
         }
     }
 
-    private int tryMld(ByteBuffer source, int offset, String origin, ScanState state) throws IOException {
+    private int tryMld(ByteBuffer source, int offset, String origin, String memberName, ScanState state)
+            throws IOException {
         final int span;
         try {
             span = reader.containerLengthAt(source, offset);
@@ -113,9 +118,23 @@ final class EmbeddedMldScanner {
         } catch (IOException invalid) {
             return 0;
         }
-        state.results.add(new FoundMld(data, origin + "@0x" + Integer.toHexString(offset)));
+        String title = fallbackTitle(offset == 0 ? memberName : null, state.results.size() + 1);
+        state.results.add(new FoundMld(data, origin + "@0x" + Integer.toHexString(offset), title));
         state.totalMldBytes += span;
         return span;
+    }
+
+    private static String fallbackTitle(String memberName, int number) {
+        if (memberName != null) {
+            int slash = Math.max(memberName.lastIndexOf('/'), memberName.lastIndexOf('\\'));
+            String leaf = memberName.substring(slash + 1);
+            String lower = leaf.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".mld") || lower.endsWith(".mfi")) {
+                String stem = leaf.substring(0, leaf.length() - 4).trim();
+                if (!stem.isEmpty() && !NUMBERED_MEMBER.matcher(stem).matches()) return stem;
+            }
+        }
+        return "Track " + number;
     }
 
     private DecodedBlob tryZipMember(ByteBuffer source, int offset, String origin, ScanState state)
@@ -142,6 +161,7 @@ final class EmbeddedMldScanner {
             return new DecodedBlob(
                     decoded,
                     origin + "!" + name,
+                    name,
                     zipConsumedHint(source, offset, flags, headerLength));
         } catch (ScanLimitException limit) {
             throw limit;
@@ -156,7 +176,7 @@ final class EmbeddedMldScanner {
             byte[] decoded = readBounded(gzip, state);
             return decoded.length == 0
                     ? null
-                    : new DecodedBlob(decoded, origin + "!gzip@0x" + Integer.toHexString(offset), 1);
+                    : new DecodedBlob(decoded, origin + "!gzip@0x" + Integer.toHexString(offset), null, 1);
         } catch (ScanLimitException limit) {
             throw limit;
         } catch (IOException invalidGzipCandidate) {
@@ -253,10 +273,12 @@ final class EmbeddedMldScanner {
     static final class FoundMld {
         private final byte[] data;
         final String origin;
+        final String fallbackTitle;
 
-        private FoundMld(byte[] data, String origin) {
+        private FoundMld(byte[] data, String origin, String fallbackTitle) {
             this.data = data;
             this.origin = origin;
+            this.fallbackTitle = fallbackTitle;
         }
 
         byte[] copyData() {
@@ -273,11 +295,13 @@ final class EmbeddedMldScanner {
     private static final class DecodedBlob {
         final byte[] data;
         final String origin;
+        final String memberName;
         final int consumedHint;
 
-        DecodedBlob(byte[] data, String origin, int consumedHint) {
+        DecodedBlob(byte[] data, String origin, String memberName, int consumedHint) {
             this.data = data;
             this.origin = origin;
+            this.memberName = memberName;
             this.consumedHint = consumedHint;
         }
     }

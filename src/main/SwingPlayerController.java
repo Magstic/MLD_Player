@@ -9,6 +9,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -179,16 +180,12 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         loadTrack(entry);
     }
 
-    private PlaylistState.Entry ensurePlaylistEntry(Path inputPath) {
-        if (inputPath == null) {
-            return null;
-        }
-        Path normalized = inputPath.toAbsolutePath().normalize();
-        PlaylistState.Entry existing = playlist.find(normalized);
+    private PlaylistState.Entry ensurePlaylistEntry(Path inputPath, String fallbackTitle) {
+        PlaylistState.Entry existing = playlist.find(inputPath);
         if (existing != null) {
             return existing;
         }
-        PlaylistState.Entry entry = playlist.ensure(normalized);
+        PlaylistState.Entry entry = playlist.ensure(inputPath, fallbackTitle);
         refreshPlaylistView();
         requestLoad(entry);
         if (playlist.size() == 1) {
@@ -216,9 +213,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         discoveringInputs = true;
-        SwingWorker<List<Path>, Void> worker = new SwingWorker<List<Path>, Void>() {
+        SwingWorker<Map<Path, String>, Void> worker = new SwingWorker<Map<Path, String>, Void>() {
             @Override
-            protected List<Path> doInBackground() throws Exception {
+            protected Map<Path, String> doInBackground() throws Exception {
                 return discoverInputs(selected);
             }
 
@@ -226,7 +223,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             protected void done() {
                 discoveringInputs = false;
                 try {
-                    List<Path> files = get();
+                    Map<Path, String> files = get();
                     if (files.isEmpty()) {
                         view.showInformation("No MLD / MFi data were found.", "Nothing to open");
                         return;
@@ -246,8 +243,8 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         worker.execute();
     }
 
-    private List<Path> discoverInputs(List<Path> selected) throws IOException {
-        List<Path> resolved = new ArrayList<Path>();
+    private Map<Path, String> discoverInputs(List<Path> selected) throws IOException {
+        Map<Path, String> resolved = new LinkedHashMap<Path, String>();
         for (Path input : selected) {
             if (input == null) {
                 continue;
@@ -274,9 +271,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     }
 
     // 從遊戲資料或壓縮檔取出的曲目先存成暫存檔，再用一般曲目的流程載入。
-    private void discoverFile(Path input, List<Path> resolved) throws IOException {
+    private void discoverFile(Path input, Map<Path, String> resolved) throws IOException {
         if (PlaylistState.accepts(input)) {
-            resolved.add(input);
+            resolved.put(input, null);
             return;
         }
         final List<EmbeddedMldScanner.FoundMld> found;
@@ -287,21 +284,14 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         for (EmbeddedMldScanner.FoundMld mld : found) {
-            resolved.add(embeddedMldScanner.stageForPlayback(mld));
+            resolved.put(embeddedMldScanner.stageForPlayback(mld), mld.fallbackTitle);
         }
     }
 
-    private void addFilesToPlaylist(List<Path> files, boolean autoPlayFirst) {
-        if (files == null || files.isEmpty()) {
-            return;
-        }
+    private void addFilesToPlaylist(Map<Path, String> files, boolean autoPlayFirst) {
         PlaylistState.Entry firstEntry = null;
-        for (Path file : files) {
-            if (!PlaylistState.accepts(file)) {
-                continue;
-            }
-            PlaylistState.Entry existing = playlist.find(file);
-            PlaylistState.Entry entry = existing != null ? existing : ensurePlaylistEntry(file);
+        for (Map.Entry<Path, String> file : files.entrySet()) {
+            PlaylistState.Entry entry = ensurePlaylistEntry(file.getKey(), file.getValue());
             if (firstEntry == null) {
                 firstEntry = entry;
             }
@@ -366,7 +356,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         entry.loadedTrack = track;
-        entry.displayTitle = track.displayTitle();
         entry.durationText = SwingPlayerView.formatTime(track.durationMillis / 1000);
         entry.loadFailure = null;
         refreshPlaylistView();
@@ -396,7 +385,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         view.setActiveEntry(entry);
         refreshPlaylistView();
         view.selectPlaylistEntry(entry);
-        view.showTrack(entry.loadedTrack);
+        view.showTrack(entry);
         view.repaintPlaylist();
     }
 
@@ -571,9 +560,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         }
         String needle = query.trim().toLowerCase(Locale.ROOT);
         StringBuilder haystack = new StringBuilder();
-        if (entry.displayTitle != null) {
-            haystack.append(entry.displayTitle).append(' ');
-        }
+        haystack.append(entry.displayTitle()).append(' ');
         if (entry.inputPath != null && entry.inputPath.getFileName() != null) {
             haystack.append(entry.inputPath.getFileName().toString()).append(' ');
         }

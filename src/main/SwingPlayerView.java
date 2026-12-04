@@ -196,10 +196,11 @@ final class SwingPlayerView {
         }
     }
 
-    void showTrack(ApplicationTrack track) {
+    void showTrack(PlaylistState.Entry entry) {
+        ApplicationTrack track = entry.loadedTrack;
         // 清除上一首的迴圈標記，待新曲目準備完成後再顯示。
         setLoopMarkers(java.util.Collections.emptyList());
-        showTrackInfo(track.displayTitle(), track.copyright);
+        showTrackInfo(entry.displayTitle(), track.copyright);
         showTime(0, track.durationMillis / 1000);
         progressBar.setPlaybackValue(0);
     }
@@ -508,20 +509,15 @@ final class SwingPlayerView {
         scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scrollPane.setTransferHandler(transferHandler);
 
-        JPanel emptyState = new JPanel(new GridBagLayout());
-        emptyState.setBackground(SURFACE);
-        JLabel drop = new JLabel("Drop files here", new SwingPlayerWidgets.CassetteIcon(), JLabel.CENTER);
-        drop.setVerticalTextPosition(JLabel.BOTTOM);
-        drop.setHorizontalTextPosition(JLabel.CENTER);
-        drop.setIconTextGap(12);
+        JLabel drop = new JLabel("Drop files here", JLabel.CENTER);
+        drop.setFont(drop.getFont().deriveFont(drop.getFont().getSize2D() + 2f));
         drop.setForeground(MUTED);
-        emptyState.add(drop);
-        emptyState.setTransferHandler(transferHandler);
+        drop.setTransferHandler(transferHandler);
         playlistCardLayout = new CardLayout();
         playlistContentPanel = new JPanel(playlistCardLayout);
         playlistContentPanel.setBackground(SURFACE);
         playlistContentPanel.setBorder(SwingPlayerWidgets.listBorder());
-        playlistContentPanel.add(emptyState, "empty");
+        playlistContentPanel.add(drop, "empty");
         JLabel noMatches = new JLabel("No matching tracks", JLabel.CENTER);
         noMatches.setForeground(MUTED);
         playlistContentPanel.add(noMatches, "noMatches");
@@ -732,7 +728,7 @@ final class SwingPlayerView {
                 int index,
                 boolean isSelected,
                 boolean cellHasFocus) {
-            String display = value.displayTitle;
+            String display = value.displayTitle();
             String content = value.contentTag();
             if (value.metadataLoading && value.loadedTrack == null) {
                 display += "  (loading...)";

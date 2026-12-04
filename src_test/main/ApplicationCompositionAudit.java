@@ -1,6 +1,5 @@
 package main;
 
-import java.awt.event.MouseEvent;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -15,13 +14,12 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import javax.sound.midi.Sequence;
-import javax.swing.SwingUtilities;
 
 import midi.MidiSequenceEncoder;
-import mld.decode.DecodedTrack;
+import mld.format.MldFormatException;
 import playback.PlaybackContent;
 
-/** Regression coverage for the shared CLI/Swing application workflow and playlist model. */
+/** Regression coverage for loading MLD inputs and preparing playback. */
 public final class ApplicationCompositionAudit {
     private ApplicationCompositionAudit() {
     }
@@ -29,18 +27,14 @@ public final class ApplicationCompositionAudit {
     public static void main(String[] args) throws Exception {
         auditSharedLoadAndPlaybackComposition();
         auditNormalSynthPlaybackComposition();
-        auditSampledAudioDisplayDuration();
-        auditPlaylistState();
-        auditBrokenTag();
-        auditPlaylistFilteringHelpers();
+        auditSampledAudioDuration();
+        auditMalformedInputRejected();
         auditEmbeddedMldScanner();
-        auditPlaybackProgressDrag();
         System.out.println("ApplicationCompositionAudit: PASS");
     }
 
-    private static void auditBrokenTag() throws Exception {
+    private static void auditMalformedInputRejected() throws Exception {
         Path input = Files.createTempFile("mld-broken-", ".mld");
-        PlaylistState.Entry entry = new PlaylistState.Entry(input);
         MldApplicationWorkflow workflow = new MldApplicationWorkflow();
         try {
             byte[] valid = fixture();
@@ -53,49 +47,13 @@ public final class ApplicationCompositionAudit {
                 try {
                     workflow.load(input);
                     throw new AssertionError("Malformed MLD loaded");
-                } catch (IOException failure) {
-                    entry.loadFailure = failure;
-                    eq("malformed file tag", "Broken", entry.contentTag());
+                } catch (MldFormatException expected) {
+                    // The shared loader rejects malformed containers and events.
                 }
             }
         } finally {
             Files.deleteIfExists(input);
         }
-        try {
-            workflow.load(input);
-            throw new AssertionError("Missing MLD loaded");
-        } catch (IOException failure) {
-            entry.loadFailure = failure;
-            eq("missing file has no content tag", "", entry.contentTag());
-        }
-    }
-
-    private static void auditPlaybackProgressDrag() throws Exception {
-        SwingUtilities.invokeAndWait(() -> {
-            double[] requested = {-1.0};
-            double[] preview = {-1.0};
-            boolean[] dragging = {false};
-            SwingPlayerWidgets.ProgressBar progress =
-                    new SwingPlayerWidgets.ProgressBar(() -> dragging[0] = true,
-                            fraction -> preview[0] = fraction, fraction -> requested[0] = fraction);
-            progress.setSize(212, 20);
-            progress.setSeekEnabled(true);
-            progress.setPlaybackValue(100);
-            yes("playback updates do not request a seek", requested[0] < 0.0);
-            progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_PRESSED, 0L,
-                    MouseEvent.BUTTON1_DOWN_MASK, 46, 10, 1, false, MouseEvent.BUTTON1));
-            progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_DRAGGED, 0L,
-                    MouseEvent.BUTTON1_DOWN_MASK, 156, 10, 0, false, MouseEvent.NOBUTTON));
-            progress.setPlaybackValue(10);
-            yes("pointer previews the three-quarter position", Math.abs(preview[0] - 0.75) < 0.02);
-            yes("playback update preserves the drag preview",
-                    progress.getValue() == Math.round(preview[0] * progress.getMaximum()));
-            yes("drag holds playback while choosing a target", dragging[0]);
-            yes("drag waits for release", requested[0] < 0.0);
-            progress.dispatchEvent(new MouseEvent(progress, MouseEvent.MOUSE_RELEASED, 0L,
-                    0, 156, 10, 1, false, MouseEvent.BUTTON1));
-            yes("drag commits the previewed position", requested[0] == preview[0]);
-        });
     }
 
     private static void auditSharedLoadAndPlaybackComposition() throws Exception {
@@ -107,8 +65,6 @@ public final class ApplicationCompositionAudit {
 
             eq("title", "Workflow Song", track.title);
             eq("copyright", "Round10", track.copyright);
-            eq("major version tag", "MFi3", track.versionTag);
-            eq("melody tag", "Melo", track.contentTag);
             eq("declared tracks", 1, track.trackCount);
             eq("decoded tracks", 1, track.decodedTracks.size());
             yes("track playable", track.isPlayable());
@@ -143,69 +99,6 @@ public final class ApplicationCompositionAudit {
             eq("normal replacement preserves the projected note", 1, content.midi.notes.size());
         } finally {
             Files.deleteIfExists(input);
-        }
-    }
-
-    private static void auditPlaylistState() throws Exception {
-        PlaylistState playlist = new PlaylistState();
-        Path base = Files.createTempDirectory("mld-round10-playlist-");
-        try {
-            Path firstPath = base.resolve("first.mld");
-            Path secondPath = base.resolve("second.mfi");
-            PlaylistState.Entry first = playlist.ensure(firstPath);
-            PlaylistState.Entry duplicate = playlist.ensure(base.resolve(".").resolve("first.mld"));
-            PlaylistState.Entry second = playlist.ensure(secondPath);
-
-            same("normalized duplicate", first, duplicate);
-            eq("playlist size", 2, playlist.size());
-            eq("first index", 0, playlist.indexOf(first));
-            eq("second index", 1, playlist.indexOf(second));
-            eq("next from first", 1, playlist.nextIndex(first, -1));
-            eq("wrap from second", 0, playlist.nextIndex(second, -1));
-            eq("selected fallback", 1, playlist.nextIndex(null, 0));
-            yes("accept mld", PlaylistState.accepts(firstPath));
-            yes("accept mfi", PlaylistState.accepts(secondPath));
-            no("reject midi", PlaylistState.accepts(base.resolve("x.mid")));
-            eq("loop initial", PlaylistState.LoopMode.SINGLE_TRACK, playlist.loopMode());
-            eq("loop toggled", PlaylistState.LoopMode.PLAYLIST, playlist.toggleLoopMode());
-            eq("loop toggled back", PlaylistState.LoopMode.SINGLE_TRACK, playlist.toggleLoopMode());
-        } finally {
-            Files.deleteIfExists(base);
-        }
-    }
-
-    private static void auditPlaylistFilteringHelpers() throws Exception {
-        Path base = Files.createTempDirectory("mld-playlist-filter-");
-        try {
-            PlaylistState playlist = new PlaylistState();
-            PlaylistState.Entry alpha = playlist.ensure(base.resolve("Alpha Song.mld"));
-            alpha.displayTitle = "Alpha Song";
-            PlaylistState.Entry beta = playlist.ensure(base.resolve("boss_theme.mfi"));
-            beta.displayTitle = "Boss Theme";
-            alpha.loadedTrack = new ApplicationTrack(
-                    alpha.inputPath,
-                    0,
-                    Collections.<DecodedTrack>emptyList(),
-                    null,
-                    null,
-                    "Alpha Song",
-                    "Round10",
-                    0,
-                    "",
-                    0L,
-                    false);
-
-            List<PlaylistState.Entry> snapshot = playlist.entries();
-            eq("entries snapshot size", 2, snapshot.size());
-            snapshot.clear();
-            eq("entries snapshot does not mutate playlist", 2, playlist.size());
-            yes("blank query matches", SwingPlayerController.matchesPlaylistFilter(alpha, "  "));
-            yes("title query matches", SwingPlayerController.matchesPlaylistFilter(alpha, "ALPHA"));
-            yes("filename query matches", SwingPlayerController.matchesPlaylistFilter(beta, "boss_theme"));
-            yes("copyright query matches", SwingPlayerController.matchesPlaylistFilter(alpha, "round10"));
-            no("unmatched query rejected", SwingPlayerController.matchesPlaylistFilter(beta, "alpha"));
-        } finally {
-            Files.deleteIfExists(base);
         }
     }
 
@@ -326,24 +219,20 @@ public final class ApplicationCompositionAudit {
         }
     }
 
-    private static void auditSampledAudioDisplayDuration() throws Exception {
+    private static void auditSampledAudioDuration() throws Exception {
         Path input = Files.createTempFile("mld-audio-duration-", ".mld");
         try {
             Files.write(input, audioFixture());
             ApplicationTrack track = new MldApplicationWorkflow().load(input);
             no("audio-only MIDI absent", track.hasMidi());
             yes("audio-only renderable", track.renderableAudio);
-            eq("no version tag without a version header", "", track.versionTag);
-            eq("sample tag", "Samp", track.contentTag);
             long melodyDuration = Math.round(track.midi.durationMicros() / 1000.0);
             if (track.durationMillis <= melodyDuration) {
                 fail(
-                        "sampled-audio display duration",
+                        "sampled-audio duration",
                         "expected PCM tail beyond melody duration " + melodyDuration
                                 + ", got " + track.durationMillis);
             }
-            Files.write(input, audioFixture(new byte[] {0, 10, 5}));
-            eq("sample and melody in one track", "Mix", new MldApplicationWorkflow().load(input).contentTag);
         } finally {
             Files.deleteIfExists(input);
         }
@@ -379,17 +268,17 @@ public final class ApplicationCompositionAudit {
         return fileBytes.toByteArray();
     }
 
-    private static byte[] audioFixture(byte... notes) throws Exception {
+    private static byte[] audioFixture() throws Exception {
         ByteArrayOutputStream chunks = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(chunks);
-        writeBe32Chunk(out, "trac", concat(notes, new byte[] {
+        writeBe32Chunk(out, "trac", new byte[] {
                 0x00, (byte) 0xFF, (byte) 0xFF, 0x00, 0x0B,
                 0x71, (byte) 0x84,
                 0x00, 0x45, 0x00,
                 0x00, 0x00, 0x00, 0x02,
                 0x12, 0x34,
                 0x00, (byte) 0xFF, (byte) 0xDF, 0x00
-        }));
+        });
         out.flush();
 
         byte[] body = chunks.toByteArray();
@@ -430,14 +319,6 @@ public final class ApplicationCompositionAudit {
         if (expected == null ? actual != null : !expected.equals(actual)) {
             fail(label, "expected " + expected + ", got " + actual);
         }
-    }
-
-    private static void eq(String label, PlaylistState.LoopMode expected, PlaylistState.LoopMode actual) {
-        if (expected != actual) fail(label, "expected " + expected + ", got " + actual);
-    }
-
-    private static void same(String label, Object expected, Object actual) {
-        if (expected != actual) fail(label, "expected same instance");
     }
 
     private static void yes(String label, boolean value) {

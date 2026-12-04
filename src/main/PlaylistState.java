@@ -9,7 +9,7 @@ final class PlaylistState {
     private LoopMode loopMode = LoopMode.SINGLE_TRACK;
 
     // 整理路徑後再比對，避免同一檔案因路徑寫法不同而重複加入。
-    Entry ensure(Path inputPath) {
+    Entry ensure(Path inputPath, String fallbackTitle) {
         if (inputPath == null) {
             return null;
         }
@@ -18,7 +18,7 @@ final class PlaylistState {
         if (existing != null) {
             return existing;
         }
-        Entry entry = new Entry(normalized);
+        Entry entry = new Entry(normalized, fallbackTitle);
         entries.add(entry);
         return entry;
     }
@@ -104,11 +104,11 @@ final class PlaylistState {
         }
     }
 
-    /** 曲目加入清單時先以檔名和「--:--」佔位，解析完成後再顯示曲目資料。 */
+    /** 解析前先顯示來源名稱，解析後優先使用 MLD 內的曲名。 */
     static final class Entry {
         final Path inputPath;
+        private final String fallbackTitle;
         volatile ApplicationTrack loadedTrack;
-        volatile String displayTitle;
         volatile String durationText;
         volatile boolean metadataLoading;
         volatile Throwable loadFailure;
@@ -118,15 +118,20 @@ final class PlaylistState {
             return loadedTrack == null ? "" : loadedTrack.contentTag;
         }
 
-        Entry(Path inputPath) {
+        Entry(Path inputPath, String fallbackTitle) {
             this.inputPath = inputPath;
-            this.displayTitle = ApplicationTrack.fileStem(inputPath);
+            this.fallbackTitle = fallbackTitle == null ? ApplicationTrack.fileStem(inputPath) : fallbackTitle;
             this.durationText = "--:--";
+        }
+
+        String displayTitle() {
+            ApplicationTrack track = loadedTrack;
+            return track == null || track.title.isEmpty() ? fallbackTitle : track.title;
         }
 
         @Override
         public String toString() {
-            return displayTitle;
+            return displayTitle();
         }
     }
 }
