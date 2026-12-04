@@ -90,8 +90,7 @@ final class PlaylistState {
         if (path == null || path.getFileName() == null) {
             return false;
         }
-        String fileName = path.getFileName().toString().toLowerCase();
-        return fileName.endsWith(".mld") || fileName.endsWith(".mfi");
+        return ApplicationTrack.supportsFileName(path.getFileName().toString());
     }
 
     enum LoopMode {
@@ -103,7 +102,7 @@ final class PlaylistState {
         }
     }
 
-    /** 解析前先顯示來源名稱，解析後優先使用 MLD 內的曲名。 */
+    /** 解析前先顯示來源名稱，解析後優先使用檔案內的曲名。 */
     static final class Entry {
         final Path inputPath;
         final Path sourcePath;
@@ -114,7 +113,7 @@ final class PlaylistState {
         volatile Throwable loadFailure;
 
         String contentTag() {
-            if (MldApplicationWorkflow.isMalformedInput(loadFailure)) return "Broken";
+            if (TrackWorkflow.isMalformedInput(loadFailure)) return "Broken";
             return loadedTrack == null ? "" : loadedTrack.contentTag;
         }
 

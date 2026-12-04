@@ -8,10 +8,12 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import javax.sound.midi.InvalidMidiDataException;
+import javax.sound.midi.MidiMessage;
 import javax.sound.midi.ShortMessage;
 
 import midi.MidiLiveProjector;
 import midi.MidiPlan;
+import midi.StandardMidiFile;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 import mld.semantic.TimingModel;
@@ -24,7 +26,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     private static final int MAX_IMMEDIATE_MESSAGES = 256;
     private static final int[] PITCH_RANGE_CONTROLS = {101, 100, 6, 38};
 
-    private final Consumer<List<ShortMessage>> sendBatch;
+    private final Consumer<List<MidiMessage>> sendBatch;
     private final TransportTimeline timeline;
     private final int mode;
     private final List<Event> linearEvents;
@@ -47,7 +49,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     private boolean closed;
 
     private MidiPlaybackParticipant(
-            Consumer<List<ShortMessage>> sendBatch,
+            Consumer<List<MidiMessage>> sendBatch,
             TransportTimeline timeline,
             int mode,
             List<Event> linearEvents,
@@ -65,10 +67,10 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     static MidiPlaybackParticipant open(
             PlaybackContent content,
             TransportTimeline timeline,
-            Consumer<List<ShortMessage>> sendBatch) {
+            Consumer<List<MidiMessage>> sendBatch) {
         if (content == null || !content.hasMidi() || timeline == null || sendBatch == null) {
             throw new IllegalArgumentException(
-                    "MIDI playback requires plan, native program, transport, and output.");
+                    "MIDI playback requires events, transport, and output.");
         }
         NativeProgram program = content.program;
         if (timeline.nativeLoop) {
@@ -89,7 +91,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                 sendBatch,
                 timeline,
                 MODE_LINEAR,
-                buildEvents(content, Long.MAX_VALUE),
+                content.standardMidi != null ? standardEvents(content.standardMidi) : buildEvents(content, Long.MAX_VALUE),
                 Collections.<Event>emptyList(),
                 content);
     }
@@ -103,23 +105,28 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             return;
         }
 
-        List<ShortMessage> due = new ArrayList<ShortMessage>();
+        List<MidiMessage> due = new ArrayList<MidiMessage>();
         int messageCount = 0;
         while (true) {
             Scheduled scheduled = nextScheduled();
             if (scheduled == null || scheduled.transportMicros > now) break;
-            if (scheduled.event.command >= 0) {
-                ShortMessage message = message(scheduled.event);
+            if (scheduled.event.hasMessage()) {
+                MidiMessage message = message(scheduled.event);
                 due.add(message);
                 trackState(message);
                 messageCount++;
             }
             advance();
             if (messageCount > MAX_IMMEDIATE_MESSAGES) {
-                sendOutputReset();
-                fastForwardRemainder(now);
-                sendStateSnapshot();
-                return;
+                if (content.standardMidi == null) {
+                    sendOutputReset();
+                    fastForwardRemainder(now);
+                    sendStateSnapshot();
+                    return;
+                }
+                dispatch(due);
+                due.clear();
+                messageCount = 0;
             }
             if (mode == MODE_NATIVE_LOOP && nativeInitialIndex == nativeInitialEvents.size()
                     && nativeCycleIndex == nativeCycleEvents.size() && !due.isEmpty()) {
@@ -254,16 +261,18 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         while (true) {
             Scheduled scheduled = nextScheduled();
             if (scheduled == null || scheduled.transportMicros > now) return;
-            if (scheduled.event.command >= 0) trackState(message(scheduled.event));
+            if (scheduled.event.hasMessage()) trackState(message(scheduled.event));
             advance();
         }
     }
 
-    private ShortMessage message(Event event) {
-        return shortMessage(event.command, event.channel, event.data1, event.data2);
+    private MidiMessage message(Event event) {
+        return event.original != null ? event.original : shortMessage(event.command, event.channel, event.data1, event.data2);
     }
 
-    private void trackState(ShortMessage message) {
+    private void trackState(MidiMessage event) {
+        if (!(event instanceof ShortMessage)) return;
+        ShortMessage message = (ShortMessage) event;
         int command = message.getCommand();
         int channel = message.getChannel();
         if (command == ShortMessage.NOTE_ON) {
@@ -294,7 +303,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     }
 
     private void sendOutputReset() {
-        List<ShortMessage> messages = new ArrayList<ShortMessage>(32);
+        List<MidiMessage> messages = new ArrayList<MidiMessage>(32);
         for (int channel = 0; channel < 16; channel++) {
             messages.add(shortMessage(ShortMessage.CONTROL_CHANGE, channel, 120, 0));
             messages.add(shortMessage(ShortMessage.CONTROL_CHANGE, channel, 64, 0));
@@ -303,7 +312,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     }
 
     private void sendStateSnapshot() {
-        List<ShortMessage> messages = new ArrayList<ShortMessage>();
+        List<MidiMessage> messages = new ArrayList<MidiMessage>();
         for (int channel = 0; channel < 16; channel++) {
             for (int controller = 0; controller < 128; controller++) {
                 if (controller == 6 || controller == 38 || controller == 100
@@ -339,13 +348,13 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         dispatch(messages);
     }
 
-    private void addControllerSnapshot(List<ShortMessage> messages, int channel, int controller) {
+    private void addControllerSnapshot(List<MidiMessage> messages, int channel, int controller) {
         int value = controllers[channel][controller];
         if (value >= 0) messages.add(shortMessage(ShortMessage.CONTROL_CHANGE, channel, controller, value));
     }
 
     private void releaseActiveNotes() {
-        List<ShortMessage> messages = new ArrayList<ShortMessage>();
+        List<MidiMessage> messages = new ArrayList<MidiMessage>();
         for (int channel = 0; channel < 16; channel++) {
             for (int note = 0; note < 128; note++) {
                 if (activeNotes[channel][note] > 0) {
@@ -358,7 +367,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         dispatch(messages);
     }
 
-    private void dispatch(List<ShortMessage> messages) {
+    private void dispatch(List<MidiMessage> messages) {
         if (!messages.isEmpty()) sendBatch.accept(messages);
     }
 
@@ -378,6 +387,12 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         if (closed) return;
         releaseActiveNotes();
         closed = true;
+    }
+
+    private static List<Event> standardEvents(StandardMidiFile midi) {
+        List<Event> events = new ArrayList<Event>(midi.events.size());
+        for (StandardMidiFile.Event event : midi.events) events.add(new Event(event.micros, event.copyMessage()));
+        return events;
     }
 
     private static List<Event> buildEvents(PlaybackContent content, long endRawTick) {
@@ -483,8 +498,19 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         final int data1;
         final int data2;
         final int order;
+        final MidiMessage original;
 
         Event(long micros, int phase, int channel, int command, int data1, int data2, int order) {
+            this(micros, phase, channel, command, data1, data2, order, null);
+        }
+
+        Event(long micros, MidiMessage original) {
+            this(micros, 0, 0, original instanceof ShortMessage ? ((ShortMessage) original).getCommand() : -1,
+                    0, 0, 0, original);
+        }
+
+        private Event(long micros, int phase, int channel, int command, int data1, int data2, int order,
+                MidiMessage original) {
             this.micros = Math.max(0L, micros);
             this.phase = phase;
             this.channel = channel;
@@ -492,6 +518,11 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             this.data1 = data1;
             this.data2 = data2;
             this.order = order;
+            this.original = original;
+        }
+
+        boolean hasMessage() {
+            return command >= 0 || original != null;
         }
     }
 

@@ -5,20 +5,23 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import midi.MidiPlan;
+import midi.StandardMidiFile;
 import mld.decode.DecodedTrack;
 import mld.semantic.AudioProgram;
 import mld.semantic.NativeProgram;
 
-/** Immutable application-facing representation of one loaded MLD/MFi file. */
+/** Immutable application-facing representation of one loaded track. */
 final class ApplicationTrack {
     final Path inputPath;
     final int trackCount;
     final List<DecodedTrack> decodedTracks;
     final NativeProgram program;
     final MidiPlan midi;
+    final StandardMidiFile standardMidi;
     final String title;
     final String copyright;
     final String versionTag;
@@ -39,23 +42,48 @@ final class ApplicationTrack {
             String versionHeader,
             String contentTag,
             long durationMillis,
-            boolean renderableAudio) {
+            boolean renderableAudio,
+            StandardMidiFile standardMidi) {
         this.inputPath = inputPath;
         this.trackCount = trackCount;
         this.decodedTracks = Collections.unmodifiableList(new ArrayList<DecodedTrack>(decodedTracks));
         this.program = program;
         this.midi = midi;
+        this.standardMidi = standardMidi;
         this.title = title == null ? "" : title;
         this.copyright = copyright == null ? "" : copyright;
-        this.versionTag = generation == 0 ? "" : "MFi" + generation;
+        this.versionTag = standardMidi != null ? "MIDI" : generation == 0 ? "" : "MFi" + generation;
         this.versionHeader = versionHeader;
         this.contentTag = contentTag;
         this.durationMillis = Math.max(0L, durationMillis);
         this.renderableAudio = renderableAudio;
     }
 
+    static ApplicationTrack fromMidi(Path input, StandardMidiFile midi) {
+        return new ApplicationTrack(input, midi.trackCount, Collections.<DecodedTrack>emptyList(), null, null,
+                midi.title, midi.copyright, 0, "", "Melo", Math.round(midi.durationMicros / 1000.0), false, midi);
+    }
+
+    static boolean supportsFileName(String fileName) {
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".mld") || lower.endsWith(".mfi") || isMidiFileName(lower);
+    }
+
+    static boolean isMidiFileName(String fileName) {
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".mid") || lower.endsWith(".midi");
+    }
+
+    boolean isStandardMidi() {
+        return standardMidi != null;
+    }
+
+    boolean canConvertToMld() {
+        return standardMidi != null && standardMidi.ppq && hasMidi();
+    }
+
     boolean hasMidi() {
-        return midi != null && !midi.notes.isEmpty();
+        return standardMidi != null ? !standardMidi.events.isEmpty() : midi != null && !midi.notes.isEmpty();
     }
 
     boolean isPlayable() {
@@ -71,6 +99,7 @@ final class ApplicationTrack {
     }
 
     String versionDescription() {
+        if (standardMidi != null) return "MIDI type " + standardMidi.type;
         if (versionHeader.matches("0[1-5][0-9]{2}")) {
             int minor = Integer.parseInt(versionHeader.substring(2));
             return "MFi " + versionHeader.charAt(1) + "." + minor + " (" + versionHeader + ")";
@@ -79,11 +108,12 @@ final class ApplicationTrack {
     }
 
     String loopDescription() {
-        if (!program.loop.hasNativeLoops()) return "None";
+        if (program == null || !program.loop.hasNativeLoops()) return "None";
         return program.loop.hasInfiniteLoop() ? "Infinite" : "Finite";
     }
 
     String sampleFormatDescription() {
+        if (program == null) return "None";
         Set<String> profiles = new LinkedHashSet<String>();
         for (AudioProgram.ResourceCatalogEntry entry : program.audio.resourceCatalog) {
             AudioProgram.SampledResource resource = entry.sampledResource;

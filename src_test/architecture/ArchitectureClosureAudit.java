@@ -134,7 +134,7 @@ public final class ArchitectureClosureAudit {
 
     private static void auditMldFormatOwnership(Path sourceRoot, List<Path> sources) throws IOException {
         assertExclusiveToken(sourceRoot, sources, "new MldReader()",
-                "mld/compile/MldCompiler.java", "main/EmbeddedMldScanner.java");
+                "mld/compile/MldCompiler.java", "main/EmbeddedTrackScanner.java");
         assertExclusiveToken(sourceRoot, sources, "new MldWriter()",
                 "export/MidiMelodyEncoder.java", "export/SampledMldEncoder.java");
     }
@@ -198,12 +198,12 @@ public final class ArchitectureClosureAudit {
     }
 
     private static void auditExportOwnership(Path sourceRoot, List<Path> sources) throws IOException {
-        assertExclusiveToken(sourceRoot, sources, "MidiSystem.getSequence", "export/ExportService.java");
+        assertExclusiveToken(sourceRoot, sources, "MidiSystem.getSequence", "midi/StandardMidiFile.java");
         assertExclusiveToken(sourceRoot, sources, "MidiSystem.write", "export/ExportService.java");
         assertExclusiveToken(sourceRoot, sources, "AudioSystem.getAudioInputStream", "export/WavDecoder.java");
         assertExclusiveToken(sourceRoot, sources, "Files.newOutputStream", "export/ExportService.java");
         assertExclusiveToken(sourceRoot, sources, "Files.write(",
-                "export/ExportService.java", "main/EmbeddedMldScanner.java", "playback/FluidSynthBackend.java");
+                "export/ExportService.java", "main/EmbeddedTrackScanner.java", "playback/FluidSynthBackend.java");
     }
 
     private static void auditDeviceOwnership(Path sourceRoot, List<Path> sources) throws IOException {

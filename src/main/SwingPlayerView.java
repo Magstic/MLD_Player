@@ -134,11 +134,11 @@ final class SwingPlayerView {
 
     List<Path> chooseOpenPaths() {
         JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Open MLD / MFi files, game data, or folder");
+        chooser.setDialogTitle("Open music files, game data, or folder");
         chooser.setFileSelectionMode(JFileChooser.FILES_AND_DIRECTORIES);
         chooser.setMultiSelectionEnabled(true);
         chooser.setFileFilter(new FileNameExtensionFilter(
-                "MLD / MFi / JAR / Scratchpad", "mld", "mfi", "jar", "sp", "zip", "gz"));
+                "MLD / MFi / MIDI / Game data", "mld", "mfi", "mid", "midi", "jar", "sp", "zip", "gz"));
         if (chooser.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) {
             return new ArrayList<Path>();
         }
@@ -960,7 +960,7 @@ final class SwingPlayerView {
             label.setFont(normalFont.deriveFont(15f));
             label.setBorder(new EmptyBorder(2, 6, 2, 6));
             Dimension size = new Dimension();
-            for (String value : new String[] {"MFi1", "MFi2", "MFi3", "MFi4", "MFi5", "Broken"}) {
+            for (String value : new String[] {"MFi1", "MFi2", "MFi3", "MFi4", "MFi5", "MIDI", "Broken"}) {
                 label.setText(value);
                 Dimension preferred = label.getPreferredSize();
                 size.width = Math.max(size.width, preferred.width);

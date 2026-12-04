@@ -1,7 +1,9 @@
 package export;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -25,6 +27,7 @@ import audio.StereoPcm;
 import midi.MidiPlan;
 import midi.MidiPlanSegmenter;
 import midi.MidiSequenceEncoder;
+import midi.StandardMidiFile;
 import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
 import mld.semantic.NativeProgram;
@@ -78,8 +81,9 @@ public final class ExportService {
                         }
                     } else {
                         MidiMelodyEncoder encoder = new MidiMelodyEncoder(version);
-                        byte[] melody = encoder.encode(MidiSystem.getSequence(input.toFile()));
-                        writeMld(root, stem, usedStems, melody);
+                        try (InputStream data = new BufferedInputStream(Files.newInputStream(input))) {
+                            writeMld(root, stem, usedStems, encoder.encode(StandardMidiFile.readSequence(data)));
+                        }
                         warnings.addAll(encoder.warnings());
                     }
                 });
@@ -123,15 +127,16 @@ public final class ExportService {
         });
     }
 
-    /** Saves the original bytes of each selected MLD. A null name keeps the source file name. */
-    public BatchArtifacts copyMldFiles(Map<Path, String> inputs, Path selectedDirectory) throws IOException {
-        Path outputDir = outputRoot(selectedDirectory, "Save");
+    /** Saves the original bytes of each selected track. A null name keeps the source file name. */
+    public BatchArtifacts copyOriginals(Map<Path, String> inputs, Path selectedDirectory, String folder) throws IOException {
+        Path outputDir = outputRoot(selectedDirectory, folder);
         return writeBatch(inputs.keySet(), outputDir, (input, root, stems, warnings) -> {
             String fileName = input.getFileName().toString();
             int dot = fileName.lastIndexOf('.');
             String extension = dot >= 0 ? fileName.substring(dot) : "";
-            if (!".mld".equalsIgnoreCase(extension) && !".mfi".equalsIgnoreCase(extension)) {
-                throw new IllegalArgumentException("Source is not an MLD or MFi file.");
+            if (!".mld".equalsIgnoreCase(extension) && !".mfi".equalsIgnoreCase(extension)
+                    && !".mid".equalsIgnoreCase(extension) && !".midi".equalsIgnoreCase(extension)) {
+                throw new IllegalArgumentException("Source is not an MLD or MIDI file.");
             }
             String name = inputs.get(input);
             String stem = name != null ? safeMldStem(name) : dot == 0 ? "Track" : fileName.substring(0, dot);

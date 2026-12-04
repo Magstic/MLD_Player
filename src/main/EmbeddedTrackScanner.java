@@ -1,5 +1,6 @@
 package main;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,28 +18,29 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import midi.StandardMidiFile;
 import mld.format.MldReader;
 
-/** Content-based MLD discovery through arbitrary binary framing and nested compression. */
-final class EmbeddedMldScanner {
+/** Content-based MLD and MIDI discovery through binary containers and nested compression. */
+final class EmbeddedTrackScanner {
     private static final int MAX_DEPTH = 12;
     private static final int MAX_DECODED_BLOB_BYTES = 128 * 1024 * 1024;
     private static final long MAX_TOTAL_DECODED_BYTES = 512L * 1024L * 1024L;
-    private static final long MAX_TOTAL_MLD_BYTES = 512L * 1024L * 1024L;
+    private static final long MAX_TOTAL_TRACK_BYTES = 512L * 1024L * 1024L;
     private static final Pattern NUMBERED_MEMBER = Pattern.compile(".*\\.(?:sp|jar)_[0-9]+", Pattern.CASE_INSENSITIVE);
 
     private final MldReader reader = new MldReader();
     private Path playbackDirectory;
     private int playbackSequence;
 
-    List<FoundMld> scan(Path input) throws IOException {
+    List<FoundTrack> scan(Path input) throws IOException {
         if (input == null) {
             throw new IllegalArgumentException("Input path is required.");
         }
         Path normalized = input.toAbsolutePath().normalize();
         long size = Files.size(normalized);
         if (size == 0L) {
-            return new ArrayList<FoundMld>();
+            return new ArrayList<FoundTrack>();
         }
         if (size > Integer.MAX_VALUE) {
             throw new IOException("Container exceeds the 2 GiB scanner address space: " + normalized);
@@ -51,7 +53,7 @@ final class EmbeddedMldScanner {
         return state.results;
     }
 
-    synchronized Path stageForPlayback(FoundMld found) throws IOException {
+    synchronized Path stageForPlayback(FoundTrack found) throws IOException {
         if (playbackDirectory == null) {
             playbackDirectory = Files.createTempDirectory("mld-player-embedded-");
             playbackDirectory.toFile().deleteOnExit();
@@ -60,7 +62,7 @@ final class EmbeddedMldScanner {
         if (safeOrigin.length() > 72) {
             safeOrigin = safeOrigin.substring(safeOrigin.length() - 72);
         }
-        String name = String.format("%04d-%s.mld", ++playbackSequence, safeOrigin);
+        String name = String.format(Locale.ROOT, "%04d-%s%s", ++playbackSequence, safeOrigin, found.extension);
         Path output = playbackDirectory.resolve(name);
         output.toFile().deleteOnExit();
         Files.write(output, found.data, StandardOpenOption.CREATE_NEW);
@@ -75,8 +77,8 @@ final class EmbeddedMldScanner {
         int length = source.capacity();
         for (int offset = 0; offset <= length - 4; offset++) {
             int first = u8(source, offset);
-            if (first == 'm') {
-                int span = tryMld(source, offset, origin, memberName, state);
+            if (first == 'm' || first == 'M') {
+                int span = tryTrack(source, offset, origin, memberName, state, first == 'M');
                 if (span > 0) {
                     offset += span - 1;
                     continue;
@@ -101,26 +103,29 @@ final class EmbeddedMldScanner {
         }
     }
 
-    private int tryMld(ByteBuffer source, int offset, String origin, String memberName, ScanState state)
+    private int tryTrack(ByteBuffer source, int offset, String origin, String memberName, ScanState state, boolean midi)
             throws IOException {
         final int span;
         try {
-            span = reader.containerLengthAt(source, offset);
+            span = midi ? StandardMidiFile.embeddedLength(source, offset) : reader.containerLengthAt(source, offset);
         } catch (IOException invalidFrame) {
             return 0;
         }
-        if (state.totalMldBytes + span > MAX_TOTAL_MLD_BYTES) {
-            throw new ScanLimitException("Discovered MLD data exceeds 512 MiB safety limit");
+        if (span == 0) return 0;
+        if (state.totalTrackBytes + span > MAX_TOTAL_TRACK_BYTES) {
+            throw new ScanLimitException("Discovered track data exceeds 512 MiB safety limit");
         }
         byte[] data = copy(source, offset, span);
         try {
-            reader.read(data);
+            if (midi) StandardMidiFile.readSequence(new ByteArrayInputStream(data));
+            else reader.read(data);
         } catch (IOException invalid) {
             return 0;
         }
         String title = fallbackTitle(offset == 0 ? memberName : null, state.results.size() + 1);
-        state.results.add(new FoundMld(data, origin + "@0x" + Integer.toHexString(offset), title));
-        state.totalMldBytes += span;
+        state.results.add(new FoundTrack(data, origin + "@0x" + Integer.toHexString(offset), title,
+                midi ? ".mid" : ".mld"));
+        state.totalTrackBytes += span;
         return span;
     }
 
@@ -128,9 +133,8 @@ final class EmbeddedMldScanner {
         if (memberName != null) {
             int slash = Math.max(memberName.lastIndexOf('/'), memberName.lastIndexOf('\\'));
             String leaf = memberName.substring(slash + 1);
-            String lower = leaf.toLowerCase(Locale.ROOT);
-            if (lower.endsWith(".mld") || lower.endsWith(".mfi")) {
-                String stem = leaf.substring(0, leaf.length() - 4).trim();
+            if (ApplicationTrack.supportsFileName(leaf)) {
+                String stem = leaf.substring(0, leaf.lastIndexOf('.')).trim();
                 if (!stem.isEmpty() && !NUMBERED_MEMBER.matcher(stem).matches()) return stem;
             }
         }
@@ -270,13 +274,15 @@ final class EmbeddedMldScanner {
         return new ByteBufferInputStream(view.slice());
     }
 
-    static final class FoundMld {
+    static final class FoundTrack {
         private final byte[] data;
+        private final String extension;
         final String origin;
         final String fallbackTitle;
 
-        private FoundMld(byte[] data, String origin, String fallbackTitle) {
+        private FoundTrack(byte[] data, String origin, String fallbackTitle, String extension) {
             this.data = data;
+            this.extension = extension;
             this.origin = origin;
             this.fallbackTitle = fallbackTitle;
         }
@@ -287,9 +293,9 @@ final class EmbeddedMldScanner {
     }
 
     private static final class ScanState {
-        final List<FoundMld> results = new ArrayList<FoundMld>();
+        final List<FoundTrack> results = new ArrayList<FoundTrack>();
         long totalDecodedBytes;
-        long totalMldBytes;
+        long totalTrackBytes;
     }
 
     private static final class DecodedBlob {

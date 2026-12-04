@@ -29,13 +29,13 @@ public final class ApplicationCompositionAudit {
         auditNormalSynthPlaybackComposition();
         auditSampledAudioDuration();
         auditMalformedInputRejected();
-        auditEmbeddedMldScanner();
+        auditEmbeddedTrackScanner();
         System.out.println("ApplicationCompositionAudit: PASS");
     }
 
     private static void auditMalformedInputRejected() throws Exception {
         Path input = Files.createTempFile("mld-broken-", ".mld");
-        MldApplicationWorkflow workflow = new MldApplicationWorkflow();
+        TrackWorkflow workflow = new TrackWorkflow();
         try {
             byte[] valid = fixture();
             byte[] unknownChunk = valid.clone();
@@ -60,7 +60,7 @@ public final class ApplicationCompositionAudit {
         Path input = Files.createTempFile("mld-round10-", ".mld");
         try {
             Files.write(input, fixture());
-            MldApplicationWorkflow workflow = new MldApplicationWorkflow();
+            TrackWorkflow workflow = new TrackWorkflow();
             ApplicationTrack track = workflow.load(input);
 
             eq("title", "Workflow Song", track.title);
@@ -89,7 +89,7 @@ public final class ApplicationCompositionAudit {
                     0, (byte)0xFF, (byte)0xFF, 0, 9, 0x71, 0x12, 7, 0, 4, (byte)0x80, 0, 0, 4,
                     0, 15, 30, 30, (byte)0xFF, (byte)0xDF, 0
             }));
-            MldApplicationWorkflow workflow = new MldApplicationWorkflow();
+            TrackWorkflow workflow = new TrackWorkflow();
             ApplicationTrack track = workflow.load(input);
             yes("fixture selects the normal replacement",
                     track.program.melody.noteActions.get(0).normalReplacementKey >= 0);
@@ -102,16 +102,19 @@ public final class ApplicationCompositionAudit {
         }
     }
 
-    private static void auditEmbeddedMldScanner() throws Exception {
-        EmbeddedMldScanner scanner = new EmbeddedMldScanner();
+    private static void auditEmbeddedTrackScanner() throws Exception {
+        EmbeddedTrackScanner scanner = new EmbeddedTrackScanner();
         Path base = Files.createTempDirectory("mld-embedded-scan-");
         try {
             byte[] melody = fixture();
             byte[] audio = audioFixture();
+            byte[] midi = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+                    'M', 'T', 'r', 'k', 0, 0, 0, 12,
+                    0, (byte) 0x90, 60, 90, 96, (byte) 0x80, 60, 0, 0, (byte) 0xFF, 0x2F, 0};
 
             Path directSp = base.resolve("direct.sp");
             Files.write(directSp, concat(new byte[17], melody, new byte[9]));
-            List<EmbeddedMldScanner.FoundMld> direct = scanner.scan(directSp);
+            List<EmbeddedTrackScanner.FoundTrack> direct = scanner.scan(directSp);
             eq("SP direct MLD count", 1, direct.size());
             bytes("SP direct MLD bytes", melody, direct.get(0).copyData());
             yes("SP direct offset retained", direct.get(0).origin.endsWith("@0x11"));
@@ -119,14 +122,26 @@ public final class ApplicationCompositionAudit {
             byte[] embeddedZip = zip("resources/music.payload", melody, false);
             Path zippedSp = base.resolve("zipped.sp");
             Files.write(zippedSp, concat(new byte[31], embeddedZip, new byte[7]));
-            List<EmbeddedMldScanner.FoundMld> zipped = scanner.scan(zippedSp);
+            List<EmbeddedTrackScanner.FoundTrack> zipped = scanner.scan(zippedSp);
             eq("embedded ZIP MLD count", 1, zipped.size());
             bytes("embedded ZIP MLD bytes", melody, zipped.get(0).copyData());
             yes("embedded ZIP origin", zipped.get(0).origin.contains("!resources/music.payload"));
             Path staged = scanner.stageForPlayback(zipped.get(0));
             try {
                 bytes("staged MLD bytes", melody, Files.readAllBytes(staged));
-                eq("staged MLD uses the shared loader", "Workflow Song", new MldApplicationWorkflow().load(staged).title);
+                eq("staged MLD uses the shared loader", "Workflow Song", new TrackWorkflow().load(staged).title);
+
+                Path midiJar = base.resolve("game.jar");
+                Files.write(midiJar, zip("sound/Stage 1.mid", midi, false));
+                List<EmbeddedTrackScanner.FoundTrack> midiTracks = scanner.scan(midiJar);
+                eq("MIDI in a JAR count", 1, midiTracks.size());
+                eq("MIDI gets its member name", "Stage 1", midiTracks.get(0).fallbackTitle);
+                Path stagedMidi = scanner.stageForPlayback(midiTracks.get(0));
+                bytes("MIDI staging keeps the original bytes", midi, Files.readAllBytes(stagedMidi));
+                TrackWorkflow workflow = new TrackWorkflow();
+                ApplicationTrack midiTrack = workflow.load(stagedMidi);
+                yes("staged MIDI can play", midiTrack.isStandardMidi() && workflow.preparePlayback(midiTrack).hasMidi());
+                eq("staged MIDI duration", 500L, midiTrack.durationMillis);
             } finally {
                 deleteTree(staged.getParent());
             }
@@ -135,27 +150,28 @@ public final class ApplicationCompositionAudit {
             byte[] outerZip = zip("opaque/container.dat", innerZip, false);
             Path nestedJar = base.resolve("nested.jar");
             Files.write(nestedJar, outerZip);
-            List<EmbeddedMldScanner.FoundMld> nested = scanner.scan(nestedJar);
+            List<EmbeddedTrackScanner.FoundTrack> nested = scanner.scan(nestedJar);
             eq("nested ZIP MLD count", 1, nested.size());
             bytes("nested ZIP MLD bytes", melody, nested.get(0).copyData());
             yes("nested ZIP origin", nested.get(0).origin.contains("!opaque/container.dat!deep/song.bin"));
 
             Path gzipSp = base.resolve("gzip.sp");
             Files.write(gzipSp, concat(new byte[13], gzip(melody), new byte[5]));
-            List<EmbeddedMldScanner.FoundMld> gzip = scanner.scan(gzipSp);
+            List<EmbeddedTrackScanner.FoundTrack> gzip = scanner.scan(gzipSp);
             eq("embedded GZIP MLD count", 1, gzip.size());
             bytes("embedded GZIP MLD bytes", melody, gzip.get(0).copyData());
 
             Path concatenated = base.resolve("blocks.sp");
-            Files.write(concatenated, concat(new byte[3], melody, new byte[4], audio, new byte[2]));
-            List<EmbeddedMldScanner.FoundMld> blocks = scanner.scan(concatenated);
-            eq("concatenated MLD count", 2, blocks.size());
+            Files.write(concatenated, concat(new byte[3], melody, new byte[4], audio, new byte[2], midi));
+            List<EmbeddedTrackScanner.FoundTrack> blocks = scanner.scan(concatenated);
+            eq("concatenated track count", 3, blocks.size());
             bytes("concatenated first MLD", melody, blocks.get(0).copyData());
             bytes("concatenated second MLD", audio, blocks.get(1).copyData());
+            bytes("raw MIDI in SP ends at its track boundary", midi, blocks.get(2).copyData());
 
             Path storedJar = base.resolve("stored.jar");
             Files.write(storedJar, zip("stored/no-extension", melody, true));
-            List<EmbeddedMldScanner.FoundMld> stored = scanner.scan(storedJar);
+            List<EmbeddedTrackScanner.FoundTrack> stored = scanner.scan(storedJar);
             eq("stored ZIP no duplicate", 1, stored.size());
 
             Path noise = base.resolve("noise.bin");
@@ -223,7 +239,7 @@ public final class ApplicationCompositionAudit {
         Path input = Files.createTempFile("mld-audio-duration-", ".mld");
         try {
             Files.write(input, audioFixture());
-            ApplicationTrack track = new MldApplicationWorkflow().load(input);
+            ApplicationTrack track = new TrackWorkflow().load(input);
             no("audio-only MIDI absent", track.hasMidi());
             yes("audio-only renderable", track.renderableAudio);
             long melodyDuration = Math.round(track.midi.durationMicros() / 1000.0);

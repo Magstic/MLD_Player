@@ -4,6 +4,7 @@ import java.util.function.IntPredicate;
 
 import audio.AudioPlaybackSource;
 import midi.MidiPlan;
+import midi.StandardMidiFile;
 import mld.semantic.MelodyProgram;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
@@ -13,6 +14,7 @@ public final class PlaybackContent {
     public final MidiPlan midi;
     public final AudioPlaybackSource audio;
     public final NativeProgram program;
+    public final StandardMidiFile standardMidi;
     private final boolean hasMidi;
 
     public PlaybackContent(
@@ -28,7 +30,24 @@ public final class PlaybackContent {
         this.midi = midi;
         this.audio = audio;
         this.program = program;
+        this.standardMidi = null;
         this.hasMidi = needsMidiOutput();
+    }
+
+    public PlaybackContent(StandardMidiFile standardMidi) {
+        if (standardMidi == null || standardMidi.events.isEmpty()) {
+            throw new IllegalArgumentException("Playback requires MIDI events.");
+        }
+        this.standardMidi = standardMidi;
+        midi = null;
+        audio = null;
+        program = null;
+        hasMidi = true;
+    }
+
+    long midiDurationMicros() {
+        if (standardMidi != null) return standardMidi.durationMicros;
+        return hasMidi ? midi.durationMicros() : 0L;
     }
 
     public boolean hasMidi() {

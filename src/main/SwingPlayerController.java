@@ -34,8 +34,8 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     private static final boolean DEBUG_LOG = Boolean.getBoolean("mld.gui.debug");
 
     private final String[] startupArgs;
-    private final MldApplicationWorkflow workflow = new MldApplicationWorkflow();
-    private final EmbeddedMldScanner embeddedMldScanner = new EmbeddedMldScanner();
+    private final TrackWorkflow workflow = new TrackWorkflow();
+    private final EmbeddedTrackScanner embeddedTrackScanner = new EmbeddedTrackScanner();
     private final PlaylistState playlist = new PlaylistState();
     private final MasterVolume masterVolume = new MasterVolume(127);
     // 曲目正在預讀時若被選中播放，沿用同一次讀取，避免重複載入。
@@ -175,7 +175,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         new SwingWorker<ExportService.BatchArtifacts, Void>() {
             @Override
             protected ExportService.BatchArtifacts doInBackground() throws IOException {
-                return new ExportService().copyMldFiles(files, directory);
+                return new ExportService().copyOriginals(files, directory, "Save");
             }
 
             @Override
@@ -286,7 +286,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                 try {
                     List<PlaylistState.Entry> files = get();
                     if (files.isEmpty()) {
-                        view.showInformation("No MLD / MFi data were found.", "Nothing to open");
+                        view.showInformation("No MLD or MIDI tracks were found.", "Nothing to open");
                         return;
                     }
                     addFilesToPlaylist(files, autoPlayFirst);
@@ -337,15 +337,15 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             resolved.add(new PlaylistState.Entry(input, input, null));
             return;
         }
-        final List<EmbeddedMldScanner.FoundMld> found;
+        final List<EmbeddedTrackScanner.FoundTrack> found;
         try {
-            found = embeddedMldScanner.scan(input);
+            found = embeddedTrackScanner.scan(input);
         } catch (IOException e) {
             debugException("Skipping unscannable container: " + input, e);
             return;
         }
-        for (EmbeddedMldScanner.FoundMld mld : found) {
-            resolved.add(new PlaylistState.Entry(embeddedMldScanner.stageForPlayback(mld), input, mld.fallbackTitle));
+        for (EmbeddedTrackScanner.FoundTrack track : found) {
+            resolved.add(new PlaylistState.Entry(embeddedTrackScanner.stageForPlayback(track), input, track.fallbackTitle));
         }
     }
 

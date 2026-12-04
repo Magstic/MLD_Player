@@ -125,21 +125,28 @@ final class ConversionDialog extends JDialog {
     }
 
     enum PlaylistMode {
-        MELODY, SAMPLES;
+        MELODY, SAMPLES, MIDI;
 
         static PlaylistMode forSelection(List<PlaylistState.Entry> entries) {
+            if (entries.isEmpty()) return null;
+            ApplicationTrack first = entries.get(0).loadedTrack;
+            if (first == null) return null;
+            if (first.isStandardMidi()) {
+                for (PlaylistState.Entry entry : entries) {
+                    if (entry.loadedTrack == null || !entry.loadedTrack.canConvertToMld()) return null;
+                }
+                return MIDI;
+            }
             if (entries.size() == 1) {
-                ApplicationTrack track = entries.get(0).loadedTrack;
-                if (track == null) return null;
-                if (track.hasMidi()) return MELODY;
-                return "Samp".equals(track.contentTag) && track.renderableAudio ? SAMPLES : null;
+                if (first.hasMidi()) return MELODY;
+                return "Samp".equals(first.contentTag) && first.renderableAudio ? SAMPLES : null;
             }
             boolean melody = false;
             boolean samples = false;
             boolean mix = false;
             for (PlaylistState.Entry entry : entries) {
                 ApplicationTrack track = entry.loadedTrack;
-                if (track == null) return null;
+                if (track == null || track.isStandardMidi()) return null;
                 switch (track.contentTag) {
                     case "Melo":
                         if (!track.hasMidi()) return null;
@@ -163,12 +170,14 @@ final class ConversionDialog extends JDialog {
     }
 
     void addPlaylistInputs(List<PlaylistState.Entry> entries, PlaylistMode mode) {
-        DefaultListModel<Path> inputs = mode == PlaylistMode.SAMPLES ? sampledFiles : mldFiles;
+        DefaultListModel<Path> inputs = mode == PlaylistMode.SAMPLES ? sampledFiles
+                : mode == PlaylistMode.MIDI ? midiFiles : mldFiles;
         for (PlaylistState.Entry entry : entries) {
             playlistTitles.put(entry.inputPath, entry.displayTitle());
             inputs.addElement(entry.inputPath);
         }
         if (mode == PlaylistMode.SAMPLES) tabs.setSelectedComponent(sampleOptions);
+        if (mode == PlaylistMode.MIDI) source.setSelectedItem(Format.MIDI);
         refreshActions();
     }
 

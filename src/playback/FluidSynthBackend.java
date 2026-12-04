@@ -272,10 +272,10 @@ final class FluidSynthBackend {
             }
         }
 
-        synchronized void sendBatch(List<ShortMessage> messages) {
+        synchronized void sendBatch(List<? extends MidiMessage> messages) {
             if (closed || failure != null) return;
             try {
-                for (ShortMessage message : messages) {
+                for (MidiMessage message : messages) {
                     String command = commandFor(message);
                     if (command != null) writeLine(command);
                 }

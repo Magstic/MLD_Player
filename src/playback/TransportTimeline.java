@@ -51,12 +51,12 @@ final class TransportTimeline {
     }
 
     static TransportTimeline from(PlaybackContent content, int requestedLoopCount) {
-        long midiDuration = content.hasMidi() ? content.midi.durationMicros() : 0L;
+        long midiDuration = content.midiDurationMicros();
         long audioDuration = content.audio == null ? 0L : content.audio.getLinearDurationMicros();
         long baseDuration = Math.max(1L, Math.max(midiDuration, audioDuration));
 
-        TimingModel timing = content.program.timing;
-        LoopModel loop = content.program.loop;
+        TimingModel timing = content.program == null ? null : content.program.timing;
+        LoopModel loop = content.program == null ? null : content.program.loop;
         if (loop != null && loop.hasInfiniteLoop() && timing != null) {
             LoopModel.InfiniteRegion region = loop.infiniteRegion;
             long start = timing.rawTickToMicros(region.loopStartRawTick);

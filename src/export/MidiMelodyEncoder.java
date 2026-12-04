@@ -15,8 +15,8 @@ import javax.sound.midi.MidiMessage;
 import javax.sound.midi.Sequence;
 import javax.sound.midi.ShortMessage;
 import javax.sound.midi.SysexMessage;
-import javax.sound.midi.Track;
 
+import midi.StandardMidiFile;
 import mld.format.MldWriter;
 
 /** Encodes an SMF melody using the ordinary MFi track commands. */
@@ -51,7 +51,7 @@ final class MidiMelodyEncoder {
             throw new InvalidMidiDataException("The MIDI timeline is too long.");
         }
         resolution = midi.getResolution();
-        List<MidiEvent> events = collectEvents(midi);
+        List<MidiEvent> events = StandardMidiFile.orderedEvents(midi);
         setupTracks(events);
         system(0, 0, tempoCommand, tempo);
         if (channels[DRUM_CHANNEL] != null) {
@@ -89,17 +89,6 @@ final class MidiMelodyEncoder {
 
     Set<String> warnings() {
         return warnings;
-    }
-
-    private static List<MidiEvent> collectEvents(Sequence midi) {
-        List<MidiEvent> events = new ArrayList<MidiEvent>();
-        for (Track track : midi.getTracks()) {
-            for (int index = 0; index < track.size(); index++) {
-                events.add(track.get(index));
-            }
-        }
-        events.sort(Comparator.comparingLong(MidiEvent::getTick));
-        return events;
     }
 
     private void setupTracks(List<MidiEvent> events) throws InvalidMidiDataException {

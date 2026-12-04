@@ -1,12 +1,21 @@
 package playback;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
+import javax.sound.midi.MetaMessage;
+import javax.sound.midi.MidiEvent;
+import javax.sound.midi.MidiMessage;
+import javax.sound.midi.MidiSystem;
+import javax.sound.midi.Sequence;
 import javax.sound.midi.ShortMessage;
+import javax.sound.midi.SysexMessage;
+import javax.sound.midi.Track;
 
 import audio.AudioPcmTimeline;
 import audio.AudioPlaybackSource;
@@ -14,6 +23,7 @@ import audio.AudioRenderer;
 import audio.StereoPcm;
 import midi.MidiPlan;
 import midi.MidiProjector;
+import midi.StandardMidiFile;
 import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
 import mld.decode.NoteEvent;
@@ -31,6 +41,7 @@ public final class PlaybackTransportAudit {
         auditMonotonicPauseClock();
         auditPollDelayAccountsForElapsedWork();
         auditDispatchBeforeNativeCycleProjection();
+        auditStandardMidiPlayback();
         auditFiniteNativeLoopTimeline();
         auditInfiniteNativeLoopTimeline();
         auditNativeLoopProgressRewinds();
@@ -52,6 +63,49 @@ public final class PlaybackTransportAudit {
         auditNativeInfiniteDirectRepeat();
         auditLateNativeLoopRebuildsCurrentState();
         System.out.println("PlaybackTransportAudit: PASS");
+    }
+
+    private static void auditStandardMidiPlayback() throws Exception {
+        Sequence input = new Sequence(Sequence.PPQ, 96);
+        Track tempoTrack = input.createTrack();
+        MetaMessage tempo = new MetaMessage();
+        tempo.setMessage(0x51, new byte[] {0x03, (byte) 0xD0, (byte) 0x90}, 3);
+        tempoTrack.add(new MidiEvent(tempo, 96));
+        Track melody = input.createTrack();
+        SysexMessage sysex = new SysexMessage();
+        byte[] reset = {(byte) 0xF0, 0x7E, 0x7F, 0x09, 1, (byte) 0xF7};
+        sysex.setMessage(reset, reset.length);
+        melody.add(new MidiEvent(sysex, 0));
+        ShortMessage program = new ShortMessage();
+        program.setMessage(ShortMessage.PROGRAM_CHANGE, 3, 24, 0);
+        ShortMessage noteOn = new ShortMessage();
+        noteOn.setMessage(ShortMessage.NOTE_ON, 3, 60, 79);
+        ShortMessage noteOff = new ShortMessage();
+        noteOff.setMessage(ShortMessage.NOTE_OFF, 3, 60, 0);
+        melody.add(new MidiEvent(program, 0));
+        melody.add(new MidiEvent(noteOn, 96));
+        melody.add(new MidiEvent(noteOff, 192));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        MidiSystem.write(input, 1, bytes);
+
+        PlaybackContent content = new PlaybackContent(StandardMidiFile.read(new ByteArrayInputStream(bytes.toByteArray())));
+        TransportTimeline timeline = TransportTimeline.from(content, 0);
+        eqLong("MIDI duration uses the tempo change", 750000L, timeline.baseDurationMicros);
+        List<MidiMessage> received = new ArrayList<MidiMessage>();
+        MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, received::addAll);
+        try {
+            participant.sync(0L);
+            participant.sync(499999L);
+            eq("MIDI startup messages", 2, received.size());
+            eq("SysEx keeps file ordering", 0xF0, received.get(0).getStatus());
+            eq("Program change keeps its channel", 0xC3, received.get(1).getStatus());
+            participant.sync(500000L);
+            eq("MIDI note starts on time", 0x93, received.get(2).getStatus());
+            participant.sync(750000L);
+            eq("MIDI note ends on time", 0x83, received.get(3).getStatus());
+        } finally {
+            participant.close();
+        }
     }
 
     private static void auditMonotonicPauseClock() {
@@ -114,8 +168,9 @@ public final class PlaybackTransportAudit {
         PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
         TransportTimeline timeline = TransportTimeline.from(content, 0);
         List<Integer> noteBatches = new ArrayList<Integer>();
-        Consumer<List<ShortMessage>> recordNoteBatch = messages -> {
-            for (ShortMessage message : messages) {
+        Consumer<List<MidiMessage>> recordNoteBatch = messages -> {
+            for (MidiMessage event : messages) {
+                ShortMessage message = (ShortMessage) event;
                 int command = message.getCommand();
                 if (command == ShortMessage.NOTE_ON || command == ShortMessage.NOTE_OFF) {
                     noteBatches.add(command);
@@ -664,8 +719,8 @@ public final class PlaybackTransportAudit {
     private static final class RecordingReceiver {
         final List<ShortMessage> messages = new ArrayList<ShortMessage>();
 
-        void sendBatch(List<ShortMessage> batch) {
-            for (ShortMessage message : batch) {
+        void sendBatch(List<MidiMessage> batch) {
+            for (MidiMessage message : batch) {
                 messages.add((ShortMessage) message.clone());
             }
         }

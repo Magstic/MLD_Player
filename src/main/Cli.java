@@ -1,8 +1,10 @@
 package main;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import export.ExportMode;
@@ -37,20 +39,23 @@ public final class Cli {
     private void run(Arguments arguments) throws Exception {
         Path inputPath = arguments.inputPath.toAbsolutePath().normalize();
         Path outputDir = arguments.outputDir != null ? arguments.outputDir.toAbsolutePath().normalize() : null;
-        MldApplicationWorkflow workflow = new MldApplicationWorkflow();
+        TrackWorkflow workflow = new TrackWorkflow();
         ApplicationTrack track = workflow.load(inputPath);
 
         if (outputDir != null) {
-            new ExportService().exportPrepared(
-                    track.program,
-                    track.midi,
-                    inputPath,
-                    outputDir,
-                    ExportMode.AUTO);
+            ExportService exporter = new ExportService();
+            if (track.isStandardMidi()) {
+                ExportService.BatchArtifacts result = exporter.copyOriginals(
+                        Collections.singletonMap(inputPath, null), outputDir, ExportService.OUTPUT_DIRECTORY_NAME);
+                if (!result.failures.isEmpty()) throw new IOException(String.join("\n", result.failures));
+            } else {
+                exporter.exportPrepared(track.program, track.midi, inputPath, outputDir, ExportMode.AUTO);
+            }
         }
 
-        MdNormalizationResult md = new MdNormalizer().normalize(track.decodedTracks);
-        List<String> combinedWarnings = collectWarnings(track.program, track.midi, md);
+        MdNormalizationResult md = track.isStandardMidi() ? null : new MdNormalizer().normalize(track.decodedTracks);
+        List<String> combinedWarnings = md == null ? Collections.<String>emptyList()
+                : collectWarnings(track.program, track.midi, md);
         System.out.print(renderSummary(track, md));
 
         play(workflow, track, resolvePlaybackLoopCount(arguments));
@@ -60,7 +65,7 @@ public final class Cli {
         }
     }
 
-    static void play(MldApplicationWorkflow workflow, ApplicationTrack track, int loopCount) throws Exception {
+    static void play(TrackWorkflow workflow, ApplicationTrack track, int loopCount) throws Exception {
         if (workflow == null || track == null) {
             throw new IllegalArgumentException("Playback workflow and track are required.");
         }
@@ -92,6 +97,11 @@ public final class Cli {
         builder.append("Copyright: ").append(track.copyright).append(System.lineSeparator());
         builder.append(SECTION_DIVIDER).append(System.lineSeparator());
         builder.append("Tracks: ").append(track.trackCount).append(System.lineSeparator());
+        if (track.isStandardMidi()) {
+            builder.append("Format: ").append(track.versionDescription()).append(System.lineSeparator());
+            builder.append("MIDI events: ").append(track.standardMidi.events.size()).append(System.lineSeparator());
+            return builder.append(SECTION_DIVIDER).append(System.lineSeparator()).toString();
+        }
         builder.append("Tempo points: ").append(midi.tempoPoints.size()).append(System.lineSeparator());
         builder.append("Compiled notes: ").append(midi.notes.size()).append(System.lineSeparator());
         builder.append("Mapped controls: ").append(midi.mappedControls.size()).append(System.lineSeparator());
@@ -144,7 +154,7 @@ public final class Cli {
 
     private static void printUsage() {
         System.out.println("Usage:");
-        System.out.println("  java -jar mld-player.jar <file.mld> [--output <dir>] [--loop [<n|infinite>]]");
+        System.out.println("  java -jar mld-player.jar <file.mld|file.mid> [--output <dir>] [--loop [<n|infinite>]]");
         System.out.println("Launcher:");
         System.out.println("  java -jar mld-player.jar            open the Swing player");
         System.out.println("  java -jar mld-player.jar --gui      force the Swing player");

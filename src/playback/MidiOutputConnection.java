@@ -4,10 +4,10 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 
 import javax.sound.midi.MidiDevice;
+import javax.sound.midi.MidiMessage;
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.MidiUnavailableException;
 import javax.sound.midi.Receiver;
-import javax.sound.midi.ShortMessage;
 import javax.sound.midi.Synthesizer;
 
 /** Owns one opened playback output and its receiver/volume lifecycle. */
@@ -60,12 +60,12 @@ final class MidiOutputConnection implements AutoCloseable {
                 opened.output);
     }
 
-    void sendBatch(List<ShortMessage> messages) {
+    void sendBatch(List<? extends MidiMessage> messages) {
         if (rawReceiver instanceof FluidSynthBackend.FluidSynthReceiver) {
             // FluidSynth applies the master gain in the backend.
             ((FluidSynthBackend.FluidSynthReceiver) rawReceiver).sendBatch(messages);
         } else {
-            for (ShortMessage message : messages) receiver.send(message, -1L);
+            for (MidiMessage message : messages) receiver.send(message, -1L);
         }
     }
 

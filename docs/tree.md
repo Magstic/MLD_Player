@@ -35,8 +35,8 @@ src/
   export/       ExportService manages output paths and writes MIDI, WAV, and MLD files.
                 MidiMelodyEncoder and SampledMldEncoder produce MLD for their targets.
                 WavDecoder reads PCM from WAVE. WavEncoder writes PCM16 to a stream.
-  main/         PlayerLauncher selects the CLI or Swing. MldApplicationWorkflow
-                loads tracks and prepares playback. EmbeddedMldScanner stages tracks
+  main/         PlayerLauncher selects the CLI or Swing. TrackWorkflow
+                loads tracks and prepares playback. EmbeddedTrackScanner stages tracks
                 found in outer containers. SwingPlayerController and
                 SwingPlayerView manage the player, playlist, and progress bar.
 src_test/       Format, playback, conversion, and architecture tests and fixtures.

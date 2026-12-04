@@ -16,6 +16,7 @@
    └─ AudioRenderer → 即時播放或離線 PCM
 
 MIDI → MidiMelodyEncoder → MldWriter → MLD bytes
+MIDI → StandardMidiFile → 即時播放
 WAV／MLD 的取樣 → PCM → SampledMldEncoder → MldWriter → MLD bytes
 ```
 
@@ -28,7 +29,7 @@ MLD 讀取流程由 `MldCompiler` 編排，依播放模式決定是否解碼音�
 - `mld.semantic`：只表達 MLD 原生語意；不得依賴 MIDI、Java Sound、Swing、播放設備或檔案匯出。
 - `mld.compile`：唯一的 application-neutral `read → decode → native compile → MIDI projection` 編排；不得加入 UI、設備、檔案輸出或播放政策。
 - `mld.api`：`mld-player.jar` 對外的穩定 conversion facade；不得在 public signature 暴露 `mld.compile`、`mld.format`、`mld.decode`、`mld.semantic`、`midi` 或 `audio` 內部型別。
-- `midi`：投影原生語意，負責 MIDI 時間換算、區段擷取與 `Sequence` 序列化。設備和檔案操作由呼叫方負責。
+- `midi`：投影 MLD 語意，負責標準 MIDI 讀取、時間換算、區段擷取與 `Sequence` 序列化。設備和檔案操作由呼叫方負責。
 - `audio`：負責取樣編解碼、原生音色合成、混音、重取樣與 PCM 播放來源，不直接操作音訊設備。
 - `normalize`：保留 machine-dependent forensic normalization，CLI 仍有 production 用途。
 - `playback`：負責 MIDI／PCM transport、設備與程序生命週期。
@@ -44,8 +45,8 @@ MLD 讀取流程由 `MldCompiler` 編排，依播放模式決定是否解碼音�
 - `MidiPlanSegmenter`：API 與匯出共用的 MIDI 區段擷取及起始狀態補齊。
 - `ExportService`：使用者輸出檔案的命名、建立、寫入與失敗清理，包括完整／intro／loop MIDI 編排。失敗時只清理由該次操作建立的輸出。
 - `MldCompiler`：唯一的 application-neutral load/read → decode → native compile → MIDI projection 流程。
-- `MldApplicationWorkflow`：CLI／Swing 共用的曲目載入和播放準備，使用 `MldCompiler` 的結果。
-- `EmbeddedMldScanner`：探索並暫存外層封裝中的 MLD，供播放流程以既有入口載入。
+- `TrackWorkflow`：CLI／Swing 共用的曲目載入和播放準備，使用 `MldCompiler` 或 `StandardMidiFile` 的結果。
+- `EmbeddedTrackScanner`：探索並暫存外層封裝中的 MLD 和 MIDI，供播放流程以共用入口載入。
 - `MidiOutputCatalog`：MIDI 設備列舉。
 - `FluidSynthBackend`：FluidSynth 程序與協定。
 - `PcmOutputConnection`：Java Sound output line。
