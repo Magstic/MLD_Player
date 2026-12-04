@@ -16,7 +16,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 import javax.swing.BorderFactory;
@@ -57,7 +59,9 @@ final class ConversionDialog extends JDialog {
     private final DefaultListModel<Path> sampledFiles = new DefaultListModel<Path>();
     private final DefaultListModel<Path> wavFiles = new DefaultListModel<Path>();
     private final SampleOptions sampleOptions = new SampleOptions();
-    private final SwingPlayerWidgets.PathList fileList = new SwingPlayerWidgets.PathList(mldFiles);
+    private final Map<Path, String> playlistTitles = new HashMap<Path, String>();
+    private final SwingPlayerWidgets.PathList fileList = new SwingPlayerWidgets.PathList(mldFiles,
+            path -> playlistTitles.getOrDefault(path, path.getFileName().toString()));
     private final JLabel dropHint = new JLabel("", JLabel.CENTER);
     private final JScrollPane filePane = new JScrollPane(fileList);
     private final JTabbedPane tabs = new JTabbedPane();
@@ -113,6 +117,54 @@ final class ConversionDialog extends JDialog {
         pack();
         setMinimumSize(getSize());
         setLocationRelativeTo(owner);
+    }
+
+    enum PlaylistMode {
+        MELODY, SAMPLES;
+
+        static PlaylistMode forSelection(List<PlaylistState.Entry> entries) {
+            if (entries.size() == 1) {
+                ApplicationTrack track = entries.get(0).loadedTrack;
+                if (track == null) return null;
+                if (track.hasMidi()) return MELODY;
+                return "Samp".equals(track.contentTag) && track.renderableAudio ? SAMPLES : null;
+            }
+            boolean melody = false;
+            boolean samples = false;
+            boolean mix = false;
+            for (PlaylistState.Entry entry : entries) {
+                ApplicationTrack track = entry.loadedTrack;
+                if (track == null) return null;
+                switch (track.contentTag) {
+                    case "Melo":
+                        if (!track.hasMidi()) return null;
+                        melody = true;
+                        break;
+                    case "Samp":
+                        if (!track.renderableAudio) return null;
+                        samples = true;
+                        break;
+                    case "Mix":
+                        if (!track.hasMidi()) return null;
+                        mix = true;
+                        break;
+                    default:
+                        return null;
+                }
+            }
+            if (samples) return melody || mix ? null : SAMPLES;
+            return melody ? MELODY : null;
+        }
+    }
+
+    void addPlaylistInputs(List<PlaylistState.Entry> entries, PlaylistMode mode) {
+        DefaultListModel<Path> inputs = mode == PlaylistMode.SAMPLES ? sampledFiles : mldFiles;
+        for (PlaylistState.Entry entry : entries) {
+            playlistTitles.put(entry.inputPath, entry.displayTitle());
+            inputs.addElement(entry.inputPath);
+        }
+        if (mode == PlaylistMode.SAMPLES) tabs.setSelectedComponent(sampleOptions);
+        refreshActions();
     }
 
     private JPanel createMelodyTab() {

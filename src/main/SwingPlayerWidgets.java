@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.DoubleConsumer;
+import java.util.function.Function;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListCellRenderer;
@@ -25,6 +26,7 @@ import javax.swing.JComponent;
 import javax.swing.JList;
 import javax.swing.JSlider;
 import javax.swing.ListModel;
+import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.border.Border;
 import javax.swing.SwingUtilities;
@@ -64,12 +66,16 @@ final class SwingPlayerWidgets {
         private static final long serialVersionUID = 1L;
 
         PathList(ListModel<Path> paths) {
+            this(paths, Path::getFileName);
+        }
+
+        PathList(ListModel<Path> paths, Function<Path, ?> titleForPath) {
             super(paths);
             setToolTipText("");
             DefaultListCellRenderer renderer = new DefaultListCellRenderer();
             Border padding = BorderFactory.createEmptyBorder(6, 10, 6, 10);
             setCellRenderer((list, path, index, selected, focus) -> {
-                renderer.getListCellRendererComponent(list, path.getFileName(), index, selected, focus);
+                renderer.getListCellRendererComponent(list, titleForPath.apply(path), index, selected, focus);
                 renderer.setBorder(padding);
                 return renderer;
             });
@@ -138,11 +144,15 @@ abstract static class ControlButton extends JButton {
     static final int ICON_SIZE = 32;
 
     ControlButton(String description) {
+        this(description, ICON_SIZE);
+    }
+
+    ControlButton(String description, int iconSize) {
         setMargin(new Insets(1, 2, 1, 2));
-        setPreferredSize(new Dimension(ICON_SIZE + 8, ICON_SIZE + 8));
+        setPreferredSize(new Dimension(iconSize + 8, iconSize + 8));
         Icon icon = new Icon() {
-            @Override public int getIconWidth() { return ICON_SIZE; }
-            @Override public int getIconHeight() { return ICON_SIZE; }
+            @Override public int getIconWidth() { return iconSize; }
+            @Override public int getIconHeight() { return iconSize; }
 
             @Override
             public void paintIcon(Component component, Graphics g, int x, int y) {
@@ -168,6 +178,38 @@ abstract static class ControlButton extends JButton {
     }
 
     protected abstract void paintIcon(Graphics2D graphics);
+}
+
+static final class CopyButton extends ControlButton {
+    private static final long serialVersionUID = 1L;
+    private final Timer feedback = new Timer(1500, event -> setCopied(false));
+    private boolean copied;
+
+    CopyButton() {
+        super("Copy full path", 16);
+        feedback.setRepeats(false);
+    }
+
+    void showCopied() {
+        setCopied(true);
+        feedback.restart();
+    }
+
+    private void setCopied(boolean copied) {
+        this.copied = copied;
+        setDescription(copied ? "Copied" : "Copy full path");
+        repaint();
+    }
+
+    @Override
+    protected void paintIcon(Graphics2D g2d) {
+        if (copied) {
+            g2d.drawPolyline(new int[] {2, 6, 14}, new int[] {8, 12, 4}, 3);
+        } else {
+            g2d.drawPolyline(new int[] {2, 2, 11}, new int[] {11, 1, 1}, 3);
+            g2d.drawRoundRect(5, 4, 9, 11, 2, 2);
+        }
+    }
 }
 
 static final class LoopButton extends ControlButton {

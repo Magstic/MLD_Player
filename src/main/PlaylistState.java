@@ -9,16 +9,11 @@ final class PlaylistState {
     private LoopMode loopMode = LoopMode.SINGLE_TRACK;
 
     // 整理路徑後再比對，避免同一檔案因路徑寫法不同而重複加入。
-    Entry ensure(Path inputPath, String fallbackTitle) {
-        if (inputPath == null) {
-            return null;
-        }
-        Path normalized = inputPath.toAbsolutePath().normalize();
-        Entry existing = find(normalized);
+    Entry ensure(Entry entry) {
+        Entry existing = find(entry.inputPath);
         if (existing != null) {
             return existing;
         }
-        Entry entry = new Entry(normalized, fallbackTitle);
         entries.add(entry);
         return entry;
     }
@@ -107,6 +102,7 @@ final class PlaylistState {
     /** 解析前先顯示來源名稱，解析後優先使用 MLD 內的曲名。 */
     static final class Entry {
         final Path inputPath;
+        final Path sourcePath;
         private final String fallbackTitle;
         volatile ApplicationTrack loadedTrack;
         volatile String durationText;
@@ -118,15 +114,21 @@ final class PlaylistState {
             return loadedTrack == null ? "" : loadedTrack.contentTag;
         }
 
-        Entry(Path inputPath, String fallbackTitle) {
+        Entry(Path inputPath, Path sourcePath, String fallbackTitle) {
             this.inputPath = inputPath;
-            this.fallbackTitle = fallbackTitle == null ? ApplicationTrack.fileStem(inputPath) : fallbackTitle;
+            this.sourcePath = sourcePath;
+            this.fallbackTitle = fallbackTitle;
             this.durationText = "--:--";
         }
 
         String displayTitle() {
             ApplicationTrack track = loadedTrack;
-            return track == null || track.title.isEmpty() ? fallbackTitle : track.title;
+            if (track != null && !track.title.isEmpty()) return track.title;
+            return fallbackTitle == null ? ApplicationTrack.fileStem(inputPath) : fallbackTitle;
+        }
+
+        String exportTitle() {
+            return fallbackTitle == null ? null : displayTitle();
         }
 
         @Override

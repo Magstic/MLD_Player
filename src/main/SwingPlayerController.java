@@ -13,9 +13,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 
+import javax.swing.JOptionPane;
 import javax.swing.SwingWorker;
 
+import export.ExportService;
 import playback.MasterVolume;
 import playback.MidiOutput;
 import playback.MidiOutputCatalog;
@@ -130,10 +133,41 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
     @Override
     public void onPlaylistEntryActivated(PlaylistState.Entry entry) {
-        if (entry != null) {
-            view.selectPlaylistEntry(entry);
-            openPlaylistEntry(entry);
-        }
+        openPlaylistEntry(entry);
+    }
+
+    @Override
+    public void onPlaylistExportRequested(List<PlaylistState.Entry> entries) {
+        Path directory = view.chooseExportDirectory();
+        if (directory == null) return;
+        Map<Path, String> files = new LinkedHashMap<Path, String>();
+        for (PlaylistState.Entry entry : entries) files.put(entry.inputPath, entry.exportTitle());
+        new SwingWorker<ExportService.BatchArtifacts, Void>() {
+            @Override
+            protected ExportService.BatchArtifacts doInBackground() throws IOException {
+                return new ExportService().copyMldFiles(files, directory);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    ExportService.BatchArtifacts result = get();
+                    String summary = "Exported " + result.exportedCount + " of " + files.size() + " files\n"
+                            + result.outputDir;
+                    if (result.failures.isEmpty()) {
+                        view.showInformation(summary, "Export complete");
+                    } else {
+                        view.showDetails("Export result", summary + "\n\n" + String.join("\n", result.failures),
+                                JOptionPane.WARNING_MESSAGE);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    view.showError("Export interrupted.", "Export failed");
+                } catch (ExecutionException e) {
+                    view.showError(e.getCause().getMessage(), "Export failed");
+                }
+            }
+        }.execute();
     }
 
     @Override
@@ -165,7 +199,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         if (entry == null) {
             return;
         }
-        view.selectPlaylistEntry(entry);
+        view.followPlaybackEntry(entry);
         if (sessionActive) {
             if (entry == currentEntry) {
                 return;
@@ -180,12 +214,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         loadTrack(entry);
     }
 
-    private PlaylistState.Entry ensurePlaylistEntry(Path inputPath, String fallbackTitle) {
-        PlaylistState.Entry existing = playlist.find(inputPath);
-        if (existing != null) {
-            return existing;
-        }
-        PlaylistState.Entry entry = playlist.ensure(inputPath, fallbackTitle);
+    private PlaylistState.Entry ensurePlaylistEntry(PlaylistState.Entry discovered) {
+        PlaylistState.Entry entry = playlist.ensure(discovered);
+        if (entry != discovered) return entry;
         refreshPlaylistView();
         requestLoad(entry);
         if (playlist.size() == 1) {
@@ -213,9 +244,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         discoveringInputs = true;
-        SwingWorker<Map<Path, String>, Void> worker = new SwingWorker<Map<Path, String>, Void>() {
+        SwingWorker<List<PlaylistState.Entry>, Void> worker = new SwingWorker<List<PlaylistState.Entry>, Void>() {
             @Override
-            protected Map<Path, String> doInBackground() throws Exception {
+            protected List<PlaylistState.Entry> doInBackground() throws Exception {
                 return discoverInputs(selected);
             }
 
@@ -223,7 +254,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             protected void done() {
                 discoveringInputs = false;
                 try {
-                    Map<Path, String> files = get();
+                    List<PlaylistState.Entry> files = get();
                     if (files.isEmpty()) {
                         view.showInformation("No MLD / MFi data were found.", "Nothing to open");
                         return;
@@ -243,8 +274,8 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         worker.execute();
     }
 
-    private Map<Path, String> discoverInputs(List<Path> selected) throws IOException {
-        Map<Path, String> resolved = new LinkedHashMap<Path, String>();
+    private List<PlaylistState.Entry> discoverInputs(List<Path> selected) throws IOException {
+        List<PlaylistState.Entry> resolved = new ArrayList<PlaylistState.Entry>();
         for (Path input : selected) {
             if (input == null) {
                 continue;
@@ -271,9 +302,9 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     }
 
     // 從遊戲資料或壓縮檔取出的曲目先存成暫存檔，再用一般曲目的流程載入。
-    private void discoverFile(Path input, Map<Path, String> resolved) throws IOException {
+    private void discoverFile(Path input, List<PlaylistState.Entry> resolved) throws IOException {
         if (PlaylistState.accepts(input)) {
-            resolved.put(input, null);
+            resolved.add(new PlaylistState.Entry(input, input, null));
             return;
         }
         final List<EmbeddedMldScanner.FoundMld> found;
@@ -284,14 +315,14 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         for (EmbeddedMldScanner.FoundMld mld : found) {
-            resolved.put(embeddedMldScanner.stageForPlayback(mld), mld.fallbackTitle);
+            resolved.add(new PlaylistState.Entry(embeddedMldScanner.stageForPlayback(mld), input, mld.fallbackTitle));
         }
     }
 
-    private void addFilesToPlaylist(Map<Path, String> files, boolean autoPlayFirst) {
+    private void addFilesToPlaylist(List<PlaylistState.Entry> files, boolean autoPlayFirst) {
         PlaylistState.Entry firstEntry = null;
-        for (Map.Entry<Path, String> file : files.entrySet()) {
-            PlaylistState.Entry entry = ensurePlaylistEntry(file.getKey(), file.getValue());
+        for (PlaylistState.Entry file : files) {
+            PlaylistState.Entry entry = ensurePlaylistEntry(file);
             if (firstEntry == null) {
                 firstEntry = entry;
             }
@@ -362,7 +393,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     }
 
     private void loadTrack(PlaylistState.Entry entry) {
-        view.selectPlaylistEntry(entry);
         foregroundLoadEntry = entry;
         if (entry.loadedTrack != null) {
             foregroundLoadEntry = null;
@@ -382,11 +412,8 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
     private void applyTrack(PlaylistState.Entry entry) {
         currentEntry = entry;
-        view.setActiveEntry(entry);
         refreshPlaylistView();
-        view.selectPlaylistEntry(entry);
         view.showTrack(entry);
-        view.repaintPlaylist();
     }
 
     private void showLoadFailure(PlaylistState.Entry entry) {
@@ -521,7 +548,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         int nextIndex = playlist.nextIndex(currentEntry, playlist.indexOf(view.selectedPlaylistEntry()));
         PlaylistState.Entry entry = playlist.get(nextIndex);
         if (entry != null) {
-            view.selectPlaylistEntry(entry);
             openPlaylistEntry(entry);
         }
     }
@@ -535,16 +561,13 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                 visible.add(entry);
             }
         }
-        PlaylistState.Entry selected = view.selectedPlaylistEntry();
         view.setPlaylistEntries(visible);
-        if (selected != null && visible.contains(selected)) {
-            view.selectPlaylistEntry(selected);
-        } else if (currentEntry != null && visible.contains(currentEntry)) {
-            view.selectPlaylistEntry(currentEntry);
-        } else if (!visible.isEmpty() && allEntries.size() == 1) {
-            view.selectPlaylistEntry(visible.get(0));
-        } else {
-            view.selectPlaylistEntry(null);
+        if (view.selectedPlaylistEntry() == null) {
+            if (currentEntry != null && visible.contains(currentEntry)) {
+                view.selectPlaylistEntry(currentEntry);
+            } else if (!visible.isEmpty() && allEntries.size() == 1) {
+                view.selectPlaylistEntry(visible.get(0));
+            }
         }
         view.setActiveEntry(currentEntry);
         view.updatePlaylistChrome(visible.size(), allEntries.size());

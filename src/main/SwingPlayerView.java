@@ -9,15 +9,21 @@ import java.awt.Toolkit;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.event.KeyEvent;
 import java.awt.Insets;
+import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.Transferable;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseMotionAdapter;
@@ -26,7 +32,10 @@ import java.awt.event.WindowEvent;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -34,12 +43,16 @@ import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JDialog;
 import javax.swing.KeyStroke;
 import javax.swing.UIManager;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JMenuItem;
+import javax.swing.JPopupMenu;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -49,6 +62,7 @@ import javax.swing.JSlider;
 import javax.swing.ListCellRenderer;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.TransferHandler;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
@@ -68,6 +82,7 @@ final class SwingPlayerView {
         void onMasterVolumeChanged(int value);
         void onPlaylistEntryActivated(PlaylistState.Entry entry);
         void onPlaylistSearchChanged(String query);
+        void onPlaylistExportRequested(List<PlaylistState.Entry> entries);
         void onFilesDropped(List<Path> files);
         void onWindowClosing();
     }
@@ -142,16 +157,29 @@ final class SwingPlayerView {
     }
 
     void setPlaylistEntries(List<PlaylistState.Entry> entries) {
-        playlistModel.clear();
-        if (entries != null) {
-            for (PlaylistState.Entry entry : entries) {
+        // 背景解析常常只更新文字。保留原清單可讓 Shift 的選取起點不受影響。
+        if (Collections.list(playlistModel.elements()).equals(entries)) return;
+        Set<PlaylistState.Entry> selected = new HashSet<PlaylistState.Entry>(playlistList.getSelectedValuesList());
+        playlistList.getSelectionModel().setValueIsAdjusting(true);
+        try {
+            playlistModel.clear();
+            for (int index = 0; index < entries.size(); index++) {
+                PlaylistState.Entry entry = entries.get(index);
                 playlistModel.addElement(entry);
+                if (selected.contains(entry)) playlistList.addSelectionInterval(index, index);
             }
+        } finally {
+            playlistList.getSelectionModel().setValueIsAdjusting(false);
         }
     }
 
     PlaylistState.Entry selectedPlaylistEntry() {
-        return playlistList.getSelectedValue();
+        int lead = playlistList.getLeadSelectionIndex();
+        return playlistList.isSelectedIndex(lead) ? playlistModel.get(lead) : playlistList.getSelectedValue();
+    }
+
+    void followPlaybackEntry(PlaylistState.Entry entry) {
+        if (playlistList.getSelectedIndices().length <= 1) selectPlaylistEntry(entry);
     }
 
     // 搜尋會改變列的位置，因此依曲目尋找並捲動到該列。
@@ -261,6 +289,15 @@ final class SwingPlayerView {
         return String.format("%d:%02d", seconds / 60, seconds % 60);
     }
 
+    private static String contentDescription(String content) {
+        switch (content) {
+            case "Melo": return "Melody";
+            case "Samp": return "Samples";
+            case "Mix": return "Melody + samples";
+            default: return content;
+        }
+    }
+
     void setPlaybackStopped() {
         progressBar.setSeekEnabled(false);
         playButton.setPlaying(false);
@@ -284,6 +321,149 @@ final class SwingPlayerView {
 
     void showError(String message, String title) {
         JOptionPane.showMessageDialog(frame, message, title, JOptionPane.ERROR_MESSAGE);
+    }
+
+    Path chooseExportDirectory() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Export MLD files");
+        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        chooser.setAcceptAllFileFilterUsed(false);
+        return chooser.showDialog(frame, "Select folder") == JFileChooser.APPROVE_OPTION
+                && chooser.getSelectedFile() != null ? chooser.getSelectedFile().toPath() : null;
+    }
+
+    void showDetails(String title, String details, int messageType) {
+        JTextArea text = new JTextArea(details, 12, 46);
+        text.setEditable(false);
+        text.setLineWrap(true);
+        text.setWrapStyleWord(true);
+        text.setCaretPosition(0);
+        JOptionPane.showMessageDialog(frame, new JScrollPane(text), title, messageType);
+    }
+
+    private void showTrackInformation(PlaylistState.Entry entry) {
+        JDialog dialog = new JDialog(frame, "Info", true);
+        dialog.setContentPane(trackInformationPanel(entry));
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        dialog.getRootPane().registerKeyboardAction(event -> dialog.dispose(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_IN_FOCUSED_WINDOW);
+        dialog.pack();
+        dialog.setMinimumSize(dialog.getSize());
+        dialog.setLocationRelativeTo(frame);
+        dialog.setVisible(true);
+    }
+
+    private static JPanel trackInformationPanel(PlaylistState.Entry entry) {
+        ApplicationTrack track = entry.loadedTrack;
+        JPanel panel = new JPanel(new BorderLayout(0, 16));
+        panel.setBorder(BorderFactory.createEmptyBorder(16, 18, 18, 18));
+
+        JPanel heading = new JPanel(new BorderLayout(0, 3));
+        Font font = UIManager.getFont("Label.font");
+        heading.add(infoText(entry.displayTitle(), 32, font.deriveFont(Font.BOLD, font.getSize2D() + 4f)),
+                BorderLayout.NORTH);
+        String artist = track == null ? "Unknown Artist" : track.displayCopyright();
+        heading.add(infoText(artist, 40, font), BorderLayout.CENTER);
+        panel.add(heading, BorderLayout.NORTH);
+
+        JPanel rows = new JPanel(new GridBagLayout());
+        String content = contentDescription(entry.contentTag());
+        addInfoRow(rows, "Version", track == null ? "Unknown" : track.versionDescription());
+        addInfoRow(rows, "Content", content.isEmpty() ? "Unknown" : content);
+        addInfoRow(rows, "Tracks", track == null ? "Unknown" : Integer.toString(track.trackCount));
+        addInfoRow(rows, "Duration", track == null ? "Unknown" : formatTime(track.durationMillis / 1000));
+        addInfoRow(rows, "Loop", track == null ? "Unknown" : track.loopDescription());
+        addInfoRow(rows, "Formats", track == null ? "Unknown" : track.sampleFormatDescription());
+        addInfoRow(rows, "Source", sourceField(entry.sourcePath.toString()), GridBagConstraints.LINE_START);
+        if (track == null && entry.loadFailure != null) {
+            String failure = entry.loadFailure.getMessage();
+            addInfoRow(rows, "Status", failure == null || failure.trim().isEmpty() ? "Unable to load track"
+                    : failure.replace(entry.inputPath.toString(), entry.sourcePath.toString()));
+        }
+        panel.add(rows, BorderLayout.CENTER);
+        return panel;
+    }
+
+    private static void addInfoRow(JPanel rows, String caption, String value) {
+        addInfoRow(rows, caption, infoText(value, 36, UIManager.getFont("Label.font")),
+                GridBagConstraints.FIRST_LINE_START);
+    }
+
+    private static void addInfoRow(JPanel rows, String caption, JComponent value, int anchor) {
+        GridBagConstraints cell = new GridBagConstraints();
+        cell.gridx = 0;
+        cell.gridy = rows.getComponentCount() / 2;
+        cell.anchor = anchor;
+        cell.insets = new Insets(cell.gridy == 0 ? 0 : 8, 0, 0, 16);
+        rows.add(new JLabel(caption), cell);
+        cell.gridx = 1;
+        cell.weightx = 1.0;
+        cell.fill = GridBagConstraints.HORIZONTAL;
+        cell.insets.right = 0;
+        rows.add(value, cell);
+    }
+
+    private static JPanel sourceField(String fullPath) {
+        JLabel path = new JLabel();
+        path.setToolTipText(fullPath);
+        path.setPreferredSize(new Dimension(0, path.getFontMetrics(path.getFont()).getHeight()));
+        path.addComponentListener(new ComponentAdapter() {
+            @Override
+            public void componentResized(ComponentEvent event) {
+                path.setText(shortenPath(fullPath, path.getFontMetrics(path.getFont()), path.getWidth()));
+            }
+        });
+
+        SwingPlayerWidgets.CopyButton copy = new SwingPlayerWidgets.CopyButton();
+        copy.addActionListener(event -> {
+            try {
+                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(fullPath), null);
+                copy.showCopied();
+            } catch (IllegalStateException e) {
+                Toolkit.getDefaultToolkit().beep();
+            }
+        });
+        JPanel field = new JPanel(new BorderLayout(6, 0));
+        field.add(path, BorderLayout.CENTER);
+        field.add(copy, BorderLayout.LINE_END);
+        return field;
+    }
+
+    private static String shortenPath(String path, FontMetrics font, int width) {
+        if (font.stringWidth(path) <= width) return path;
+        String ellipsis = "……";
+        if (font.stringWidth(ellipsis) > width) return "";
+
+        // 按實際字寬找出能保留的最長前後段，避免切開由兩個字元單位組成的字。
+        int low = 1;
+        int high = path.codePointCount(0, path.length()) - 1;
+        String display = ellipsis;
+        while (low <= high) {
+            int kept = (low + high) / 2;
+            int prefixEnd = path.offsetByCodePoints(0, (kept + 1) / 2);
+            int suffixStart = path.offsetByCodePoints(path.length(), -(kept / 2));
+            String candidate = path.substring(0, prefixEnd) + ellipsis + path.substring(suffixStart);
+            if (font.stringWidth(candidate) <= width) {
+                display = candidate;
+                low = kept + 1;
+            } else {
+                high = kept - 1;
+            }
+        }
+        return display;
+    }
+
+    private static JTextArea infoText(String text, int columns, Font font) {
+        JTextArea area = new JTextArea(text, 0, columns);
+        area.setEditable(false);
+        area.setOpaque(false);
+        area.setFont(font);
+        area.setBorder(BorderFactory.createEmptyBorder());
+        area.setLineWrap(true);
+        area.setWrapStyleWord(true);
+        area.setSize(area.getPreferredSize().width, Short.MAX_VALUE);
+        area.setCaretPosition(0);
+        return area;
     }
 
     private void buildUi(List<MidiOutput> outputs) {
@@ -475,7 +655,8 @@ final class SwingPlayerView {
             }
         };
         playlistList.setToolTipText("");
-        playlistList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        playlistList.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
+        playlistList.setAutoscrolls(true);
         playlistList.getAccessibleContext().setAccessibleName("Playlist");
         playlistList.registerKeyboardAction(e -> listener.onPlaylistEntryActivated(selectedPlaylistEntry()),
                 KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED);
@@ -483,23 +664,43 @@ final class SwingPlayerView {
         playlistList.setBackground(SURFACE);
         playlistList.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
         playlistList.setCellRenderer(playlistRenderer);
-        playlistList.addMouseListener(new MouseAdapter() {
+        MouseAdapter playlistMouse = new MouseAdapter() {
+            private PlaylistState.Entry dragStart;
+
             @Override
-            public void mouseClicked(MouseEvent event) {
-                if (event.getClickCount() < 2) {
-                    return;
-                }
-                int index = playlistList.locationToIndex(event.getPoint());
-                // 雙擊空白處時不播放最接近的曲目。
-                if (index >= 0 && index < playlistModel.size()
-                        && playlistList.getCellBounds(index, index) != null
-                        && playlistList.getCellBounds(index, index).contains(event.getPoint())) {
-                    PlaylistState.Entry entry = playlistModel.get(index);
-                    selectPlaylistEntry(entry);
-                    listener.onPlaylistEntryActivated(entry);
+            public void mousePressed(MouseEvent event) {
+                int index = playlistIndexAt(event.getPoint());
+                dragStart = index >= 0 && isPlainClick(event) ? playlistModel.get(index) : null;
+                showPlaylistMenu(event, index);
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent event) {
+                dragStart = null;
+                showPlaylistMenu(event, playlistIndexAt(event.getPoint()));
+            }
+
+            @Override
+            public void mouseDragged(MouseEvent event) {
+                if (dragStart == null) return;
+                int first = playlistModel.indexOf(dragStart);
+                int last = playlistList.locationToIndex(event.getPoint());
+                if (first >= 0 && last >= 0) {
+                    playlistList.setSelectionInterval(first, last);
+                    playlistList.ensureIndexIsVisible(last);
                 }
             }
-        });
+
+            @Override
+            public void mouseClicked(MouseEvent event) {
+                if (event.getClickCount() == 2 && isPlainClick(event)) {
+                    int index = playlistIndexAt(event.getPoint());
+                    if (index >= 0) listener.onPlaylistEntryActivated(playlistModel.get(index));
+                }
+            }
+        };
+        playlistList.addMouseListener(playlistMouse);
+        playlistList.addMouseMotionListener(playlistMouse);
 
         TransferHandler transferHandler = new PlaylistTransferHandler();
         playlistList.setTransferHandler(transferHandler);
@@ -528,6 +729,42 @@ final class SwingPlayerView {
         playlistPanel.add(header, BorderLayout.NORTH);
         playlistPanel.add(playlistContentPanel, BorderLayout.CENTER);
         return playlistPanel;
+    }
+
+    private int playlistIndexAt(Point point) {
+        int index = playlistList.locationToIndex(point);
+        Rectangle row = index < 0 ? null : playlistList.getCellBounds(index, index);
+        return row != null && row.contains(point) ? index : -1;
+    }
+
+    private static boolean isPlainClick(MouseEvent event) {
+        return SwingUtilities.isLeftMouseButton(event)
+                && !event.isControlDown() && !event.isShiftDown() && !event.isMetaDown();
+    }
+
+    private void showPlaylistMenu(MouseEvent event, int index) {
+        if (!event.isPopupTrigger() || index < 0) return;
+        if (!playlistList.isSelectedIndex(index)) playlistList.setSelectedIndex(index);
+        List<PlaylistState.Entry> selected = playlistList.getSelectedValuesList();
+        ConversionDialog.PlaylistMode mode = ConversionDialog.PlaylistMode.forSelection(selected);
+        JPopupMenu menu = new JPopupMenu();
+
+        JMenuItem convert = menu.add("Convert…");
+        convert.setEnabled(mode != null);
+        convert.addActionListener(e -> {
+            ConversionDialog dialog = new ConversionDialog(frame);
+            dialog.addPlaylistInputs(selected, mode);
+            dialog.setVisible(true);
+        });
+
+        JMenuItem export = menu.add("Export MLD…");
+        export.addActionListener(e -> listener.onPlaylistExportRequested(selected));
+
+        JMenuItem info = menu.add("Info");
+        PlaylistState.Entry entry = selected.size() == 1 ? selected.get(0) : null;
+        info.setEnabled(entry != null && (entry.loadedTrack != null || entry.loadFailure != null));
+        info.addActionListener(e -> showTrackInformation(entry));
+        menu.show(playlistList, event.getX(), event.getY());
     }
 
     void updatePlaylistChrome(int visibleCount, int totalCount) {
@@ -712,15 +949,6 @@ final class SwingPlayerView {
             versionTag.setBackground(SwingPlayerWidgets.mix(background, ink, 0.2f));
         }
 
-        private static String contentDescription(String content) {
-            switch (content) {
-                case "Melo": return "Melody";
-                case "Samp": return "Samples";
-                case "Mix": return "Melody + samples";
-                default: return content;
-            }
-        }
-
         @Override
         public java.awt.Component getListCellRendererComponent(
                 JList<? extends PlaylistState.Entry> list,
@@ -740,7 +968,7 @@ final class SwingPlayerView {
             panel.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             String description = contentDescription(content);
             panel.setToolTipText(display + (description.isEmpty() ? "" : "  ·  " + description)
-                    + "  ·  " + value.inputPath);
+                    + "  ·  " + value.sourcePath);
             title.setFont(value == activeEntry ? activeFont : normalFont);
             title.setForeground(isSelected ? list.getSelectionForeground() : list.getForeground());
             Color detail = isSelected ? list.getSelectionForeground() : MUTED;

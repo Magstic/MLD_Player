@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import javax.sound.midi.InvalidMidiDataException;
@@ -57,7 +58,7 @@ public final class ExportService {
                 mode == null ? ExportMode.AUTO : mode, new HashSet<String>());
     }
 
-    /** Converts MIDI to the selected MFi version, or MLD to MIDI when the version is null. */
+    /** Converts MIDI to MLD, or exports MLD melody with companion audio for Mix inputs. */
     public BatchArtifacts convertMelodies(
             List<Path> inputPaths,
             Path selectedDirectory,
@@ -67,8 +68,14 @@ public final class ExportService {
                     String stem = fileStem(input);
                     if (version == null) {
                         MldCompilation compilation = compiler.compile(input);
-                        exportPreparedToRoot(compilation.getNativeProgram(), compilation.getMidiPlan(),
-                                root, stem, ExportMode.MIDI, usedStems);
+                        NativeProgram program = compilation.getNativeProgram();
+                        MidiPlan midi = compilation.getMidiPlan();
+                        boolean mixed = !midi.notes.isEmpty() && program.audio.hasSampleStarts();
+                        ExportArtifacts artifacts = exportPreparedToRoot(program, midi, root, stem,
+                                mixed ? ExportMode.AUTO : ExportMode.MIDI, usedStems);
+                        if (mixed && artifacts.wavPath == null) {
+                            warnings.add("The sampled audio could not be exported.");
+                        }
                     } else {
                         MidiMelodyEncoder encoder = new MidiMelodyEncoder(version);
                         byte[] melody = encoder.encode(MidiSystem.getSequence(input.toFile()));
@@ -116,17 +123,47 @@ public final class ExportService {
         });
     }
 
+    /** Saves the original bytes of each selected MLD. A null name keeps the source file name. */
+    public BatchArtifacts copyMldFiles(Map<Path, String> inputs, Path selectedDirectory) throws IOException {
+        Path outputDir = selectedDirectory.toAbsolutePath().normalize();
+        return writeBatch(inputs.keySet(), outputDir, (input, root, stems, warnings) -> {
+            String fileName = input.getFileName().toString();
+            int dot = fileName.lastIndexOf('.');
+            String extension = dot >= 0 ? fileName.substring(dot) : "";
+            if (!".mld".equalsIgnoreCase(extension) && !".mfi".equalsIgnoreCase(extension)) {
+                throw new IllegalArgumentException("Source is not an MLD or MFi file.");
+            }
+            String name = inputs.get(input);
+            String stem = name != null ? safeMldStem(name) : dot == 0 ? "Track" : fileName.substring(0, dot);
+            String unique = uniqueStem(stem, root, stems, Collections.singletonList(extension));
+            writeNewFile(root.resolve(unique + extension), output -> Files.copy(input, output));
+        });
+    }
+
+    private static String safeMldStem(String title) {
+        String name = title.trim().replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+        int length = Math.min(60, name.codePointCount(0, name.length()));
+        name = name.substring(0, name.offsetByCodePoints(0, length)).replaceFirst("[. ]+$", "");
+        if (name.isEmpty()) return "Track";
+        if (name.matches("(?i)(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?")) return "_" + name;
+        return name;
+    }
+
     private BatchArtifacts convertBatch(List<Path> inputPaths, Path selectedDirectory,
             BatchConversion conversion) throws IOException {
-        Path outputDir = outputRoot(selectedDirectory, "Conv");
+        List<Path> paths = inputPaths == null ? Collections.<Path>emptyList() : inputPaths;
+        return writeBatch(paths, outputRoot(selectedDirectory, "Conv"), conversion);
+    }
+
+    private BatchArtifacts writeBatch(Iterable<Path> inputPaths, Path outputDir, BatchConversion conversion)
+            throws IOException {
         Files.createDirectories(outputDir);
         List<String> failures = new ArrayList<String>();
         List<String> warnings = new ArrayList<String>();
         Set<String> usedStems = new HashSet<String>();
         int exportedCount = 0;
 
-        List<Path> paths = inputPaths == null ? Collections.<Path>emptyList() : inputPaths;
-        for (Path inputPath : paths) {
+        for (Path inputPath : inputPaths) {
             if (inputPath == null || inputPath.getFileName() == null) {
                 failures.add("(invalid path)");
                 continue;

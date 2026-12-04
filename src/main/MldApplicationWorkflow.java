@@ -9,6 +9,7 @@ import midi.MidiPlan;
 import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
 import mld.format.MldFormatException;
+import mld.format.TopLevelChunk;
 import mld.semantic.NativeProgram;
 import playback.PlaybackContent;
 
@@ -31,6 +32,7 @@ final class MldApplicationWorkflow {
                     durationMillis,
                     audioRenderer.estimateLinearDurationMillis(compilation.getNativeProgram()));
         }
+        TopLevelChunk version = compilation.getDocument().firstTopLevelChunk("vers");
         return new ApplicationTrack(
                 normalizedPath,
                 compilation.getDocument().tracks.size(),
@@ -40,6 +42,7 @@ final class MldApplicationWorkflow {
                 cleanInfoText(compilation.getDocument().lastInfoText("titl")),
                 cleanInfoText(compilation.getDocument().lastInfoText("copy")),
                 compilation.getDocument().mfiGeneration(),
+                cleanInfoText(version == null ? null : version.decodedText),
                 contentTag(compilation.getNativeProgram()),
                 durationMillis,
                 renderableAudio);
