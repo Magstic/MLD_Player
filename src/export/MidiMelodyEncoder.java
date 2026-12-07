@@ -158,7 +158,7 @@ final class MidiMelodyEncoder {
         switch (message.getCommand()) {
             case ShortMessage.NOTE_ON:
                 if (value > 0) {
-                    startNote(channel, sourceTick, tick, key, value);
+                    startNote(channel, tick, key, value);
                     break;
                 }
                 releaseKey(channel, tick, key);
@@ -188,15 +188,16 @@ final class MidiMelodyEncoder {
         }
     }
 
-    private void startNote(Channel channel, long sourceTick, int tick, int key, int velocity)
+    private void startNote(Channel channel, int tick, int key, int velocity)
             throws InvalidMidiDataException {
         Note previous = channel.notes[key];
+        int pendingReleases = 1;
         if (previous != null) {
-            if (!previous.released) {
-                if (previous.sourceTick == sourceTick && previous.velocity == velocity) {
-                    return;
-                }
-                throw new InvalidMidiDataException("Overlapping note-ons for MIDI pitch " + key + ".");
+            // Keep matching the releases for earlier MIDI attacks after the MFi note retriggers.
+            pendingReleases += previous.pendingReleases;
+            if (previous.tick == tick) {
+                previous.pendingReleases = pendingReleases;
+                return;
             }
             finishNote(channel, key, tick);
         }
@@ -220,18 +221,17 @@ final class MidiMelodyEncoder {
             throw new InvalidMidiDataException("MIDI pitch " + key + " is outside the selected MFi range.");
         }
         int status = ((channel.lane & 3) << 6) | pitch;
-        channel.notes[key] = new Note(sourceTick, velocity, tick, order, status,
-                (Math.max(1, velocity / 2) << 2) | octave);
+        channel.notes[key] = new Note(tick, order, status,
+                (Math.max(1, velocity / 2) << 2) | octave, pendingReleases);
     }
 
     private void releaseKey(Channel channel, int tick, int key) {
         Note note = channel.notes[key];
-        if (note == null || note.released) {
+        if (note == null || note.pendingReleases == 0) {
             return;
         }
-        if (channel.sustain) {
-            note.released = true;
-        } else {
+        note.pendingReleases--;
+        if (note.pendingReleases == 0 && !channel.sustain) {
             finishNote(channel, key, tick);
         }
     }
@@ -240,8 +240,8 @@ final class MidiMelodyEncoder {
         boolean unfinished = false;
         for (int key = 0; key < channel.notes.length; key++) {
             Note note = channel.notes[key];
-            if (note != null && (!releasedOnly || note.released)) {
-                unfinished |= !note.released;
+            if (note != null && (!releasedOnly || note.pendingReleases == 0)) {
+                unfinished |= note.pendingReleases != 0;
                 finishNote(channel, key, tick);
             }
         }
@@ -324,8 +324,14 @@ final class MidiMelodyEncoder {
                 releaseAll(channel, tick, false);
                 break;
             case 123:
-                for (int key = 0; key < channel.notes.length; key++) {
-                    releaseKey(channel, tick, key);
+                if (channel.sustain) {
+                    for (Note note : channel.notes) {
+                        if (note != null) {
+                            note.pendingReleases = 0;
+                        }
+                    }
+                } else {
+                    releaseAll(channel, tick, false);
                 }
                 break;
             case 100:
@@ -421,21 +427,18 @@ final class MidiMelodyEncoder {
     }
 
     private static final class Note {
-        final long sourceTick;
-        final int velocity;
         final int tick;
         final int order;
         final int status;
         final int attribute;
-        boolean released;
+        int pendingReleases;
 
-        Note(long sourceTick, int velocity, int tick, int order, int status, int attribute) {
-            this.sourceTick = sourceTick;
-            this.velocity = velocity;
+        Note(int tick, int order, int status, int attribute, int pendingReleases) {
             this.tick = tick;
             this.order = order;
             this.status = status;
             this.attribute = attribute;
+            this.pendingReleases = pendingReleases;
         }
     }
 }

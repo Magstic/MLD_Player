@@ -71,6 +71,18 @@ public final class ExportSystemAudit {
             addMidi(melody, 4800, ShortMessage.NOTE_OFF, 60, 0);
             addMidi(melody, 9600, ShortMessage.NOTE_ON, 67, 126);
             addMidi(melody, 10080, ShortMessage.NOTE_ON, 67, 0);
+            addMidi(melody, 11040, ShortMessage.NOTE_ON, 60, 126);
+            addMidi(melody, 11520, ShortMessage.NOTE_ON, 60, 126);
+            addMidi(melody, 11520, ShortMessage.NOTE_ON, 60, 126);
+            addMidi(melody, 12000, ShortMessage.NOTE_OFF, 60, 0);
+            addMidi(melody, 12240, ShortMessage.NOTE_OFF, 60, 0);
+            addMidi(melody, 12480, ShortMessage.NOTE_ON, 60, 0);
+            addMidi(melody, 12960, ShortMessage.CONTROL_CHANGE, 64, 127);
+            addMidi(melody, 12960, ShortMessage.NOTE_ON, 60, 126);
+            addMidi(melody, 13440, ShortMessage.NOTE_ON, 60, 126);
+            addMidi(melody, 13680, ShortMessage.CONTROL_CHANGE, 123, 0);
+            addMidi(melody, 13920, ShortMessage.CONTROL_CHANGE, 64, 0);
+            addMidi(melody, 14400, ShortMessage.CONTROL_CHANGE, 64, 0);
             Path midi = parent.resolve("melody.MID");
             MidiSystem.write(source, 1, midi.toFile());
 
@@ -92,13 +104,23 @@ public final class ExportSystemAudit {
                 yes("written generation " + versionHeaders[index],
                         versionHeaders[index].equals(roundTrip.getDocument().lastInfoText("vers")));
                 MidiPlan plan = roundTrip.getMidiPlan();
-                eq("round-trip notes with a duplicated note pair in the source", 2, plan.notes.size());
+                eq("round-trip notes with duplicates and overlaps", 6, plan.notes.size());
                 eq("round-trip pitch", 60, plan.notes.get(0).midiNote);
                 eq("round-trip velocity of the duplicated note", 126, plan.notes.get(0).velocity);
                 eqLong("leading rest", MidiPlan.MIDI_PPQ, plan.notes.get(0).midiStartTick);
                 eqLong("a long note ends without a reattack", 10L * MidiPlan.MIDI_PPQ, plan.notes.get(0).midiEndTick);
                 eqLong("long rest after a note", 20L * MidiPlan.MIDI_PPQ, plan.notes.get(1).midiStartTick);
                 eqLong("velocity-zero note off", 21L * MidiPlan.MIDI_PPQ, plan.notes.get(1).midiEndTick);
+                eq("first overlapping pitch", 60, plan.notes.get(2).midiNote);
+                eq("second overlapping pitch", 60, plan.notes.get(3).midiNote);
+                eqLong("first overlapping attack", 23L * MidiPlan.MIDI_PPQ, plan.notes.get(2).midiStartTick);
+                eqLong("first note stops at retrigger", 24L * MidiPlan.MIDI_PPQ, plan.notes.get(2).midiEndTick);
+                eqLong("second overlapping attack", 24L * MidiPlan.MIDI_PPQ, plan.notes.get(3).midiStartTick);
+                eqLong("earlier releases do not stop the retrigger", 26L * MidiPlan.MIDI_PPQ,
+                        plan.notes.get(3).midiEndTick);
+                eqLong("sustain allows a retrigger", 28L * MidiPlan.MIDI_PPQ, plan.notes.get(5).midiStartTick);
+                eqLong("all notes off releases both attacks when the pedal lifts", 29L * MidiPlan.MIDI_PPQ,
+                        plan.notes.get(5).midiEndTick);
                 eq("SMF default tempo", 120, plan.tempoPoints.get(0).tempo);
                 eq("timebase", mfi3 ? 480 : 48, plan.tempoPoints.get(0).timebase);
                 eq("round-trip tempo change", 150, plan.tempoPoints.get(plan.tempoPoints.size() - 1).tempo);
