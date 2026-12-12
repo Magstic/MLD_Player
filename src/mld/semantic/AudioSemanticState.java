@@ -102,7 +102,7 @@ final class AudioSemanticState {
             ResourceEvent event,
             int order,
             int[] voiceMap,
-            TimingState.Runtime timingState) {
+            TimingState timingState) {
         int before = resourceEvents.size();
         AudioState.handleEvent(
                 event,

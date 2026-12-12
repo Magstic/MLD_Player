@@ -12,8 +12,7 @@ final class WavEncoder {
     private static final int BLOCK_ALIGN = CHANNELS * (BITS_PER_SAMPLE / 8);
 
     void write(StereoPcm pcm, OutputStream out) throws IOException {
-        short[] samples = pcm.copyInterleavedPcm16();
-        long dataSizeLong = (long) samples.length * 2L;
+        long dataSizeLong = (long) pcm.getFrameCount() * BLOCK_ALIGN;
         if (dataSizeLong > 0xFFFFFFFFL - 36L) {
             throw new IOException("PCM data is too large for RIFF/WAVE.");
         }
@@ -36,8 +35,17 @@ final class WavEncoder {
         writeLe16(out, BITS_PER_SAMPLE);
         writeAscii(out, "data");
         writeLe32(out, dataSizeLong);
-        for (short sample : samples) {
-            writeLe16(out, sample);
+        byte[] buffer = new byte[8192];
+        int samples = pcm.getFrameCount() * CHANNELS;
+        for (int offset = 0; offset < samples;) {
+            int count = Math.min(samples - offset, buffer.length / 2);
+            for (int i = 0; i < count; i++) {
+                short sample = pcm.sampleAt(offset + i);
+                buffer[2 * i] = (byte) sample;
+                buffer[2 * i + 1] = (byte) (sample >>> 8);
+            }
+            out.write(buffer, 0, count * 2);
+            offset += count;
         }
     }
 

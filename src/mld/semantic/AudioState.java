@@ -242,7 +242,7 @@ final class AudioState {
             List<AudioProgram.ResourceCatalogEntry> resourceCatalog,
             List<AudioProgram.ResourceEventState> resourceEvents,
             int[] voiceMap,
-            TimingState.Runtime nativeTimingState,
+            TimingState nativeTimingState,
             List<String> warnings,
             Set<String> warningKeys) {
         int lane = -1;
@@ -330,7 +330,7 @@ final class AudioState {
                     auxiliary3dAngleB = decodeAuxiliary3dAngleB(resourceEvent.bodyByte(3));
                     auxiliary3dDurationRaw = ((resourceEvent.bodyByte(4)) << 8)
                             | (resourceEvent.bodyByte(5));
-                    auxiliary3dDurationMs = TimingState.durationMilliseconds(auxiliary3dDurationRaw, nativeTimingState);
+                    auxiliary3dDurationMs = nativeTimingState.durationMilliseconds(auxiliary3dDurationRaw);
                 }
                 break;
             default:

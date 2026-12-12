@@ -10,10 +10,12 @@ import mld.semantic.TimingModel;
  * Host PPQ projection of native raw-tick timing.
  */
 final class MidiTimingMapper {
+    private final TimingModel timing;
     private final List<MidiPlan.TempoPoint> points;
 
-    MidiTimingMapper(TimingModel t) {
-        points = build(t);
+    MidiTimingMapper(TimingModel timing) {
+        this.timing = timing;
+        points = build(timing);
     }
 
     List<MidiPlan.TempoPoint> tempoPoints() {
@@ -21,13 +23,8 @@ final class MidiTimingMapper {
     }
 
     long rawToMidiTick(int raw) {
-        MidiPlan.TempoPoint c = points.get(0);
-        for (int i = 1; i < points.size(); i++) {
-            MidiPlan.TempoPoint n = points.get(i);
-            if (n.rawTick > raw) break;
-            c = n;
-        }
-        return c.midiTick + (((long)raw - c.rawTick) * MidiPlan.MIDI_PPQ) / c.timebase;
+        MidiPlan.TempoPoint point = points.get(timing.pointIndexAt(raw));
+        return point.midiTick + ((long) raw - point.rawTick) * MidiPlan.MIDI_PPQ / point.timebase;
     }
 
     MidiPlan.LoopInfo projectLoop(LoopModel l) {
@@ -41,17 +38,16 @@ final class MidiTimingMapper {
                 rawToMidiTick(r.loopEndRawTick));
     }
 
-    private static List<MidiPlan.TempoPoint> build(TimingModel t) {
-        List<MidiPlan.TempoPoint> r = new ArrayList<MidiPlan.TempoPoint>();
-        long mt = 0;
-        int lastRaw = 0;
-        int lastTb = t.points.get(0).timebase;
-        for (TimingModel.Point p : t.points) {
-            mt += ((long)Math.max(0, p.rawTick - lastRaw) * MidiPlan.MIDI_PPQ) / lastTb;
-            r.add(new MidiPlan.TempoPoint(p.rawTick, mt, p.timebase, p.tempo, 60000000 / Math.max(1, p.tempo), p.synthetic));
-            lastRaw = p.rawTick;
-            lastTb = p.timebase;
+    private static List<MidiPlan.TempoPoint> build(TimingModel timing) {
+        List<MidiPlan.TempoPoint> result = new ArrayList<MidiPlan.TempoPoint>(timing.points.size());
+        long midiTick = 0L;
+        TimingModel.Point previous = timing.points.get(0);
+        for (TimingModel.Point point : timing.points) {
+            midiTick += (long) (point.rawTick - previous.rawTick) * MidiPlan.MIDI_PPQ / previous.timebase;
+            result.add(new MidiPlan.TempoPoint(point.rawTick, midiTick, point.timebase, point.tempo,
+                    60000000 / Math.max(1, point.tempo), point.synthetic));
+            previous = point;
         }
-        return r;
+        return result;
     }
 }

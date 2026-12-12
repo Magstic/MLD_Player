@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
 
 import audio.AudioPlaybackSource;
 import audio.AudioRenderer;
@@ -13,9 +15,8 @@ import midi.MidiPlan;
 import midi.StandardMidiFile;
 import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
+import mld.decode.DecodedTrack;
 import mld.format.MldFormatException;
-import mld.format.TopLevelChunk;
-import mld.semantic.NativeProgram;
 import playback.PlaybackContent;
 
 /** Shared application workflow used by CLI and Swing composition layers. */
@@ -24,13 +25,19 @@ final class TrackWorkflow {
     private final AudioRenderer audioRenderer = new AudioRenderer();
 
     ApplicationTrack load(Path inputPath) throws IOException {
+        return loadWithEvents(inputPath).track;
+    }
+
+    /** Only CLI analysis needs the decoded events after compilation. */
+    LoadResult loadWithEvents(Path inputPath) throws IOException {
         if (inputPath == null) {
             throw new IllegalArgumentException("Input path is required.");
         }
         Path normalizedPath = inputPath.toAbsolutePath().normalize();
         if (normalizedPath.getFileName() != null && ApplicationTrack.isMidiFileName(normalizedPath.getFileName().toString())) {
             try (InputStream input = new BufferedInputStream(Files.newInputStream(normalizedPath))) {
-                return ApplicationTrack.fromMidi(normalizedPath, StandardMidiFile.read(input));
+                ApplicationTrack track = new ApplicationTrack(normalizedPath, StandardMidiFile.read(input));
+                return new LoadResult(track, Collections.<DecodedTrack>emptyList());
             }
         }
         MldCompilation compilation = compiler.compile(normalizedPath);
@@ -42,34 +49,13 @@ final class TrackWorkflow {
                     durationMillis,
                     audioRenderer.estimateLinearDurationMillis(compilation.getNativeProgram()));
         }
-        TopLevelChunk version = compilation.getDocument().firstTopLevelChunk("vers");
-        return new ApplicationTrack(
-                normalizedPath,
-                compilation.getDocument().tracks.size(),
-                compilation.getDecodedTracks(),
-                compilation.getNativeProgram(),
-                midi,
-                cleanInfoText(compilation.getDocument().lastInfoText("titl")),
-                cleanInfoText(compilation.getDocument().lastInfoText("copy")),
-                compilation.getDocument().mfiGeneration(),
-                cleanInfoText(version == null ? null : version.decodedText),
-                contentTag(compilation.getNativeProgram()),
-                durationMillis,
-                renderableAudio,
-                null);
+        ApplicationTrack track = new ApplicationTrack(normalizedPath, compilation, durationMillis, renderableAudio);
+        return new LoadResult(track, compilation.getDecodedTracks());
     }
 
     static boolean isMalformedInput(Throwable failure) {
         return failure instanceof MldFormatException || failure instanceof StandardMidiFile.FormatException
                 || failure instanceof EOFException;
-    }
-
-    private static String contentTag(NativeProgram program) {
-        boolean melody = !program.melody.noteActions.isEmpty();
-        if (program.audio.hasSampleStarts()) {
-            return melody ? "Mix" : "Samp";
-        }
-        return melody ? "Melo" : "";
     }
 
     PlaybackContent preparePlayback(ApplicationTrack track) {
@@ -86,12 +72,13 @@ final class TrackWorkflow {
                 track.program);
     }
 
-    private static String cleanInfoText(String value) {
-        if (value == null) {
-            return "";
+    static final class LoadResult {
+        final ApplicationTrack track;
+        final List<DecodedTrack> decodedTracks;
+
+        private LoadResult(ApplicationTrack track, List<DecodedTrack> decodedTracks) {
+            this.track = track;
+            this.decodedTracks = decodedTracks;
         }
-        int nul = value.indexOf('\0');
-        String cleaned = nul >= 0 ? value.substring(0, nul) : value;
-        return cleaned.trim();
     }
 }

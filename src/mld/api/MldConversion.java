@@ -9,7 +9,6 @@ import javax.sound.midi.Sequence;
 
 import audio.AudioRenderer;
 import audio.AudioPlaybackSource;
-import audio.StereoPcm;
 import midi.MidiPlan;
 import midi.MidiSequenceEncoder;
 import mld.compile.MldCompilation;
@@ -78,10 +77,6 @@ public final class MldConversion {
         if (!hasRenderableSampledAudio) {
             throw new IllegalStateException("MLD contains no renderable sampled audio");
         }
-        return fromStereo(new AudioRenderer().renderSampled(nativeProgram, targetRate));
-    }
-
-    private static MldPcm16 fromStereo(StereoPcm pcm) {
-        return new MldPcm16(pcm.getSampleRate(), 2, pcm.copyInterleavedPcm16());
+        return new MldPcm16(new AudioRenderer().renderSampled(nativeProgram, targetRate));
     }
 }

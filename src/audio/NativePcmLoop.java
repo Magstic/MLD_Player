@@ -1,6 +1,5 @@
 package audio;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import mld.semantic.AudioProgram;
@@ -90,7 +89,7 @@ final class NativePcmLoop {
         cycle = null;
         actions = program.audio.executionActions;
         if (playFt) {
-            ftSynth = new FtSynthRenderer(new ArrayList<AudioPlaybackSource.Voice>());
+            ftSynth = FtSynthRenderer.continuing();
             ftSynth.addEvents(program, 0L, program.nativeLoop.initialEndRawTick());
         }
         resourceEvents = program.audio.resourceEvents;

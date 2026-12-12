@@ -2,71 +2,49 @@ package main;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 final class PlaylistState {
-    private final List<Entry> entries = new ArrayList<Entry>();
+    // 同一條路徑只保留第一次加入的曲目。播放順序與加入順序一致，搜尋只改變顯示結果。
+    private final Map<Path, Entry> entries = new LinkedHashMap<Path, Entry>();
     private LoopMode loopMode = LoopMode.SINGLE_TRACK;
 
-    // 整理路徑後再比對，避免同一檔案因路徑寫法不同而重複加入。
     Entry ensure(Entry entry) {
-        Entry existing = find(entry.inputPath);
-        if (existing != null) {
-            return existing;
-        }
-        entries.add(entry);
-        return entry;
+        Entry existing = entries.putIfAbsent(entry.inputPath, entry);
+        return existing == null ? entry : existing;
     }
 
-    Entry find(Path inputPath) {
-        if (inputPath == null) {
-            return null;
+    List<Entry> visibleEntries(String query) {
+        if (query.isEmpty()) return new ArrayList<Entry>(entries.values());
+        List<Entry> result = new ArrayList<Entry>();
+        for (Entry entry : entries.values()) {
+            if (entry.matches(query)) result.add(entry);
         }
-        Path normalized = inputPath.toAbsolutePath().normalize();
-        for (Entry entry : entries) {
-            if (entry.inputPath.equals(normalized)) {
-                return entry;
-            }
-        }
-        return null;
-    }
-
-    Entry get(int index) {
-        return index >= 0 && index < entries.size() ? entries.get(index) : null;
-    }
-
-    List<Entry> entries() {
-        return new ArrayList<Entry>(entries);
+        return result;
     }
 
     boolean removeAll(List<Entry> selected) {
-        return entries.removeAll(selected);
+        boolean removed = false;
+        for (Entry entry : selected) {
+            if (entries.remove(entry.inputPath, entry)) removed = true;
+        }
+        return removed;
     }
 
-    int indexOf(Entry entry) {
-        if (entry == null) {
-            return -1;
+    Entry next(Entry current, Entry selected) {
+        if (entries.isEmpty()) return null;
+        Entry first = entries.values().iterator().next();
+        Entry anchor = current != null ? current : selected;
+        if (anchor == null) anchor = first;
+        boolean found = false;
+        for (Entry entry : entries.values()) {
+            if (found) return entry;
+            found = entry == anchor;
         }
-        for (int i = 0; i < entries.size(); i++) {
-            if (entries.get(i) == entry) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    int nextIndex(Entry current, int selectedIndex) {
-        if (entries.isEmpty()) {
-            return -1;
-        }
-        int currentIndex = indexOf(current);
-        if (currentIndex < 0) {
-            currentIndex = selectedIndex;
-        }
-        if (currentIndex < 0) {
-            currentIndex = 0;
-        }
-        return entries.size() == 1 ? currentIndex : (currentIndex + 1) % entries.size();
+        return first;
     }
 
     boolean isEmpty() {
@@ -118,7 +96,7 @@ final class PlaylistState {
         }
 
         Entry(Path inputPath, Path sourcePath, String fallbackTitle) {
-            this.inputPath = inputPath;
+            this.inputPath = inputPath.toAbsolutePath().normalize();
             this.sourcePath = sourcePath;
             this.fallbackTitle = fallbackTitle;
             this.durationText = "--:--";
@@ -128,6 +106,14 @@ final class PlaylistState {
             ApplicationTrack track = loadedTrack;
             if (track != null && !track.title.isEmpty()) return track.title;
             return fallbackTitle == null ? ApplicationTrack.fileStem(inputPath) : fallbackTitle;
+        }
+
+        boolean matches(String query) {
+            if (query.isEmpty()) return true;
+            StringBuilder text = new StringBuilder(displayTitle()).append(' ');
+            if (inputPath.getFileName() != null) text.append(inputPath.getFileName()).append(' ');
+            if (loadedTrack != null) text.append(loadedTrack.displayCopyright());
+            return text.toString().toLowerCase(Locale.ROOT).contains(query);
         }
 
         String exportTitle() {

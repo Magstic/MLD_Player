@@ -2,8 +2,6 @@ package midi;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 
 import mld.semantic.MelodyProgram;
@@ -51,56 +49,58 @@ final class MidiProjectionState {
         return result;
     }
 
-    Result project(NativeProgram p) {
-        List<ActionRef> a = new ArrayList<ActionRef>(p.melody.noteActions.size() + p.melody.controls.size());
-        for (MelodyProgram.NoteAction n : p.melody.noteActions) {
-            if (!n.noteOn) continue;
-            a.add(ActionRef.note(n));
-            // Classify percussion channels for the whole song before emitting patches.
-            laneTracker.observeNote(n.logicalChannel, n.channel.percussion);
+    Result project(NativeProgram program) {
+        MelodyProgram melody = program.melody;
+        // Classify all percussion channels before emitting the first patch.
+        for (MelodyProgram.NoteAction note : melody.noteActions) {
+            if (note.noteOn) laneTracker.observeNote(note.logicalChannel, note.channel.percussion);
         }
-        for (MelodyProgram.NativeControl c : p.melody.controls) a.add(ActionRef.control(c));
-        Collections.sort(a, ACTION_ORDER);
-        long total = timing.rawToMidiTick(p.linearEndRawTick);
-        for (MelodyProgram.GateSchedule g : p.melody.gateSchedules) {
-            if (!isHostChannel(g.logicalChannel)) {
-                warnHostChannel(g.logicalChannel, "note");
+        long total = timing.rawToMidiTick(program.linearEndRawTick);
+        for (MelodyProgram.GateSchedule gate : melody.gateSchedules) {
+            if (!isHostChannel(gate.logicalChannel)) {
+                warnHostChannel(gate.logicalChannel, "note");
                 continue;
             }
-            long end = timing.rawToMidiTick(g.rawEndTick);
-            total = Math.max(total, end);
+            total = Math.max(total, timing.rawToMidiTick(gate.rawEndTick));
         }
-        for (MelodyProgram.NativeNote n : p.melody.notes) total = Math.max(total, processNote(n));
-        for (ActionRef x : a) {
-            if (x.note != null) {
-                MelodyProgram.NoteAction n = x.note;
-                emitter.setSourceOrder(n.order);
-                emitPatch(n.channel, n.logicalChannel, n.sourceTrack, -1,
-                        "note_patch_sync", n.rawTick, timing.rawToMidiTick(n.rawTick));
-            } else {
-                emitter.setSourceOrder(x.control.order);
-                processControl(x.control);
-            }
-        }
+        for (MelodyProgram.NativeNote note : melody.notes) total = Math.max(total, processNote(note));
+        emitControlsAndPatches(melody);
         return new Result(notes, controls, laneTracker, total);
     }
 
-    private long processNote(MelodyProgram.NativeNote n) {
-        int l = n.logicalChannel;
-        if (!isHostChannel(l)) {
-            warnHostChannel(l, "note");
+    // Both lists are already in execution order, including events at the same tick.
+    private void emitControlsAndPatches(MelodyProgram melody) {
+        int index = 0;
+        for (MelodyProgram.NoteAction note : melody.noteActions) {
+            if (!note.noteOn) continue;
+            while (index < melody.controls.size() && melody.controls.get(index).order < note.order) {
+                processControl(melody.controls.get(index++));
+            }
+            emitter.setSourceOrder(note.order);
+            emitPatch(note.channel, note.logicalChannel, note.sourceTrack, -1,
+                    "note_patch_sync", note.rawTick, timing.rawToMidiTick(note.rawTick));
+        }
+        while (index < melody.controls.size()) processControl(melody.controls.get(index++));
+    }
+
+    private long processNote(MelodyProgram.NativeNote note) {
+        int channel = note.logicalChannel;
+        if (!isHostChannel(channel)) {
+            warnHostChannel(channel, "note");
             return -1;
         }
-        boolean percussion = n.channel.percussion;
-        int base = percussion ? 35 : 45;
-        int midiNote = clamp(0, 127, base + n.pitchOffset);
-        long start = timing.rawToMidiTick(n.rawStartTick);
-        long end = timing.rawToMidiTick(n.rawEndTick);
-        notes.add(new MidiPlan.CompiledNote(n.sourceTrack, n.sourceVoice, l, l, l + 1, midiNote, n.velocity, n.rawStartTick, n.rawEndTick, start, end, n.order, n.endOrder));
+        int base = note.channel.percussion ? 35 : 45;
+        int midiNote = clamp(0, 127, base + note.pitchOffset);
+        long start = timing.rawToMidiTick(note.rawStartTick);
+        long end = timing.rawToMidiTick(note.rawEndTick);
+        notes.add(new MidiPlan.CompiledNote(note.sourceTrack, note.sourceVoice, channel,
+                channel, channel + 1, midiNote, note.velocity, note.rawStartTick, note.rawEndTick,
+                start, end, note.order, note.endOrder));
         return end;
     }
 
     private void processControl(MelodyProgram.NativeControl c) {
+        emitter.setSourceOrder(c.order);
         long t = timing.rawToMidiTick(c.rawTick);
         switch (c.sourceCommand) {
         case 0xFF:
@@ -287,37 +287,12 @@ final class MidiProjectionState {
         final MidiLaneMapper.LaneTracker laneTracker;
         final long totalMidiTicks;
 
-        Result(List<MidiPlan.CompiledNote> a, List<MidiPlan.MappedControlEvent> b, MidiLaneMapper.LaneTracker c, long d) {
-            notes = a;
-            controls = b;
-            laneTracker = c;
-            totalMidiTicks = d;
+        Result(List<MidiPlan.CompiledNote> notes, List<MidiPlan.MappedControlEvent> controls,
+                MidiLaneMapper.LaneTracker laneTracker, long totalMidiTicks) {
+            this.notes = notes;
+            this.controls = controls;
+            this.laneTracker = laneTracker;
+            this.totalMidiTicks = totalMidiTicks;
         }
     }
-
-    private static final class ActionRef {
-        final int order;
-        final MelodyProgram.NoteAction note;
-        final MelodyProgram.NativeControl control;
-
-        private ActionRef(int o, MelodyProgram.NoteAction n, MelodyProgram.NativeControl c) {
-            order = o;
-            note = n;
-            control = c;
-        }
-
-        static ActionRef note(MelodyProgram.NoteAction n) {
-            return new ActionRef(n.order, n, null);
-        }
-
-        static ActionRef control(MelodyProgram.NativeControl c) {
-            return new ActionRef(c.order, null, c);
-        }
-    }
-    private static final Comparator<ActionRef> ACTION_ORDER = new Comparator<ActionRef>(){
-
-        public int compare(ActionRef a, ActionRef b) {
-            return Integer.compare(a.order, b.order);
-        }
-    };
 }

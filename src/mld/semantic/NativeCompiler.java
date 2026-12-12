@@ -29,16 +29,20 @@ public final class NativeCompiler {
         ContainerRules.emitFirstOnlyWarnings(document, warnings, keys);
         NativeEventScheduler.Execution execution = NativeEventScheduler.schedule(
                 usesTrackEvents(document) ? decodedTracks : Collections.<DecodedTrack>emptyList(), warnings);
-        TimingState.Analysis timing = TimingState.analyze(execution.events, warnings);
-        TimingState.Runtime timingRuntime = TimingState.newRuntime();
+        int timingWarningIndex = warnings.size();
+        TimingState timing = new TimingState();
         MelodyState melody = new MelodyState(Math.max(16, document.trackCount * 4), warnings, keys);
         AudioSemanticState audio = new AudioSemanticState(document, warnings, keys);
         int linearEnd = 0;
         int semanticEnd = 0;
         int order = 0;
-        for (TrackEvent event : timing.events) {
+        for (TrackEvent event : execution.events) {
             linearEnd = Math.max(linearEnd, event.rawTick);
-            semanticEnd = Math.max(semanticEnd, executeEvent(event, order++, melody, audio, timingRuntime));
+            semanticEnd = Math.max(semanticEnd, executeEvent(event, order++, melody, audio, timing));
+        }
+        TimingModel timeline = timing.snapshot();
+        if (timeline.points.size() == 1 && timeline.points.get(0).synthetic) {
+            warnings.add(timingWarningIndex, "No tempo event observed; inserting native default 125 BPM / timebase 48 point.");
         }
         semanticEnd = Math.max(semanticEnd, melody.flushExpired(Integer.MAX_VALUE));
         audio.advance(Integer.MAX_VALUE);
@@ -46,10 +50,10 @@ public final class NativeCompiler {
         semanticEnd = Math.max(semanticEnd, execution.endRawTick);
         AudioProgram audioProgram = audio.finish();
         NativeLoopPlan nativeLoop = execution.loop.hasInfiniteLoop()
-                ? new NativeLoopPlan(document, execution, timing.timing) : null;
+                ? new NativeLoopPlan(document, execution, timeline) : null;
         return new NativeProgram(
                 document.trackCount,
-                timing.timing,
+                timeline,
                 execution.loop,
                 melody.finish(),
                 audioProgram,
@@ -61,7 +65,7 @@ public final class NativeCompiler {
     }
 
     static int executeEvent(TrackEvent event, int order, MelodyState melody,
-            AudioSemanticState audio, TimingState.Runtime timing) {
+            AudioSemanticState audio, TimingState timing) {
         int end = Math.max(event.rawTick, melody.flushExpired(event.rawTick));
         audio.advance(event.rawTick);
         if (event instanceof NoteEvent) {
@@ -75,7 +79,7 @@ public final class NativeCompiler {
             SystemEvent system = (SystemEvent) event;
             melody.processSystem(system);
             audio.handleSystem(system, order);
-            TimingState.apply(timing, system);
+            timing.apply(system);
         }
         return end;
     }

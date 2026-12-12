@@ -6,7 +6,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-import mld.decode.SystemEvent;
 import mld.decode.TrackEvent;
 import mld.format.MldDocument;
 
@@ -21,7 +20,7 @@ public final class NativeLoopRuntime {
     private final int cycleRawTicks;
     private final List<String> warnings = new ArrayList<String>();
     private final Set<String> warningKeys = new LinkedHashSet<String>();
-    private final TimingState.Runtime timing = TimingState.newRuntime();
+    private final TimingState timing = new TimingState();
     private final MelodyState melody;
     private final AudioSemanticState audio;
     private int nextRawTick;
@@ -61,10 +60,7 @@ public final class NativeLoopRuntime {
         }
         int cycleStart = nextRawTick;
         long transportStart = nextTransportMicros;
-        int startTimebase = timing.timebase;
-        int startTempo = timing.tempo;
-        List<TimingModel.Point> points = new ArrayList<TimingModel.Point>();
-        points.add(new TimingModel.Point(0, startTimebase, startTempo, true));
+        timing.beginCycle(cycleStart);
 
         for (TrackEvent template : repeatEvents) {
             int phase = template.rawTick - parserCycleStartRawTick;
@@ -73,9 +69,6 @@ public final class NativeLoopRuntime {
             }
             TrackEvent event = NativeEventScheduler.copyAt(template, cycleStart + phase);
             NativeCompiler.executeEvent(event, order++, melody, audio, timing);
-            if (event instanceof SystemEvent && TimingState.isEffectiveTimingEvent((SystemEvent)event)) {
-                points.add(new TimingModel.Point(phase, timing.timebase, timing.tempo, false));
-            }
         }
 
         int cycleEnd = cycleStart + cycleRawTicks;
@@ -83,7 +76,7 @@ public final class NativeLoopRuntime {
         audio.advance(cycleEnd);
         MelodyProgram melodyDelta = melody.drain();
         AudioProgram audioDelta = audio.drain();
-        TimingModel localTiming = new TimingModel(points);
+        TimingModel localTiming = timing.snapshot();
         nextTransportMicros = safeAdd(transportStart, localTiming.rawTickToMicros(cycleRawTicks));
         NativeProgram cycleProgram = cycleProgram(
                 sourceTrackCount, cycleStart, cycleRawTicks, localTiming, melodyDelta, audioDelta);

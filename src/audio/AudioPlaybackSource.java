@@ -24,6 +24,7 @@ public final class AudioPlaybackSource {
     private final Auxiliary3dTimeline spatial;
     private final NativeProgram continuingProgram;
     private final boolean playFt;
+    private final FtSynthRenderer.Plan ftPlan;
     private final MelodyActivity melody;
 
     AudioPlaybackSource(
@@ -33,18 +34,20 @@ public final class AudioPlaybackSource {
             Auxiliary3dTimeline spatial,
             NativeProgram continuingProgram,
             boolean playFt,
+            FtSynthRenderer.Plan ftPlan,
             MelodyActivity melody) {
         this.voices = Collections.unmodifiableList(new ArrayList<Voice>(voices));
         this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
         this.spatial = spatial;
         this.continuingProgram = continuingProgram;
         this.playFt = playFt;
+        this.ftPlan = ftPlan;
         this.melody = melody;
         long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
             end = Math.max(end, safeAdd(voice.startFrame, voice.frameCount));
         }
-        this.linearFrameCount = end;
+        this.linearFrameCount = ftPlan == null ? end : Math.max(end, ftPlan.endFrameAt(0L));
     }
 
     public int getSampleRate() {
@@ -57,7 +60,7 @@ public final class AudioPlaybackSource {
 
     public Function<NativeLoopRuntime.Cycle, IntPredicate> liveSynthNotes() {
         if (continuingProgram == null || !playFt) return cycle -> order -> false;
-        FtSynthRenderer probe = new FtSynthRenderer(null);
+        FtSynthRenderer probe = FtSynthRenderer.probe();
         int initialEnd = continuingProgram.nativeLoop.initialEndRawTick();
         probe.addEvents(continuingProgram, 0, initialEnd);
         probe.collectNoteOrders(SynthEvent.ftFrameAt(continuingProgram.nativeLoop.initialEndMicros()), new HashSet<Integer>());
@@ -75,22 +78,8 @@ public final class AudioPlaybackSource {
     }
 
     StereoPcm renderLinear() {
-        if (linearFrameCount > (Integer.MAX_VALUE / 2L) - 8L) {
-            throw new IllegalArgumentException("rendered MLD PCM is too large");
-        }
-        int frames = (int)Math.max(1L, linearFrameCount);
-        MfiAudioMixer.Buses buses = new MfiAudioMixer.Buses(frames);
-        for (Voice voice : voices) {
-            mixVoice(buses, 0L, frames, voice, voice.startFrame);
-        }
-        if (spatial != null) buses.positionAuxiliary(spatial, 0L, 0L);
-        short[] interleaved = new short[frames * 2];
-        for (int frame = 0; frame < frames; frame++) {
-            int pcm = buses.pcmFrame(frame);
-            interleaved[frame * 2] = (short)pcm;
-            interleaved[frame * 2 + 1] = (short)(pcm >>> 16);
-        }
-        return new StereoPcm(NATIVE_SAMPLE_RATE, interleaved);
+        // Linear export excludes transport repeats and playback-only melody balancing.
+        return new AudioPcmTimeline(voices, 0, 0L, linearFrameCount, spatial, null, ftPlan, null).renderLinear();
     }
 
     public AudioPcmTimeline forTransport(int requestedLoopCount, long wholePassMicros) {
@@ -101,6 +90,7 @@ public final class AudioPlaybackSource {
                 linearFrameCount,
                 spatial,
                 continuingProgram == null ? null : new NativePcmLoop(continuingProgram, playFt),
+                ftPlan,
                 melody);
     }
 
@@ -124,7 +114,7 @@ public final class AudioPlaybackSource {
         final long startMicros;
         final long startFrame;
         final int frameCount;
-        private final int frameAlignment;
+        final int frameAlignment;
 
         Voice(long startMicros, long startFrame, int frameCount, int frameAlignment) {
             this.startMicros = Math.max(0L, startMicros);

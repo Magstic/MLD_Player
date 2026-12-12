@@ -53,6 +53,22 @@ final class FtSynthVoice {
         return amplitude.stage != 0;
     }
 
+    // Only the amplitude envelope determines when a voice ends. Skip oscillators,
+    // filtering and panning when measuring duration or skipping pre-seek notes.
+    void advanceEnvelopeBlock() {
+        if (amplitude.stage == 7) {
+            // Forced release advances on every even phase, starting at 120.
+            for (int i = 0; i < BLOCK_FRAMES && isActive(); i += 2) {
+                amplitude.advance((i + 120) & (BLOCK_FRAMES - 1), 0);
+            }
+        } else {
+            // Startup takes two even phases. The remaining stages step at phase zero.
+            if (amplitude.stage == 1) amplitude.advance(120, 0);
+            if (amplitude.stage == 2) amplitude.advance(122, 0);
+            amplitude.advance(0, 0);
+        }
+    }
+
     void gain(int left, int right) {
         this.left = left;
         this.right = right;

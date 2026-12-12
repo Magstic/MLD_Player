@@ -40,7 +40,8 @@ public final class Cli {
         Path inputPath = arguments.inputPath.toAbsolutePath().normalize();
         Path outputDir = arguments.outputDir != null ? arguments.outputDir.toAbsolutePath().normalize() : null;
         TrackWorkflow workflow = new TrackWorkflow();
-        ApplicationTrack track = workflow.load(inputPath);
+        TrackWorkflow.LoadResult loaded = workflow.loadWithEvents(inputPath);
+        ApplicationTrack track = loaded.track;
 
         if (outputDir != null) {
             ExportService exporter = new ExportService();
@@ -53,7 +54,7 @@ public final class Cli {
             }
         }
 
-        MdNormalizationResult md = track.isStandardMidi() ? null : new MdNormalizer().normalize(track.decodedTracks);
+        MdNormalizationResult md = track.isStandardMidi() ? null : new MdNormalizer().normalize(loaded.decodedTracks);
         List<String> combinedWarnings = md == null ? Collections.<String>emptyList()
                 : collectWarnings(track.program, track.midi, md);
         System.out.print(renderSummary(track, md));

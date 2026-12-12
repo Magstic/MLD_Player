@@ -100,6 +100,7 @@ public final class AudioRendererAudit {
         NativeProgram auxiliary = compiler.compile(ftFixture(false, true, false)).getNativeProgram();
         assertSynthPcmPrefix("FT delayed auxiliary voice with pan and tuning",
                 renderer.render(auxiliary), 3968, 0xF0DB7ED2L);
+        auditFtTransport(renderer, auxiliary);
         NativeProgram dual = compiler.compile(ftFixture(false, false, true)).getNativeProgram();
         assertSynthPcmPrefix("FT complete patch block with two oscillators", renderer.render(dual), 4096, 0x4FBDFA97L);
         byte[] factoryTrack = {
@@ -120,6 +121,29 @@ public final class AudioRendererAudit {
         short[] mutedSamples = muted.copyInterleavedPcm16();
         for (int i = 6656 * 2; i < 12000 * 2; i++) {
             if (mutedSamples[i] != 0) fail("FT master mute while held", Integer.toString(i));
+        }
+    }
+
+    private static void auditFtTransport(AudioRenderer renderer, NativeProgram program) {
+        // Overlap a delayed voice with the next pass, off the 4 ms synth grid.
+        long passMicros = 78740L;
+        List<AudioPlaybackSource.Voice> voices = new ArrayList<AudioPlaybackSource.Voice>();
+        FtSynthRenderer.render(program, voices, null);
+        AudioPcmTimeline reference = new AudioPcmTimeline(voices, 2, passMicros, 0L, null, null, null, null);
+        AudioPlaybackSource source = renderer.preparePlayback(program);
+        AudioPcmTimeline live = source.forTransport(2, passMicros);
+        eq("FT release duration", (int) reference.getTotalFrames(), (int) live.getTotalFrames());
+        for (int start = 0; start < reference.getTotalFrames(); start += 509) {
+            if (!Arrays.equals(reference.renderFrames(start, 509), live.renderFrames(start, 509))) {
+                fail("FT streamed release and repeat", Integer.toString(start));
+            }
+        }
+        long seek = live.frameAtMicros(passMicros);
+        if (!Arrays.equals(reference.renderFrames(seek, 2048, passMicros), live.renderFrames(seek, 2048, passMicros))) {
+            fail("FT seek", "notes from before the seek leaked into the new pass");
+        }
+        if (!Arrays.equals(reference.renderFrames(seek, 2048), live.renderFrames(seek, 2048))) {
+            fail("FT replay", "missing notes sustained across the pass boundary");
         }
     }
 
@@ -2040,6 +2064,7 @@ public final class AudioRendererAudit {
                 -1,
                 passMicros,
                 1L,
+                null,
                 null,
                 null,
                 null);

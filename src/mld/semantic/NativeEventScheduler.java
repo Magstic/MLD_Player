@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -40,7 +40,7 @@ final class NativeEventScheduler {
         List<LoopModel.Activation> activations = new ArrayList<LoopModel.Activation>();
         List<LoopModel.Rewind> rewinds = new ArrayList<LoopModel.Rewind>();
         List<String> loopWarnings = new ArrayList<String>();
-        Map<StateKey, StateMark> seen = new LinkedHashMap<StateKey, StateMark>();
+        Map<StateKey, StateMark> seen = null;
         long currentTick = 0L;
         int finiteRewinds = 0;
         int sourceEndRawTick = sourceEndRawTick(tracks);
@@ -48,8 +48,9 @@ final class NativeEventScheduler {
         List<TrackEvent> repeatEvents = Collections.emptyList();
 
         while (true) {
-            StateKey key = new StateKey(cursors, slots, currentTick);
-            StateMark previous = seen.get(key);
+            // Before the first bookmark every cursor only moves forward, so a cycle is impossible.
+            StateMark previous = seen == null ? null : seen.put(
+                    new StateKey(cursors, slots, currentTick), new StateMark(currentTick, executed.size()));
             if (previous != null) {
                 if (currentTick <= previous.rawTick) {
                     throw new IllegalStateException("Native DD scheduler repeated without advancing time.");
@@ -93,7 +94,6 @@ final class NativeEventScheduler {
                 }
                 break;
             }
-            seen.put(key, new StateMark(currentTick, executed.size()));
 
             int nextCursor = nextCursor(cursors);
             if (nextCursor < 0) break;
@@ -109,6 +109,7 @@ final class NativeEventScheduler {
                     int slot = (system.value >>> 6) & 3;
                     int operation = system.value & 3;
                     if (operation == 0) {
+                        if (seen == null) seen = new HashMap<StateKey, StateMark>();
                         advance(cursor, currentTick);
                         slots[slot].capture(cursors, currentTick, source.rawTick, executed.size());
                         continue;
@@ -268,6 +269,7 @@ final class NativeEventScheduler {
     }
 
     static TrackEvent copyAt(TrackEvent source, int rawTick) {
+        if (source.rawTick == rawTick) return source;
         if (source instanceof NoteEvent) {
             NoteEvent e = (NoteEvent) source;
             return new NoteEvent(
@@ -376,9 +378,9 @@ final class NativeEventScheduler {
     }
 
     private static final class Snapshot {
-        final int[] indices;
-        final long[] remainingTicks;
-        final boolean[] done;
+        private final int[] indices;
+        private final long[] remainingTicks;
+        private final boolean[] done;
 
         Snapshot(Cursor[] cursors, long currentTick) {
             indices = new int[cursors.length];
@@ -399,6 +401,23 @@ final class NativeEventScheduler {
                 c.done = done[i];
                 c.dueTick = c.done ? Long.MAX_VALUE : currentTick + remainingTicks[i];
             }
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof Snapshot)) return false;
+            Snapshot that = (Snapshot) other;
+            return Arrays.equals(indices, that.indices)
+                    && Arrays.equals(remainingTicks, that.remainingTicks)
+                    && Arrays.equals(done, that.done);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = Arrays.hashCode(indices);
+            result = 31 * result + Arrays.hashCode(remainingTicks);
+            return 31 * result + Arrays.hashCode(done);
         }
     }
 
@@ -437,23 +456,15 @@ final class NativeEventScheduler {
     }
 
     private static final class StateKey {
-        final int[] cursorIndices;
-        final long[] cursorRemaining;
-        final boolean[] cursorDone;
+        final Snapshot position;
         final SlotKey[] slots;
 
         StateKey(Cursor[] cursors, SlotState[] states, long currentTick) {
-            cursorIndices = new int[cursors.length];
-            cursorRemaining = new long[cursors.length];
-            cursorDone = new boolean[cursors.length];
-            for (int i = 0; i < cursors.length; i++) {
-                Cursor c = cursors[i];
-                cursorIndices[i] = c.index;
-                cursorDone[i] = c.done;
-                cursorRemaining[i] = c.done ? Long.MAX_VALUE : c.dueTick - currentTick;
-            }
+            position = new Snapshot(cursors, currentTick);
             slots = new SlotKey[states.length];
-            for (int i = 0; i < states.length; i++) slots[i] = new SlotKey(states[i], currentTick);
+            for (int i = 0; i < states.length; i++) {
+                if (states[i].snapshot != null) slots[i] = new SlotKey(states[i], currentTick);
+            }
         }
 
         @Override
@@ -461,19 +472,12 @@ final class NativeEventScheduler {
             if (this == other) return true;
             if (!(other instanceof StateKey)) return false;
             StateKey that = (StateKey) other;
-            return Arrays.equals(cursorIndices, that.cursorIndices)
-                    && Arrays.equals(cursorRemaining, that.cursorRemaining)
-                    && Arrays.equals(cursorDone, that.cursorDone)
-                    && Arrays.equals(slots, that.slots);
+            return position.equals(that.position) && Arrays.equals(slots, that.slots);
         }
 
         @Override
         public int hashCode() {
-            int result = Arrays.hashCode(cursorIndices);
-            result = 31 * result + Arrays.hashCode(cursorRemaining);
-            result = 31 * result + Arrays.hashCode(cursorDone);
-            result = 31 * result + Arrays.hashCode(slots);
-            return result;
+            return 31 * position.hashCode() + Arrays.hashCode(slots);
         }
     }
 
@@ -482,24 +486,14 @@ final class NativeEventScheduler {
         final boolean active;
         final int remaining;
         final boolean startAtCurrentTick;
-        final int[] snapshotIndices;
-        final long[] snapshotRemaining;
-        final boolean[] snapshotDone;
+        final Snapshot snapshot;
 
         SlotKey(SlotState state, long currentTick) {
             valid = state.valid;
             active = state.active;
             remaining = state.remaining < 0 ? -1 : state.remaining;
             startAtCurrentTick = state.valid && state.startRawTick == currentTick;
-            if (state.snapshot == null) {
-                snapshotIndices = new int[0];
-                snapshotRemaining = new long[0];
-                snapshotDone = new boolean[0];
-            } else {
-                snapshotIndices = state.snapshot.indices.clone();
-                snapshotRemaining = state.snapshot.remainingTicks.clone();
-                snapshotDone = state.snapshot.done.clone();
-            }
+            snapshot = state.snapshot;
         }
 
         @Override
@@ -511,9 +505,7 @@ final class NativeEventScheduler {
                     && active == that.active
                     && remaining == that.remaining
                     && startAtCurrentTick == that.startAtCurrentTick
-                    && Arrays.equals(snapshotIndices, that.snapshotIndices)
-                    && Arrays.equals(snapshotRemaining, that.snapshotRemaining)
-                    && Arrays.equals(snapshotDone, that.snapshotDone);
+                    && snapshot.equals(that.snapshot);
         }
 
         @Override
@@ -522,10 +514,7 @@ final class NativeEventScheduler {
             result = 31 * result + (active ? 1 : 0);
             result = 31 * result + remaining;
             result = 31 * result + (startAtCurrentTick ? 1 : 0);
-            result = 31 * result + Arrays.hashCode(snapshotIndices);
-            result = 31 * result + Arrays.hashCode(snapshotRemaining);
-            result = 31 * result + Arrays.hashCode(snapshotDone);
-            return result;
+            return 31 * result + snapshot.hashCode();
         }
     }
 

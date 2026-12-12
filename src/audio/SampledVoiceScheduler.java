@@ -23,6 +23,9 @@ final class SampledVoiceScheduler {
     private final Map<Integer, Integer> channelRoutes = new HashMap<Integer, Integer>();
     private final Map<AudioProgram.SampledResource, DecodedSampledResource> decodedSlots =
             new WeakHashMap<AudioProgram.SampledResource, DecodedSampledResource>();
+    // Controls affect only the native voice pool. Keep earlier voices separately
+    // until their samples have been mixed or frozen for random access.
+    private final List<MutableVoice> active = new ArrayList<MutableVoice>(NATIVE_VOICE_COUNT);
     private final List<MutableVoice> voiceBuilders = new ArrayList<MutableVoice>();
     private final int globalSampledLevel;
     private final boolean balanceSamples;
@@ -81,7 +84,7 @@ final class SampledVoiceScheduler {
         if (action.kind == AudioProgram.ActionKind.CHANNEL_ROUTE) {
             channelRoutes.put(
                     Integer.valueOf(action.logicalChannel), Integer.valueOf(action.value));
-            for (MutableVoice voice : voiceBuilders) {
+            for (MutableVoice voice : active) {
                 long sourceFrame = frame - voice.startFrame;
                 if (voice.followsChannelRoute && voice.logicalChannel == action.logicalChannel
                         && sourceFrame >= 0L && sourceFrame < voice.frameCount) {
@@ -91,7 +94,7 @@ final class SampledVoiceScheduler {
             return;
         }
         if (action.kind == AudioProgram.ActionKind.SLOT_ROUTE) {
-            for (MutableVoice voice : voiceBuilders) {
+            for (MutableVoice voice : active) {
                 long sourceFrame = frame - voice.startFrame;
                 if (!voice.isLegacyNec() && voice.slot == action.slot
                         && sourceFrame >= 0L && sourceFrame < voice.frameCount) {
@@ -102,7 +105,7 @@ final class SampledVoiceScheduler {
             }
             return;
         }
-        if (stopVoicesForAction(voiceBuilders, action, frame)) return;
+        if (stopVoicesForAction(active, action, frame)) return;
 
         boolean resourceStart = action.kind == AudioProgram.ActionKind.RESOURCE_START;
         boolean slotStart = action.kind == AudioProgram.ActionKind.SLOT_START;
@@ -149,7 +152,7 @@ final class SampledVoiceScheduler {
                 route,
                 followsChannelRoute,
                 playbackGain);
-        stopOldestIfNativePoolFull(voiceBuilders, started);
+        allocate(active, started);
         voiceBuilders.add(started);
     }
 
@@ -191,7 +194,7 @@ final class SampledVoiceScheduler {
     }
 
     private void updateLiveVoices(long controlFrame, int logicalChannel) {
-        for (MutableVoice voice : voiceBuilders) {
+        for (MutableVoice voice : active) {
             if (logicalChannel >= 0 && voice.logicalChannel != logicalChannel) continue;
             long sourceFrame = controlFrame - voice.startFrame;
             if (sourceFrame < 0L || sourceFrame >= voice.frameCount) continue;
@@ -233,19 +236,12 @@ final class SampledVoiceScheduler {
         return true;
     }
 
-    static void stopOldestIfNativePoolFull(
-            List<? extends VoiceLifetime> voices, VoiceLifetime started) {
-        int activeCount = 0;
-        VoiceLifetime oldest = null;
-        for (VoiceLifetime voice : voices) {
-            if (!voice.isAllocatedAt(started.startFrame)) continue;
-            if (oldest == null) oldest = voice;
-            activeCount++;
-        }
-        if (activeCount >= NATIVE_VOICE_COUNT) {
-            // MFiAudio 0x10001000 reuses the active entry with the lowest start serial.
-            oldest.stopAt(started.startFrame);
-        }
+    static <V extends VoiceLifetime> void allocate(List<V> active, V started) {
+        // Starts arrive in time order. Retired voices end no later than this start,
+        // so they cannot extend the duration estimated from the remaining pool.
+        active.removeIf(voice -> !voice.isAllocatedAt(started.startFrame));
+        if (active.size() == NATIVE_VOICE_COUNT) active.remove(0).stopAt(started.startFrame);
+        active.add(started);
     }
 
     private static int durationLimitedFrameCount(DecodedSampledResource decoded, long durationMs) {

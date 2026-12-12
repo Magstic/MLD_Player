@@ -202,7 +202,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
     @Override
     public void onPlaylistSearchChanged(String query) {
-        playlistSearchQuery = query == null ? "" : query.trim();
+        playlistSearchQuery = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
         refreshPlaylistView();
     }
 
@@ -242,17 +242,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
             return;
         }
         loadTrack(entry);
-    }
-
-    private PlaylistState.Entry ensurePlaylistEntry(PlaylistState.Entry discovered) {
-        PlaylistState.Entry entry = playlist.ensure(discovered);
-        if (entry != discovered) return entry;
-        refreshPlaylistView();
-        requestLoad(entry);
-        if (playlist.size() == 1) {
-            view.selectPlaylistEntry(entry);
-        }
-        return entry;
     }
 
     @Override
@@ -352,14 +341,13 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     private void addFilesToPlaylist(List<PlaylistState.Entry> files, boolean autoPlayFirst) {
         PlaylistState.Entry firstEntry = null;
         for (PlaylistState.Entry file : files) {
-            PlaylistState.Entry entry = ensurePlaylistEntry(file);
-            if (firstEntry == null) {
-                firstEntry = entry;
-            }
+            PlaylistState.Entry entry = playlist.ensure(file);
+            if (entry == file) requestLoad(entry);
+            if (firstEntry == null) firstEntry = entry;
         }
-        if (firstEntry == null) {
-            return;
-        }
+        if (firstEntry == null) return;
+        // 一個遊戲封裝可能含有數百首曲目，全部加入後再更新一次清單。
+        refreshPlaylistView();
         view.selectPlaylistEntry(firstEntry);
         if (autoPlayFirst) {
             openPlaylistEntry(firstEntry);
@@ -372,7 +360,6 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
         }
         entry.metadataLoading = true;
         entry.loadFailure = null;
-        view.repaintPlaylist();
         SwingWorker<ApplicationTrack, Void> worker = new SwingWorker<ApplicationTrack, Void>() {
             @Override
             protected ApplicationTrack doInBackground() throws Exception {
@@ -388,7 +375,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
                     track = get();
                     applyLoadedTrackToEntry(entry, track);
                 } catch (Exception e) {
-                    entry.loadFailure = e instanceof java.util.concurrent.ExecutionException ? e.getCause() : e;
+                    entry.loadFailure = e instanceof ExecutionException ? e.getCause() : e;
                     entry.durationText = "--:--";
                 }
                 // 只有使用者要求播放的曲目會在讀取完成後啟動，其他曲目只更新清單。
@@ -413,13 +400,12 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     }
 
     private void applyLoadedTrackToEntry(PlaylistState.Entry entry, ApplicationTrack track) {
-        if (entry == null || track == null) {
-            return;
-        }
+        // 曲名和作者在解析後才確定。只有搜尋結果改變時才需要重排清單。
+        boolean wasVisible = entry.matches(playlistSearchQuery);
         entry.loadedTrack = track;
         entry.durationText = SwingPlayerView.formatTime(track.durationMillis / 1000);
         entry.loadFailure = null;
-        refreshPlaylistView();
+        if (wasVisible != entry.matches(playlistSearchQuery)) refreshPlaylistView();
     }
 
     private void loadTrack(PlaylistState.Entry entry) {
@@ -442,7 +428,7 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
 
     private void applyTrack(PlaylistState.Entry entry) {
         currentEntry = entry;
-        refreshPlaylistView();
+        view.setActiveEntry(entry);
         view.showTrack(entry);
     }
 
@@ -584,52 +570,21 @@ final class SwingPlayerController implements SwingPlayerView.Listener {
     }
 
     private void playNextPlaylistTrack() {
-        int nextIndex = playlist.nextIndex(currentEntry, playlist.indexOf(view.selectedPlaylistEntry()));
-        PlaylistState.Entry entry = playlist.get(nextIndex);
-        if (entry != null) {
-            openPlaylistEntry(entry);
-        }
+        openPlaylistEntry(playlist.next(currentEntry, view.selectedPlaylistEntry()));
     }
 
-
     private void refreshPlaylistView() {
-        List<PlaylistState.Entry> visible = new ArrayList<PlaylistState.Entry>();
-        List<PlaylistState.Entry> allEntries = playlist.entries();
-        for (PlaylistState.Entry entry : allEntries) {
-            if (matchesPlaylistFilter(entry, playlistSearchQuery)) {
-                visible.add(entry);
-            }
-        }
+        List<PlaylistState.Entry> visible = playlist.visibleEntries(playlistSearchQuery);
         view.setPlaylistEntries(visible);
         if (view.selectedPlaylistEntry() == null) {
             if (currentEntry != null && visible.contains(currentEntry)) {
                 view.selectPlaylistEntry(currentEntry);
-            } else if (!visible.isEmpty() && allEntries.size() == 1) {
+            } else if (!visible.isEmpty() && playlist.size() == 1) {
                 view.selectPlaylistEntry(visible.get(0));
             }
         }
         view.setActiveEntry(currentEntry);
-        view.updatePlaylistChrome(visible.size(), allEntries.size());
-        view.repaintPlaylist();
-    }
-
-    static boolean matchesPlaylistFilter(PlaylistState.Entry entry, String query) {
-        if (entry == null) {
-            return false;
-        }
-        if (query == null || query.trim().isEmpty()) {
-            return true;
-        }
-        String needle = query.trim().toLowerCase(Locale.ROOT);
-        StringBuilder haystack = new StringBuilder();
-        haystack.append(entry.displayTitle()).append(' ');
-        if (entry.inputPath != null && entry.inputPath.getFileName() != null) {
-            haystack.append(entry.inputPath.getFileName().toString()).append(' ');
-        }
-        if (entry.loadedTrack != null) {
-            haystack.append(entry.loadedTrack.displayCopyright()).append(' ');
-        }
-        return haystack.toString().toLowerCase(Locale.ROOT).contains(needle);
+        view.updatePlaylistChrome(visible.size(), playlist.size());
     }
 
     private static void debugLog(String message) {

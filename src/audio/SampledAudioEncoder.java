@@ -20,16 +20,17 @@ public final class SampledAudioEncoder {
     }
 
     private static short[][] samplesByChannel(StereoPcm pcm, int channels) {
-        short[] stereo = pcm.copyInterleavedPcm16();
         int frames = pcm.getFrameCount();
         if (frames == 0) throw new IllegalArgumentException("No PCM frames to encode.");
         short[][] source = new short[channels][frames];
         for (int i = 0; i < frames; i++) {
+            short left = pcm.sampleAt(2 * i);
+            short right = pcm.sampleAt(2 * i + 1);
             if (channels == 1) {
-                source[0][i] = (short)((stereo[2 * i] + stereo[2 * i + 1]) / 2);
+                source[0][i] = (short)((left + right) / 2);
             } else {
-                source[0][i] = stereo[2 * i];
-                source[1][i] = stereo[2 * i + 1];
+                source[0][i] = left;
+                source[1][i] = right;
             }
         }
         return source;

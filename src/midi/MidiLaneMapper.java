@@ -3,12 +3,7 @@ package midi;
 import java.util.ArrayList;
 import java.util.List;
 
-
-/**
- * Host MIDI output adaptation after native semantic compilation.
- *
- * Assigns host MIDI channels after native event compilation.
- */
+/** Assigns host MIDI channels after native event compilation. */
 final class MidiLaneMapper {
     private static final int MIDI_CHANNEL_COUNT = 16;
     private static final int GM_DRUM_CHANNEL = 9;
@@ -104,6 +99,10 @@ final class MidiLaneMapper {
         List<MidiPlan.CompiledNote> remapped = new ArrayList<MidiPlan.CompiledNote>(notes.size());
         for (MidiPlan.CompiledNote note : notes) {
             int midiChannel = remapMidiChannel(note.midiChannel, outputChannelMap);
+            if (midiChannel == note.midiChannel && note.midiTrackIndex == midiChannel + 1) {
+                remapped.add(note);
+                continue;
+            }
             remapped.add(new MidiPlan.CompiledNote(
                     note.sourceTrack,
                     note.sourceVoice,
@@ -129,6 +128,10 @@ final class MidiLaneMapper {
                 new ArrayList<MidiPlan.MappedControlEvent>(mappedControls.size());
         for (MidiPlan.MappedControlEvent control : mappedControls) {
             int midiChannel = remapMidiChannel(control.midiChannel, outputChannelMap);
+            if (midiChannel == control.midiChannel && control.midiTrackIndex == midiChannel + 1) {
+                remapped.add(control);
+                continue;
+            }
             remapped.add(new MidiPlan.MappedControlEvent(
                     control, midiChannel, midiChannel + 1, control.midiTick,
                     control.data2, control.sourceName, control.order));

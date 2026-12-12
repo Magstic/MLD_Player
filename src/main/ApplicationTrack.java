@@ -1,16 +1,15 @@
 package main;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
 import midi.MidiPlan;
 import midi.StandardMidiFile;
-import mld.decode.DecodedTrack;
+import mld.compile.MldCompilation;
+import mld.format.MldDocument;
+import mld.format.TopLevelChunk;
 import mld.semantic.AudioProgram;
 import mld.semantic.NativeProgram;
 
@@ -18,7 +17,6 @@ import mld.semantic.NativeProgram;
 final class ApplicationTrack {
     final Path inputPath;
     final int trackCount;
-    final List<DecodedTrack> decodedTracks;
     final NativeProgram program;
     final MidiPlan midi;
     final StandardMidiFile standardMidi;
@@ -30,38 +28,54 @@ final class ApplicationTrack {
     final long durationMillis;
     final boolean renderableAudio;
 
-    ApplicationTrack(
-            Path inputPath,
-            int trackCount,
-            List<DecodedTrack> decodedTracks,
-            NativeProgram program,
-            MidiPlan midi,
-            String title,
-            String copyright,
-            int generation,
-            String versionHeader,
-            String contentTag,
-            long durationMillis,
-            boolean renderableAudio,
-            StandardMidiFile standardMidi) {
-        this.inputPath = inputPath;
-        this.trackCount = trackCount;
-        this.decodedTracks = Collections.unmodifiableList(new ArrayList<DecodedTrack>(decodedTracks));
-        this.program = program;
-        this.midi = midi;
-        this.standardMidi = standardMidi;
-        this.title = title == null ? "" : title;
-        this.copyright = copyright == null ? "" : copyright;
-        this.versionTag = standardMidi != null ? "MIDI" : generation == 0 ? "" : "MFi" + generation;
-        this.versionHeader = versionHeader;
-        this.contentTag = contentTag;
+    ApplicationTrack(Path input, MldCompilation source, long durationMillis, boolean renderableAudio) {
+        MldDocument document = source.getDocument();
+        TopLevelChunk version = document.firstTopLevelChunk("vers");
+        int generation = document.mfiGeneration();
+        this.inputPath = input;
+        this.trackCount = document.tracks.size();
+        this.program = source.getNativeProgram();
+        this.midi = source.getMidiPlan();
+        this.standardMidi = null;
+        this.title = cleanInfoText(document.lastInfoText("titl"));
+        this.copyright = cleanInfoText(document.lastInfoText("copy"));
+        this.versionTag = generation == 0 ? "" : "MFi" + generation;
+        this.versionHeader = cleanInfoText(version == null ? null : version.decodedText);
+        this.contentTag = contentTag(program);
         this.durationMillis = Math.max(0L, durationMillis);
         this.renderableAudio = renderableAudio;
     }
 
-    static ApplicationTrack fromMidi(Path input, StandardMidiFile midi) {
-        return new ApplicationTrack(input, midi.trackCount, Collections.<DecodedTrack>emptyList(), null, null,
-                midi.title, midi.copyright, 0, "", "Melo", Math.round(midi.durationMicros / 1000.0), false, midi);
+    ApplicationTrack(Path input, StandardMidiFile source) {
+        this.inputPath = input;
+        this.trackCount = source.trackCount;
+        this.program = null;
+        this.midi = null;
+        this.standardMidi = source;
+        this.title = source.title == null ? "" : source.title;
+        this.copyright = source.copyright == null ? "" : source.copyright;
+        this.versionTag = "MIDI";
+        this.versionHeader = "";
+        this.contentTag = "Melo";
+        this.durationMillis = Math.max(0L, Math.round(source.durationMicros / 1000.0));
+        this.renderableAudio = false;
+    }
+
+    private static String contentTag(NativeProgram program) {
+        boolean melody = !program.melody.noteActions.isEmpty();
+        if (program.audio.hasSampleStarts()) {
+            return melody ? "Mix" : "Samp";
+        }
+        return melody ? "Melo" : "";
+    }
+
+    private static String cleanInfoText(String value) {
+        if (value == null) {
+            return "";
+        }
+        int nul = value.indexOf('\0');
+        String cleaned = nul >= 0 ? value.substring(0, nul) : value;
+        return cleaned.trim();
     }
 
     static boolean supportsFileName(String fileName) {

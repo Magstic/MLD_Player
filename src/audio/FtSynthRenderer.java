@@ -29,7 +29,12 @@ final class FtSynthRenderer {
     private static final int MAX_DELAYED_ACTIONS = 140;
     private static final int MAIN_CHANNELS = 16;
 
+    private enum Mode { PROBE, MEASURE, OFFLINE, PLAYBACK, CONTINUING }
+
+    private final Mode mode;
     private final List<AudioPlaybackSource.Voice> rendered;
+    private final List<Long> voiceEnds;
+    private final long shiftMicros;
     private final Deque<SynthEvent> events = new ArrayDeque<SynthEvent>();
     private final FtSynthPatch.Wave[] waves = new FtSynthPatch.Wave[16];
     private final Tone[] tones = new Tone[16];
@@ -44,11 +49,53 @@ final class FtSynthRenderer {
     private int masterPan;
     private long frame;
     private long discardBefore;
+    private long skipBeforeMicros;
+    private int nextVoice;
 
-    FtSynthRenderer(List<AudioPlaybackSource.Voice> rendered) {
+    static FtSynthRenderer probe() {
+        return new FtSynthRenderer(Mode.PROBE, null, null, 0L);
+    }
+
+    static FtSynthRenderer continuing() {
+        return new FtSynthRenderer(Mode.CONTINUING, new ArrayList<AudioPlaybackSource.Voice>(), null, 0L);
+    }
+
+    private FtSynthRenderer(Mode mode, List<AudioPlaybackSource.Voice> rendered,
+            List<Long> voiceEnds, long shiftMicros) {
+        this.mode = mode;
         this.rendered = rendered;
+        this.voiceEnds = voiceEnds;
+        this.shiftMicros = shiftMicros;
         for (int i = 0; i < tones.length; i++) tones[i] = new Tone();
         resetChannels();
+    }
+
+    /** The same events drive the duration scan and each independent playback pass. */
+    static final class Plan {
+        private final List<SynthEvent> events;
+        private final List<Long> voiceEnds = new ArrayList<Long>();
+        private final long endMicros;
+
+        Plan(NativeProgram program, Set<Integer> replacedNoteOrders) {
+            events = SynthEvent.timeline(program, true, 0L, Integer.MAX_VALUE);
+            FtSynthRenderer scan = new FtSynthRenderer(Mode.MEASURE, null, voiceEnds, 0L);
+            scan.events.addAll(events);
+            scan.advance(Long.MAX_VALUE, replacedNoteOrders);
+            long last = 0L;
+            for (long end : voiceEnds) last = Math.max(last, end);
+            endMicros = last;
+        }
+
+        long endFrameAt(long shiftMicros) {
+            return SynthEvent.ftFrameAt(AudioPlaybackSource.safeAdd(shiftMicros, endMicros));
+        }
+
+        FtSynthRenderer startPass(long shiftMicros) {
+            FtSynthRenderer pass = new FtSynthRenderer(Mode.PLAYBACK, new ArrayList<AudioPlaybackSource.Voice>(),
+                    voiceEnds, shiftMicros);
+            pass.events.addAll(events);
+            return pass;
+        }
     }
 
     private static boolean hasFtCommands(NativeProgram program) {
@@ -65,15 +112,15 @@ final class FtSynthRenderer {
 
     static boolean hasFtSound(NativeProgram program) {
         if (!hasFtCommands(program)) return false;
-        FtSynthRenderer probe = new FtSynthRenderer(null);
+        FtSynthRenderer probe = probe();
         probe.addEvents(program, 0, Integer.MAX_VALUE);
-        return probe.advance(Long.MAX_VALUE, false, null);
+        return probe.advance(Long.MAX_VALUE, null);
     }
 
     static void render(NativeProgram program, List<AudioPlaybackSource.Voice> voices, Set<Integer> replacedNoteOrders) {
-        FtSynthRenderer renderer = new FtSynthRenderer(voices);
+        FtSynthRenderer renderer = new FtSynthRenderer(Mode.OFFLINE, voices, null, 0L);
         renderer.addEvents(program, 0, Integer.MAX_VALUE);
-        renderer.advance(Long.MAX_VALUE, true, replacedNoteOrders);
+        renderer.advance(Long.MAX_VALUE, replacedNoteOrders);
     }
 
     void addEvents(NativeProgram program, long startMicros, int lastRawTick) {
@@ -81,13 +128,18 @@ final class FtSynthRenderer {
     }
 
     void collectNoteOrders(long end, Set<Integer> orders) {
-        advance(end, false, orders);
+        advance(end, orders);
+    }
+
+    boolean canContinue(long start, long firstVoiceMicros) {
+        return start >= discardBefore && firstVoiceMicros >= skipBeforeMicros;
     }
 
     void mix(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
         discardBefore = start;
+        if (mode == Mode.PLAYBACK) skipBeforeMicros = firstVoiceMicros;
         for (Voice voice : active) voice.discardBefore(start);
-        advance(end, false, null);
+        advance(end - SynthEvent.ftFrameAt(shiftMicros), null);
         AudioPlaybackSource.mixFinishedVoices(rendered, buses, start, end, firstVoiceMicros);
         for (Voice voice : active) {
             long first = Math.max(start, voice.frame);
@@ -111,7 +163,8 @@ final class FtSynthRenderer {
         }
     }
 
-    private boolean advance(long end, boolean finish, Set<Integer> noteOrders) {
+    private boolean advance(long end, Set<Integer> noteOrders) {
+        boolean finish = mode != Mode.CONTINUING && mode != Mode.PROBE;
         while (frame < end && (!events.isEmpty() || !queue.isEmpty() || !active.isEmpty())) {
             if (active.isEmpty()) {
                 long next = events.isEmpty() ? Long.MAX_VALUE : events.getFirst().frame;
@@ -143,9 +196,13 @@ final class FtSynthRenderer {
             }
             for (Iterator<Voice> iterator = active.iterator(); iterator.hasNext();) {
                 Voice voice = iterator.next();
-                voice.renderBlock(frame, discardBefore);
+                if (mode == Mode.MEASURE || voice.micros < skipBeforeMicros || voice.endFrame <= discardBefore) {
+                    voice.synth.advanceEnvelopeBlock();
+                } else {
+                    voice.renderBlock(frame + voice.frameOffset, discardBefore);
+                }
                 if (!voice.synth.isActive()) {
-                    rendered.add(voice.freeze());
+                    finishVoice(voice, frame + BLOCK);
                     iterator.remove();
                 }
             }
@@ -158,6 +215,16 @@ final class FtSynthRenderer {
             frame += BLOCK;
         }
         return false;
+    }
+
+    private void finishVoice(Voice voice, long endFrame) {
+        if (mode == Mode.MEASURE) {
+            // Retain the original sub-block time so repeated passes round exactly once.
+            long duration = (endFrame - voice.frame) / BLOCK * BLOCK_MICROS;
+            voiceEnds.set(voice.index, AudioPlaybackSource.safeAdd(voice.micros, duration));
+        } else if (mode == Mode.OFFLINE || voice.frameCount > 0) {
+            rendered.add(voice.freeze());
+        }
     }
 
     private void machine(MachineSynthCommand command) {
@@ -341,17 +408,28 @@ final class FtSynthRenderer {
         }
         if (patch == null) return false;
         if (aux == null && noteOrders != null) noteOrders.add(note.order);
-        // A scan with no output buffer stops at the first playable note or collects MIDI ownership.
-        if (rendered == null) return noteOrders == null;
+        if (mode == Mode.PROBE) return noteOrders == null;
         for (Voice voice : active) {
             if (voice.channel == channel && voice.key == key && !voice.released) voice.release(true);
         }
         int synthKey = tone >= 0 && percussion ? 60 : key;
         FtSynthVoice synth = new FtSynthVoice(patch, synthKey, lane.tuning(aux), lane.modulation);
         applyGain(synth, lane, lane.velocity(note.velocity, key, percussion));
-        if (active.size() == MAX_VOICES) rendered.add(active.remove(0).freeze());
+        if (active.size() == MAX_VOICES) finishVoice(active.remove(0), frame);
         int route = aux == null ? note.synthRoute : 0;
-        active.add(new Voice(frame, micros, channel, key, note.velocity, percussion, tone, lane, synth, route));
+        Voice voice = new Voice(frame, micros, shiftMicros, channel, key, note.velocity,
+                percussion, tone, lane, synth, route);
+        // Auxiliary notes can share an event. Pair starts and ends in dispatch order.
+        if (mode == Mode.MEASURE) {
+            voice.index = voiceEnds.size();
+            voiceEnds.add(0L);
+        } else if (mode == Mode.PLAYBACK) {
+            // A clock correction may start inside a held note. Rebuild its filter
+            // history, but skip the waveforms of notes that have already ended.
+            long end = voiceEnds.get(nextVoice++);
+            voice.endFrame = SynthEvent.ftFrameAt(AudioPlaybackSource.safeAdd(shiftMicros, end));
+        }
+        active.add(voice);
         return false;
     }
 
@@ -566,8 +644,13 @@ final class FtSynthRenderer {
     }
 
     private static final class Voice {
+        private static final int[] EMPTY = new int[0];
+
         long frame;
         final long micros;
+        final long frameOffset;
+        int index;
+        long endFrame = Long.MAX_VALUE;
         final int channel;
         final int key;
         final int velocity;
@@ -579,13 +662,14 @@ final class FtSynthRenderer {
         int modulation;
         boolean held;
         boolean released;
-        int[] buffer = new int[BLOCK];
+        int[] buffer = EMPTY;
         int frameCount;
 
-        Voice(long frame, long micros, int channel, int key, int velocity, boolean percussion,
+        Voice(long frame, long micros, long shiftMicros, int channel, int key, int velocity, boolean percussion,
                 int tone, Lane lane, FtSynthVoice synth, int route) {
-            this.frame = frame;
-            this.micros = micros;
+            this.micros = AudioPlaybackSource.safeAdd(micros, shiftMicros);
+            this.frame = shiftMicros == 0L ? frame : SynthEvent.ftFrameAt(this.micros);
+            this.frameOffset = this.frame - frame;
             this.channel = channel;
             this.key = key;
             this.velocity = velocity;

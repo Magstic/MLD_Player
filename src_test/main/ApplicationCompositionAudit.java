@@ -67,7 +67,6 @@ public final class ApplicationCompositionAudit {
             eq("title", "Workflow Song", track.title);
             eq("copyright", "Round10", track.copyright);
             eq("declared tracks", 1, track.trackCount);
-            eq("decoded tracks", 1, track.decodedTracks.size());
             yes("track playable", track.isPlayable());
             PlaybackContent content = workflow.preparePlayback(track);
             yes("playback MIDI participant", content.hasMidi());

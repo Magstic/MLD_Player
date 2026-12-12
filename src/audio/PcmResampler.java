@@ -1,97 +1,75 @@
 package audio;
 
-/** Band-limited PCM16 helper used only for explicit host output-rate conversion. */
+import java.util.Arrays;
+
+/** Windowed-sinc conversion for explicit host output rates, independent of the native mixer. */
 public final class PcmResampler {
-    private static final int RADIUS = 16; // 32-tap windowed-sinc kernel.
+    private static final int RADIUS = 16;
+    private static final int TAPS = 2 * RADIUS;
+    private static final int MAX_PHASES = 1024;
     private static final double NYQUIST_GUARD = 0.94;
 
     private PcmResampler() {}
 
     public static StereoPcm resampleStereo(StereoPcm input, int outputRate) {
         if (outputRate <= 0) throw new IllegalArgumentException("outputRate <= 0");
-        if (outputRate == input.getSampleRate()) return input;
+        int inputRate = input.getSampleRate();
+        if (outputRate == inputRate) return input;
 
-        short[] source = input.copyInterleavedPcm16();
-        short[] left = new short[input.getFrameCount()];
-        short[] right = new short[left.length];
-        for (int frame = 0; frame < left.length; frame++) {
-            left[frame] = source[frame * 2];
-            right[frame] = source[frame * 2 + 1];
-        }
-        left = resampleMono(left, input.getSampleRate(), outputRate);
-        right = resampleMono(right, input.getSampleRate(), outputRate);
-        short[] output = new short[Math.multiplyExact(left.length, 2)];
-        for (int frame = 0; frame < left.length; frame++) {
-            output[frame * 2] = left[frame];
-            output[frame * 2 + 1] = right[frame];
-        }
-        return new StereoPcm(outputRate, output);
-    }
+        int frames = input.getFrameCount();
+        long length = ((long) frames * outputRate + inputRate - 1L) / inputRate;
+        if (length > Integer.MAX_VALUE / 2) throw new IllegalArgumentException("resampled PCM is too large");
+        short[] output = new short[(int) length * 2];
+        double cutoff = 0.5 * Math.min(1.0, (double) outputRate / inputRate) * NYQUIST_GUARD;
 
-    /**
-     * Resamples a mono PCM16 signal with a guarded low-pass kernel. Equal-rate
-     * input is returned as a clone without filtering. This helper is not an owner for
-     * either legacy MFiAudio internal rate-conversion stage.
-     */
-    public static short[] resampleMono(short[] input, int inputRate, int outputRate) {
-        if (input == null) throw new IllegalArgumentException("input == null");
-        if (inputRate <= 0) throw new IllegalArgumentException("inputRate <= 0");
-        if (outputRate <= 0) throw new IllegalArgumentException("outputRate <= 0");
-        if (input.length == 0) return new short[0];
-        if (inputRate == outputRate) return input.clone();
-
-        long outputLengthLong = resampledFrameCount(input.length, inputRate, outputRate);
-        if (outputLengthLong > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("resampled PCM is too large");
-        }
-        int outputLength = (int)Math.max(1L, outputLengthLong);
-        short[] output = new short[outputLength];
-
-        double rateRatio = (double)outputRate / (double)inputRate;
-        double cutoff = 0.5 * Math.min(1.0, rateRatio) * NYQUIST_GUARD;
-
-        for (int out = 0; out < outputLength; out++) {
-            // Align sample centers instead of pinning the first output exactly
-            // to input[0], which reduces phase bias during downsampling.
-            double sourcePosition = ((out + 0.5) * inputRate / (double)outputRate) - 0.5;
-            int center = (int)Math.floor(sourcePosition);
-            double weighted = 0.0;
-            double weightSum = 0.0;
-
+        // The offset within a source frame repeats periodically. Reuse weights only
+        // for an exact match, so floating-point roundoff never changes a sample.
+        int period = outputRate / gcd(inputRate, outputRate);
+        int slots = period <= MAX_PHASES ? Math.min(period, (int) length) : 1;
+        double[] offsets = new double[slots];
+        Arrays.fill(offsets, -1.0);
+        double[][] weights = new double[slots][TAPS];
+        for (int out = 0; out < length; out++) {
+            double position = (out + 0.5) * inputRate / outputRate - 0.5;
+            int center = (int) Math.floor(position);
             int first = center - RADIUS + 1;
-            int last = center + RADIUS;
-            for (int index = first; index <= last; index++) {
-                if (index < 0 || index >= input.length) continue;
-                double distance = sourcePosition - index;
-                double weight = kernel(distance, cutoff);
-                weighted += input[index] * weight;
-                weightSum += weight;
+            int slot = out % slots;
+            double[] taps = weights[slot];
+            if (offsets[slot] != position - center) {
+                offsets[slot] = position - center;
+                for (int i = 0; i < TAPS; i++) taps[i] = kernel(position - (first + i), cutoff);
             }
 
-            int value;
-            if (Math.abs(weightSum) < 1.0e-12) {
-                int nearest = (int)Math.floor(sourcePosition + 0.5);
-                if (nearest < 0) nearest = 0;
-                else if (nearest >= input.length) nearest = input.length - 1;
-                value = input[nearest];
-            } else {
-                value = (int)Math.round(weighted / weightSum);
+            // Both channels use the same source window, including at truncated edges.
+            double left = 0.0;
+            double right = 0.0;
+            double sum = 0.0;
+            int end = Math.min(TAPS, frames - first);
+            for (int i = Math.max(0, -first); i < end; i++) {
+                int sample = (first + i) * 2;
+                left += input.sampleAt(sample) * taps[i];
+                right += input.sampleAt(sample + 1) * taps[i];
+                sum += taps[i];
             }
-            output[out] = (short)clamp(value, -32768, 32767);
+            if (Math.abs(sum) < 1.0e-12) {
+                int nearest = clamp((int) Math.floor(position + 0.5), 0, frames - 1);
+                output[2 * out] = input.sampleAt(2 * nearest);
+                output[2 * out + 1] = input.sampleAt(2 * nearest + 1);
+            } else {
+                output[2 * out] = (short) clamp((int) Math.round(left / sum), -32768, 32767);
+                output[2 * out + 1] = (short) clamp((int) Math.round(right / sum), -32768, 32767);
+            }
         }
-        return output;
+        return StereoPcm.takeOwnership(outputRate, output);
     }
 
-    static long resampledFrameCount(long inputFrameCount, int inputRate, int outputRate) {
-        if (inputFrameCount < 0L) throw new IllegalArgumentException("inputFrameCount < 0");
-        if (inputRate <= 0) throw new IllegalArgumentException("inputRate <= 0");
-        if (outputRate <= 0) throw new IllegalArgumentException("outputRate <= 0");
-        if (inputFrameCount == 0L || inputRate == outputRate) return inputFrameCount;
-        if (inputFrameCount > Long.MAX_VALUE / outputRate) return Long.MAX_VALUE;
-        long scaled = inputFrameCount * outputRate;
-        long rounding = inputRate - 1L;
-        if (scaled > Long.MAX_VALUE - rounding) return Long.MAX_VALUE;
-        return (scaled + rounding) / inputRate;
+    private static int gcd(int a, int b) {
+        while (b != 0) {
+            int rest = a % b;
+            a = b;
+            b = rest;
+        }
+        return a;
     }
 
     private static double kernel(double distance, double cutoff) {

@@ -75,8 +75,7 @@ public final class AudioRenderer {
                     action.logicalChannel,
                     action.slot,
                     action.audioType);
-            SampledVoiceScheduler.stopOldestIfNativePoolFull(voices, started);
-            voices.add(started);
+            SampledVoiceScheduler.allocate(voices, started);
         }
 
         long semanticEndMicros = AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick);
@@ -131,11 +130,14 @@ public final class AudioRenderer {
         }
         List<AudioPlaybackSource.Voice> voices = sampled.freeze();
         Set<Integer> replacedNoteOrders = new HashSet<Integer>();
+        FtSynthRenderer.Plan ftPlan = null;
         if (synth == SynthBackend.FT) {
             if (continuePcm) {
-                FtSynthRenderer probe = new FtSynthRenderer(null);
+                FtSynthRenderer probe = FtSynthRenderer.probe();
                 probe.addEvents(program, 0, program.nativeLoop.initialEndRawTick());
                 probe.collectNoteOrders(Long.MAX_VALUE, replacedNoteOrders);
+            } else if (playback) {
+                ftPlan = new FtSynthRenderer.Plan(program, replacedNoteOrders);
             } else {
                 FtSynthRenderer.render(program, voices, replacedNoteOrders);
             }
@@ -151,6 +153,7 @@ public final class AudioRenderer {
                 spatial.isEmpty() ? null : spatial,
                 continuePcm ? program : null,
                 synth == SynthBackend.FT,
+                ftPlan,
                 melody);
     }
 
