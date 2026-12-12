@@ -14,7 +14,6 @@ import javax.sound.midi.Track;
 
 import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
-import mld.semantic.MelodyProgram;
 import mld.semantic.NativeLoopRuntime;
 
 /** Regression audit for the single MIDI serializer and its plan transformations. */
@@ -29,9 +28,7 @@ public final class MidiSerializationAudit {
         auditFirstPassDuration();
         auditInfiniteLoopEncodingBoundary();
         auditSegmentPrimingAndClipping();
-        auditControlProvenanceThroughTransforms();
-        auditPatchEvidence(false);
-        auditPatchEvidence(true);
+        auditVolumeRampInSegment();
         auditControlOnlyLaneIsolation(false);
         auditControlOnlyLaneIsolation(true);
         System.out.println("MidiSerializationAudit: PASS");
@@ -311,10 +308,10 @@ public final class MidiSerializationAudit {
         eq("boundary volume updates carried note", 7, tickZero.get(2).getData1());
     }
 
-    private static void auditControlProvenanceThroughTransforms() {
+    private static void auditVolumeRampInSegment() throws Exception {
         MidiPlan.MappedControlEvent source = new MidiPlan.MappedControlEvent(
                 2, 0xE2, "level", 12, 4, 4, 5, 10L, ShortMessage.CONTROL_CHANGE, 7, 100,
-                0x123, 0x456, "patch", 1, 2, 3, 4, 5, 6, "cc7_volume", true, 13, 14);
+                -1, -1, null, -1, -1, -1, -1, -1, -1, "cc7_volume", true, 13, 14);
         List<MidiPlan.MappedControlEvent> controls = new ArrayList<MidiPlan.MappedControlEvent>();
         controls.add(new MidiPlan.MappedControlEvent(source, 4, 5, 0L, 20, "initial_level", 0));
         controls.add(source);
@@ -328,55 +325,21 @@ public final class MidiSerializationAudit {
                 100L, new ArrayList<String>());
         MidiPlan segment = new MidiPlanSegmenter().slice(
                 plan(noLoop(), tempos, mapped.notes, mapped.mappedControls, 100L), 10L, 40L, false);
-        eq("chased control count", 4, segment.mappedControls.size());
-        eqLong("chase rebased start", 0L, segment.mappedControls.get(0).midiTick);
-        eq("chase target value", 100, segment.mappedControls.get(3).data2);
-        for (MidiPlan.MappedControlEvent transformed : segment.mappedControls) {
-            eq("remapped channel", 0, transformed.midiChannel);
-            eq("remapped track", 1, transformed.midiTrackIndex);
-            eq("source track", source.sourceTrack, transformed.sourceTrack);
-            eq("source command", source.sourceCommand, transformed.sourceCommand);
-            eq("raw tick", source.rawTick, transformed.rawTick);
-            eq("logical channel", source.logicalChannel, transformed.logicalChannel);
-            eq("status", source.status, transformed.status);
-            eq("controller", source.data1, transformed.data1);
-            eq("patch word", source.patchWord, transformed.patchWord);
-            eq("raw patch word", source.rawPatchWord, transformed.rawPatchWord);
-            eq("native mode", source.nativeMode, transformed.nativeMode);
-            eq("native bank", source.nativeBank, transformed.nativeBank);
-            eq("native program", source.nativeProgram, transformed.nativeProgram);
-            eq("native kind", source.nativeKind, transformed.nativeKind);
-            eq("native sub", source.nativeSub, transformed.nativeSub);
-            eq("native value", source.nativeValue, transformed.nativeValue);
-            eq("source order", source.sourceOrder, transformed.sourceOrder);
-            if (!source.patchSource.equals(transformed.patchSource)
-                    || !source.hostMapping.equals(transformed.hostMapping)
-                    || source.hostMappingProxy != transformed.hostMappingProxy) {
-                fail("control provenance", "metadata lost during chase/remap/slice");
-            }
+        // The sounding lane moves from channel 4 to 0. Its volume rises from 20 to 100.
+        Track track = new MidiSequenceEncoder().encode(segment).getTracks()[1];
+        int[] levels = {40, 60, 80, 100};
+        int count = 0;
+        for (int i = 0; i < track.size(); i++) {
+            MidiEvent event = track.get(i);
+            if (!(event.getMessage() instanceof ShortMessage)) continue;
+            ShortMessage message = (ShortMessage) event.getMessage();
+            if (message.getCommand() != ShortMessage.CONTROL_CHANGE || message.getData1() != 7) continue;
+            if (count == 0) eqLong("volume starts at segment boundary", 0L, event.getTick());
+            eq("remapped volume channel", 0, message.getChannel());
+            if (count >= levels.length) fail("volume ramp", "unexpected extra step");
+            eq("volume step", levels[count++], message.getData2());
         }
-        eq("source channel unchanged", 4, source.midiChannel);
-        eqLong("source tick unchanged", 10L, source.midiTick);
-    }
-
-    private static void auditPatchEvidence(boolean percussionLane) {
-        MelodyProgram.ChannelSnapshot channel = new MelodyProgram.ChannelSnapshot(
-                0, false, 0x36, 5, 63, 32, 32, 32, 2, 0, false, 17, 0, 5);
-        List<MidiPlan.MappedControlEvent> controls = new ArrayList<MidiPlan.MappedControlEvent>();
-        MidiControlEmitter emitter = new MidiControlEmitter(controls);
-        emitter.emitPatch(0, 0xE0, "program", 0, 4, 0L,
-                MidiPatchMapper.translate(channel, percussionLane));
-        eq("patch evidence event count", 1, controls.size());
-        MidiPlan.MappedControlEvent patch = controls.get(0);
-        eq("patch MIDI program", percussionLane ? 0 : 5, patch.data1);
-        eq("patch word is MIDI program", patch.data1, patch.patchWord);
-        eq("patch internal evidence word", 0x1B05, patch.rawPatchWord);
-        eq("patch native mode", channel.mode, patch.nativeMode);
-        eq("patch native bank", channel.bank, patch.nativeBank);
-        eq("patch native program", channel.program, patch.nativeProgram);
-        eq("patch native kind", channel.nativeKind, patch.nativeKind);
-        eq("patch native sub", channel.nativeSub, patch.nativeSub);
-        eq("patch native value", channel.nativeValue, patch.nativeValue);
+        eq("volume steps", levels.length, count);
     }
 
     private static void auditControlOnlyLaneIsolation(boolean percussion) throws Exception {

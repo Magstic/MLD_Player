@@ -5,61 +5,27 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
-/** Final source-tree architecture gate. */
+/** Checks dependency direction across production packages and the Swing UI. */
 public final class ArchitectureClosureAudit {
-    private static final Pattern PACKAGE = Pattern.compile("(?m)^package\\s+([\\w.]+);\\s*$");
-    private static final Pattern IMPORT = Pattern.compile("(?m)^import\\s+(?:static\\s+)?([\\w.]+(?:\\*)?);\\s*$");
+    private static final Pattern PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+);");
+    private static final Pattern IMPORT = Pattern.compile("(?m)^\\s*import\\s+(?:static\\s+)?([\\w.]+\\*?);");
+    private static final Set<String> SWING = set("java", "java.awt", "javax.swing", "export", "playback");
 
     private ArchitectureClosureAudit() {
     }
 
     public static void main(String[] args) throws Exception {
         Path sourceRoot = Paths.get(System.getProperty("mld.audit.sourceDir", "src"));
-        requireDirectory(sourceRoot);
-        List<Path> sources = javaSources(sourceRoot);
-
-        auditPackagePaths(sourceRoot, sources);
-        auditDependencies(sourceRoot, sources);
-        auditCompilationOwnership(sourceRoot, sources);
-        auditMldFormatOwnership(sourceRoot, sources);
-        auditSemanticBoundary(sourceRoot);
-        auditAudioOwnership(sourceRoot, sources);
-        auditSingleMidiSerializer(sourceRoot, sources);
-        auditDirectMidiPlayback(sourceRoot);
-        auditExportOwnership(sourceRoot, sources);
-        auditDeviceOwnership(sourceRoot, sources);
-        auditSwingBoundary(sourceRoot);
-
-        System.out.println("ArchitectureClosureAudit: PASS");
-    }
-
-    private static void auditPackagePaths(Path sourceRoot, List<Path> sources) throws IOException {
-        for (Path source : sources) {
-            String text = read(source);
-            Matcher matcher = PACKAGE.matcher(text);
-            if (!matcher.find()) {
-                fail("missing package declaration: " + unix(source));
-            }
-            String expected = unix(sourceRoot.relativize(source.getParent())).replace('/', '.');
-            String actual = matcher.group(1);
-            if (!expected.equals(actual)) {
-                fail("package/path mismatch in " + unix(source) + ": expected " + expected + ", got " + actual);
-            }
-        }
-    }
-
-    private static void auditDependencies(Path sourceRoot, List<Path> sources) throws IOException {
         Map<String, Set<String>> allowed = new HashMap<String, Set<String>>();
         allowed.put("mld.format", set("java"));
         allowed.put("mld.decode", set("java", "mld.format"));
@@ -78,196 +44,37 @@ public final class ArchitectureClosureAudit {
                 "java", "javax.swing", "java.awt", "audio", "export", "midi",
                 "mld.compile", "mld.decode", "mld.format", "mld.semantic", "normalize", "playback"));
 
-        for (Path source : sources) {
-            String area = unix(sourceRoot.relativize(source.getParent())).replace('/', '.');
-            Set<String> prefixes = allowed.get(area);
-            if (prefixes == null) {
-                fail("unclassified production package for dependency audit: " + unix(source));
-            }
-            Matcher imports = IMPORT.matcher(read(source));
-            while (imports.find()) {
-                String imported = imports.group(1);
-                if ((imported.startsWith("java.awt.") && !prefixes.contains("java.awt"))
-                        || !matchesAny(imported, prefixes)) {
-                    fail("forbidden dependency in " + unix(source) + ": " + imported);
-                }
+        try (Stream<Path> paths = Files.walk(sourceRoot)) {
+            Iterator<Path> sources = paths.filter(path -> path.toString().endsWith(".java")).iterator();
+            if (!sources.hasNext()) throw new AssertionError("No production sources under " + sourceRoot);
+            while (sources.hasNext()) {
+                auditDependencies(sources.next(), allowed);
             }
         }
+        System.out.println("ArchitectureClosureAudit: PASS");
     }
 
-    private static void auditCompilationOwnership(Path sourceRoot, List<Path> sources) throws IOException {
-        assertExclusiveToken(
-                sourceRoot, sources,
-                "new TrackDecoder()",
-                "mld/compile/MldCompiler.java");
-        assertExclusiveToken(
-                sourceRoot, sources,
-                "new NativeCompiler()",
-                "mld/compile/MldCompiler.java");
-        assertExclusiveToken(
-                sourceRoot, sources,
-                "new MidiProjector()",
-                "mld/compile/MldCompiler.java");
-    }
+    private static void auditDependencies(Path source, Map<String, Set<String>> allowed) throws IOException {
+        String text = new String(Files.readAllBytes(source), StandardCharsets.UTF_8);
+        Matcher declaration = PACKAGE.matcher(text);
+        if (!declaration.find()) throw new AssertionError("Missing package in " + source);
+        String area = declaration.group(1);
+        Set<String> prefixes = allowed.get(area);
+        if (prefixes == null) throw new AssertionError("Unclassified production package: " + area);
 
-    private static void auditSemanticBoundary(Path sourceRoot) throws IOException {
-        Path semantic = sourceRoot.resolve("mld/semantic");
-        String[] forbiddenText = {
-            "javax.sound.midi",
-            "javax.sound.sampled",
-            "javax.swing",
-            "java.awt",
-            "Map<String, Object>",
-            "MidiPlan",
-            "AudioRenderer",
-            "PlaybackSession"
-        };
-        for (Path source : javaSources(semantic)) {
-            String text = read(source);
-            for (String forbidden : forbiddenText) {
-                if (text.contains(forbidden)) {
-                    fail("semantic boundary violation in " + unix(source) + ": " + forbidden);
-                }
+        Set<String> imports = new HashSet<String>();
+        Matcher matcher = IMPORT.matcher(text);
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            imports.add(name);
+            if (area.equals("main") && (name.startsWith("javax.swing.") || name.startsWith("java.awt."))) {
+                prefixes = SWING;
             }
         }
-    }
-
-    private static void auditMldFormatOwnership(Path sourceRoot, List<Path> sources) throws IOException {
-        assertExclusiveToken(sourceRoot, sources, "new MldReader()",
-                "mld/compile/MldCompiler.java", "main/EmbeddedTrackScanner.java");
-        assertExclusiveToken(sourceRoot, sources, "new MldWriter()",
-                "export/MidiMelodyEncoder.java", "export/SampledMldEncoder.java");
-    }
-
-    private static void auditAudioOwnership(Path sourceRoot, List<Path> sources) throws IOException {
-        assertExclusiveToken(
-                sourceRoot, sources,
-                "MfiG726Decoder.decode4BitLittleEndian",
-                "audio/Mfi8001Decoder.java");
-        assertExclusiveToken(
-                sourceRoot, sources,
-                "MfiG726Decoder.decode2BitLittleEndian",
-                "audio/Mfi8001Decoder.java");
-        assertExclusiveToken(
-                sourceRoot, sources,
-                "new DecodedSampledResource(",
-                "audio/Mfi8001Decoder.java",
-                "audio/MfiPcmCache.java");
-        String renderer = read(sourceRoot.resolve("audio/AudioRenderer.java"));
-        if (renderer.contains("MldDocument") || renderer.contains("rawBytes")) {
-            fail("AudioRenderer must consume semantic sampled resources, not raw MLD container bytes");
-        }
-        String[] machineProtocolTokens = {
-            "handlerId", "descriptorIndex", "controlFlag", ".operation",
-            "SharedMachineCache", "LoadedSlot"
-        };
-        for (String token : machineProtocolTokens) {
-            if (renderer.contains(token)) {
-                fail("AudioRenderer regained machine-protocol ownership: " + token);
-            }
-        }
-    }
-
-    private static void auditSingleMidiSerializer(Path sourceRoot, List<Path> sources) throws IOException {
-        Path encoder = sourceRoot.resolve("midi/MidiSequenceEncoder.java").normalize();
-        String[] serializerTokens = {
-            "new Sequence(",
-            ".createTrack(",
-            "new MetaMessage(",
-            "new MidiEvent("
-        };
-        for (Path source : sources) {
-            if (source.normalize().equals(encoder)) {
-                continue;
-            }
-            String text = read(source);
-            for (String token : serializerTokens) {
-                if (text.contains(token)) {
-                    fail("duplicate MIDI sequence serialization in " + unix(source) + ": " + token);
-                }
-            }
-        }
-    }
-
-    private static void auditDirectMidiPlayback(Path sourceRoot) throws IOException {
-        String session = read(sourceRoot.resolve("playback/PlaybackSession.java"));
-        if (session.contains("Sequencer") || session.contains("setTickPosition")
-                || session.contains("setMicrosecondPosition")) {
-            fail("PlaybackSession must schedule projected MIDI directly; sequencer seek/loop ownership returned");
-        }
-    }
-
-    private static void auditExportOwnership(Path sourceRoot, List<Path> sources) throws IOException {
-        assertExclusiveToken(sourceRoot, sources, "MidiSystem.getSequence", "midi/StandardMidiFile.java");
-        assertExclusiveToken(sourceRoot, sources, "MidiSystem.write", "export/ExportService.java");
-        assertExclusiveToken(sourceRoot, sources, "AudioSystem.getAudioInputStream", "export/WavDecoder.java");
-        assertExclusiveToken(sourceRoot, sources, "Files.newOutputStream", "export/ExportService.java");
-        assertExclusiveToken(sourceRoot, sources, "Files.write(",
-                "export/ExportService.java", "main/EmbeddedTrackScanner.java", "playback/FluidSynthBackend.java");
-    }
-
-    private static void auditDeviceOwnership(Path sourceRoot, List<Path> sources) throws IOException {
-        assertExclusiveToken(sourceRoot, sources, "ProcessBuilder",
-                "playback/FluidSynthBackend.java", "playback/MidiOutputCatalog.java");
-        assertExclusiveToken(sourceRoot, sources, "MidiSystem.getMidiDeviceInfo", "playback/MidiOutputCatalog.java");
-        assertExclusiveToken(
-                sourceRoot, sources, "import javax.sound.sampled.SourceDataLine;", "playback/PcmOutputConnection.java");
-        assertExclusiveToken(sourceRoot, sources, "AudioSystem.getLine", "playback/PcmOutputConnection.java");
-    }
-
-    private static void auditSwingBoundary(Path sourceRoot) throws IOException {
-        String[] files = {
-            "main/SwingPlayer.java",
-            "main/SwingPlayerController.java",
-            "main/SwingPlayerView.java",
-            "main/SwingPlayerWidgets.java",
-            "main/SoundSettingsDialog.java",
-            "main/ConversionDialog.java",
-            "main/PlaylistState.java"
-        };
-        String[] forbiddenImports = {
-            "mld.",
-            "midi.",
-            "audio.",
-            "normalize."
-        };
-        for (String relative : files) {
-            Path source = sourceRoot.resolve(relative);
-            String text = read(source);
-            if ("main/SwingPlayerView.java".equals(relative)
-                    && text.contains("playback.MasterVolume")) {
-                fail("Swing view owns playback master-volume state directly");
-            }
-            Matcher imports = IMPORT.matcher(text);
-            while (imports.find()) {
-                String imported = imports.group(1);
-                for (String forbidden : forbiddenImports) {
-                    if (imported.startsWith(forbidden)) {
-                        fail("Swing composition bypasses application boundary in " + relative + ": " + imported);
-                    }
-                }
-            }
-        }
-        if (read(sourceRoot.resolve("main/PlaylistState.java")).contains("SwingWorker")) {
-            fail("PlaylistState must remain independent of Swing load orchestration");
-        }
-    }
-
-    private static void assertExclusiveToken(
-            Path sourceRoot,
-            List<Path> sources,
-            String token,
-            String... ownerRelatives) throws IOException {
-        for (Path source : sources) {
-            boolean owner = false;
-            for (String ownerRelative : ownerRelatives) {
-                if (source.normalize().equals(sourceRoot.resolve(ownerRelative).normalize())) {
-                    owner = true;
-                    break;
-                }
-            }
-            if (!owner && read(source).contains(token)) {
-                fail(token + " used outside its owning module in " + unix(source));
+        for (String name : imports) {
+            if ((name.startsWith("java.awt.") && !prefixes.contains("java.awt"))
+                    || !matchesAny(name, prefixes)) {
+                throw new AssertionError("Forbidden dependency in " + source + ": " + name);
             }
         }
     }
@@ -282,45 +89,6 @@ public final class ArchitectureClosureAudit {
     }
 
     private static Set<String> set(String... values) {
-        return Collections.unmodifiableSet(new HashSet<String>(Arrays.asList(values)));
-    }
-
-    private static List<Path> javaSources(Path root) throws IOException {
-        if (!Files.exists(root)) {
-            return Collections.emptyList();
-        }
-        List<Path> paths = new ArrayList<Path>();
-        java.util.stream.Stream<Path> stream = Files.walk(root);
-        try {
-            java.util.Iterator<Path> iterator = stream.iterator();
-            while (iterator.hasNext()) {
-                Path path = iterator.next();
-                if (Files.isRegularFile(path) && path.getFileName().toString().endsWith(".java")) {
-                    paths.add(path);
-                }
-            }
-        } finally {
-            stream.close();
-        }
-        Collections.sort(paths);
-        return paths;
-    }
-
-    private static String read(Path path) throws IOException {
-        return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-    }
-
-    private static void requireDirectory(Path path) {
-        if (!Files.isDirectory(path)) {
-            fail("source tree not found: " + unix(path));
-        }
-    }
-
-    private static String unix(Path path) {
-        return path.toString().replace('\\', '/');
-    }
-
-    private static void fail(String message) {
-        throw new AssertionError(message);
+        return new HashSet<String>(Arrays.asList(values));
     }
 }

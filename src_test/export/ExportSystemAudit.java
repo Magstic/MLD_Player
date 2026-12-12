@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Stream;
 
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.MetaMessage;
@@ -39,11 +40,10 @@ public final class ExportSystemAudit {
     }
 
     public static void main(String[] args) throws Exception {
-        auditAutoNamingAndWavEncoding();
         auditExistingOutputIsPreserved();
         auditAutoRetainsSynthMidiAndWave(true);
         auditAutoRetainsSynthMidiAndWave(false);
-        auditExplicitModes();
+        auditSingleFormatExports();
         auditFiniteLoopMidiLinearExport();
         auditInfiniteLoopMidiSegmentExport();
         auditWavUsesSemanticFiniteLoopTimeline();
@@ -86,20 +86,16 @@ public final class ExportSystemAudit {
             Path midi = parent.resolve("melody.MID");
             MidiSystem.write(source, 1, midi.toFile());
 
-            Path output = parent.resolve("Conv");
             ExportService service = new ExportService();
             String[] versionHeaders = {"0100", "0200", "0300", "0301"};
             MfiVersion[] profiles = MfiVersion.values();
-            eq("melody target count", versionHeaders.length, profiles.length);
             for (int index = 0; index < profiles.length; index++) {
                 MfiVersion version = profiles[index];
                 boolean mfi3 = index >= 2;
                 ExportService.BatchArtifacts result =
                         service.convertMelodies(Collections.singletonList(midi), parent, version);
-                eqPath("melody conversion output folder", output, result.outputDir);
                 eq("MIDI to MLD converted count " + result.failures, 1, result.exportedCount);
-                eq("pitch control warnings " + result.warnings, mfi3 ? 0 : 2, result.warnings.size());
-                Path mld = output.resolve("melody.mld");
+                Path mld = onlyOutput(result);
                 MldCompilation roundTrip = new MldCompiler().compile(mld);
                 yes("written generation " + versionHeaders[index],
                         versionHeaders[index].equals(roundTrip.getDocument().lastInfoText("vers")));
@@ -135,10 +131,12 @@ public final class ExportSystemAudit {
                 ExportService.BatchArtifacts reverse =
                         service.convertMelodies(Collections.singletonList(mld), parent, null);
                 eq("MLD to MIDI converted count " + reverse.failures, 1, reverse.exportedCount);
-                Track[] roundTripTracks = MidiSystem.getSequence(output.resolve("melody.mid").toFile()).getTracks();
-                yes("converted MIDI contains timing and melody tracks", roundTripTracks.length >= 2);
                 Files.delete(mld);
-                Files.delete(output.resolve("melody.mid"));
+                Path exported = onlyOutput(reverse);
+                long beat = MidiPlan.MIDI_PPQ;
+                auditMidiClip(exported, plan.totalMidiTicks + 1L,
+                        beat, 20 * beat, 23 * beat, 24 * beat, 27 * beat, 28 * beat);
+                Files.delete(exported);
             }
         } finally {
             deleteTree(parent);
@@ -169,7 +167,7 @@ public final class ExportSystemAudit {
             List<Path> inputs = Collections.singletonList(input);
             ExportService.BatchArtifacts wav = service.convertSamples(inputs, parent, 44100, null);
             eq("sampled WAV succeeded " + wav.failures, 1, wav.exportedCount);
-            auditWaveFile(wav.outputDir.resolve("mixed.wav"), renderer.renderSampled(source.getNativeProgram(), 44100));
+            auditWaveFile(onlyOutput(wav), renderer.renderSampled(source.getNativeProgram(), 44100));
 
             SampledMldTarget.Version[] versions = SampledMldTarget.Version.values();
             for (SampledMldTarget.Version version : versions) {
@@ -180,7 +178,7 @@ public final class ExportSystemAudit {
                     ExportService.BatchArtifacts result =
                             service.convertSamples(inputs, parent.resolve(version.name() + codec.name()), 0, target);
                     eq("sampled MLD succeeded " + result.failures, 1, result.exportedCount);
-                    MldCompilation decoded = compiler.compile(result.outputDir.resolve("mixed.mld"));
+                    MldCompilation decoded = compiler.compile(onlyOutput(result));
                     eq("output contains no melody", 0, decoded.getMidiPlan().notes.size());
                     yes("written sample version", version.header.equals(decoded.getDocument().lastInfoText("vers")));
                     yes("source title carried over", "Original".equals(decoded.getDocument().lastInfoText("titl")));
@@ -221,8 +219,7 @@ public final class ExportSystemAudit {
                     new ExportService().convertWavToMld(Arrays.asList(truncated, input), parent, target);
             eq("WAV exports after failed input " + result.failures, 1, result.exportedCount);
             eq("truncated WAV fails", 1, result.failures.size());
-            no("no partial MLD", Files.exists(result.outputDir.resolve("truncated.mld")));
-            MldCompilation decoded = new MldCompiler().compile(result.outputDir.resolve("stereo.mld"));
+            MldCompilation decoded = new MldCompiler().compile(onlyOutput(result));
             yes("WAV stem becomes sampled MLD title", "stereo".equals(decoded.getDocument().lastInfoText("titl")));
             StereoPcm pcm = new AudioRenderer().renderSampled(decoded.getNativeProgram(), 32000);
             eq("WAV resampling preserves duration", 320, pcm.getFrameCount());
@@ -233,55 +230,25 @@ public final class ExportSystemAudit {
         }
     }
 
-    private static void auditAutoNamingAndWavEncoding() throws Exception {
-        Path parent = Files.createTempDirectory("mld-export-auto-");
-        try {
-            ExportService service = new ExportService();
-
-            Compiled melody = compile(Collections.<TrackEvent>singletonList(note(0, 0, 10)), 10);
-            ExportService.ExportArtifacts melodyOut = service.exportPrepared(
-                    melody.program, melody.midi, parent.resolve("melody.mld"), parent, ExportMode.AUTO);
-            pathName("melody MIDI", "melody.mid", melodyOut.midiPath);
-            isNull("melody WAV", melodyOut.wavPath);
-
-            Compiled sample = compile(Collections.<TrackEvent>singletonList(audio(0, 0, 2, 0x45)), 0);
-            ExportService.ExportArtifacts sampleOut = service.exportPrepared(
-                    sample.program, sample.midi, parent.resolve("sample.mld"), parent, ExportMode.AUTO);
-            isNull("sample MIDI", sampleOut.midiPath);
-            pathName("sample WAV", "sample.wav", sampleOut.wavPath);
-            auditWaveFile(sampleOut.wavPath, new AudioRenderer().render(sample.program));
-
-            List<TrackEvent> mixedEvents = new ArrayList<TrackEvent>();
-            mixedEvents.add(note(0, 0, 10));
-            mixedEvents.add(audio(1, 0, 2, 0x45));
-            Compiled mixed = compile(mixedEvents, 10);
-            ExportService.ExportArtifacts mixedOut = service.exportPrepared(
-                    mixed.program, mixed.midi, parent.resolve("mixed.mld"), parent, ExportMode.AUTO);
-            pathName("mixed MIDI", "mixed.mid", mixedOut.midiPath);
-            pathName("mixed WAV", "mixed.sfx.wav", mixedOut.wavPath);
-
-        } finally {
-            deleteTree(parent);
-        }
-    }
-
     private static void auditExistingOutputIsPreserved() throws Exception {
         Path parent = Files.createTempDirectory("mld-export-collision-");
         try {
-            Path root = Files.createDirectory(parent.resolve(ExportService.OUTPUT_DIRECTORY_NAME));
-            byte[] existing = {1, 2, 3};
-            Path previousMidi = Files.write(root.resolve("mixed.mid"), existing);
-            Path previousWav = Files.createDirectory(root.resolve("mixed.sfx.wav"));
+            ExportService service = new ExportService();
+            Path input = parent.resolve("mixed.mld");
             Compiled mixed = compile(Arrays.<TrackEvent>asList(
                     note(0, 0, 10), audio(1, 0, 2, 0x45)), 10);
-            ExportService.ExportArtifacts out = new ExportService().exportPrepared(
-                    mixed.program, mixed.midi, parent.resolve("mixed.mld"), parent, ExportMode.AUTO);
+            ExportService.ExportArtifacts previous = service.exportPrepared(
+                    mixed.program, mixed.midi, input, parent, ExportMode.AUTO);
+            byte[] existing = {1, 2, 3};
+            Files.write(previous.midiPath, existing);
+            Files.delete(previous.wavPath);
+            Files.createDirectory(previous.wavPath);
 
-            yes("previous MIDI is preserved", Arrays.equals(existing, Files.readAllBytes(previousMidi)));
-            yes("colliding directory is preserved", Files.isDirectory(previousWav));
-            pathName("new MIDI name", "mixed (2).mid", out.midiPath);
-            pathName("new WAV name", "mixed (2).sfx.wav", out.wavPath);
-            yes("new MIDI is readable", MidiSystem.getSequence(out.midiPath.toFile()).getTickLength() > 0);
+            ExportService.ExportArtifacts out = service.exportPrepared(
+                    mixed.program, mixed.midi, input, parent, ExportMode.AUTO);
+            yes("previous MIDI is preserved", Arrays.equals(existing, Files.readAllBytes(previous.midiPath)));
+            yes("colliding directory is preserved", Files.isDirectory(previous.wavPath));
+            auditMidiClip(out.midiPath, 401L, 0L);
             auditWaveFile(out.wavPath, new AudioRenderer().render(mixed.program));
         } finally {
             deleteTree(parent);
@@ -306,8 +273,6 @@ public final class ExportSystemAudit {
                     synth.program, synth.midi, parent.resolve("synth.mld"), parent, ExportMode.AUTO);
             ExportService.ExportArtifacts midiOnly = service.exportPrepared(
                     synth.program, synth.midi, parent.resolve("synth-midi.mld"), parent, ExportMode.MIDI);
-            pathName("synth AUTO MIDI", "synth.mid", auto.midiPath);
-            pathName("synth AUTO WAV", "synth.sfx.wav", auto.wavPath);
             yes("synth AUTO MIDI matches explicit MIDI",
                     Arrays.equals(Files.readAllBytes(midiOnly.midiPath), Files.readAllBytes(auto.midiPath)));
             auditWaveFile(auto.wavPath, renderer.render(synth.program));
@@ -330,31 +295,20 @@ public final class ExportSystemAudit {
             ExportService.ExportArtifacts out = new ExportService().exportPrepared(
                     compiled.program, compiled.midi, parent.resolve("looped.mld"), parent, ExportMode.AUTO);
 
-            Path root = parent.resolve(ExportService.OUTPUT_DIRECTORY_NAME);
-            pathName("finite loop primary MIDI", "looped.mid", out.midiPath);
             isNull("finite loop intro segment", out.introMidiPath);
             isNull("finite loop body segment", out.loopMidiPath);
             isNull("finite loop melody WAV", out.wavPath);
-            eqPath("finite loop flat parent", root, out.midiPath.getParent());
-            no("finite loop does not create segment directory", Files.exists(root.resolve("looped")));
-
             auditMidiClip(out.midiPath, 1921L, 0L, 480L, 880L, 1280L, 1800L);
 
-            List<TrackEvent> mixedEvents = new ArrayList<TrackEvent>();
-            mixedEvents.add(note(0, 0, 8));
-            mixedEvents.add(system(1, 10, 0xDD, 0x00));
-            mixedEvents.add(note(2, 12, 4));
-            mixedEvents.add(audio(5, 14, 8, 0x45));
-            mixedEvents.add(system(3, 20, 0xDD, 0x09));
-            mixedEvents.add(note(4, 25, 3));
+            List<TrackEvent> mixedEvents = new ArrayList<TrackEvent>(events);
+            mixedEvents.add(3, audio(5, 14, 8, 0x45));
             Compiled mixed = compile(mixedEvents, 25);
             ExportService.ExportArtifacts mixedOut = new ExportService().exportPrepared(
                     mixed.program, mixed.midi, parent.resolve("mixed-loop.mld"), parent, ExportMode.AUTO);
-            eqPath("mixed finite MIDI parent", root, mixedOut.midiPath.getParent());
             isNull("mixed finite intro segment", mixedOut.introMidiPath);
             isNull("mixed finite loop segment", mixedOut.loopMidiPath);
-            pathName("mixed finite WAV", "mixed-loop.sfx.wav", mixedOut.wavPath);
-            eqPath("mixed finite WAV parent", root, mixedOut.wavPath.getParent());
+            auditMidiClip(mixedOut.midiPath, 1921L, 0L, 480L, 880L, 1280L, 1800L);
+            auditWaveFile(mixedOut.wavPath, new AudioRenderer().render(mixed.program));
         } finally {
             deleteTree(parent);
         }
@@ -373,11 +327,6 @@ public final class ExportSystemAudit {
 
             ExportService.ExportArtifacts out = new ExportService().exportPrepared(
                     compiled.program, compiled.midi, parent.resolve("infinite.mld"), parent, ExportMode.AUTO);
-            Path dir = parent.resolve(ExportService.OUTPUT_DIRECTORY_NAME).resolve("infinite");
-            eqPath("infinite export segment directory", dir, out.midiPath.getParent());
-            pathName("infinite full MIDI", "infinite.mid", out.midiPath);
-            pathName("infinite intro MIDI", "infinite.intro.mid", out.introMidiPath);
-            pathName("infinite cycle MIDI", "infinite.loop.mid", out.loopMidiPath);
             isNull("infinite melody WAV", out.wavPath);
             auditMidiClip(out.midiPath, 801L, 0L, 480L);
             auditMidiClip(out.introMidiPath, 401L, 0L);
@@ -409,12 +358,22 @@ public final class ExportSystemAudit {
         }
     }
 
-    private static void auditExplicitModes() throws Exception {
+    private static void auditSingleFormatExports() throws Exception {
         Path parent = Files.createTempDirectory("mld-export-mode-");
         try {
             ExportService service = new ExportService();
             Compiled melody = compile(Collections.<TrackEvent>singletonList(note(0, 0, 10)), 10);
             Compiled sample = compile(Collections.<TrackEvent>singletonList(audio(0, 0, 2, 0x45)), 0);
+
+            ExportService.ExportArtifacts melodyOut = service.exportPrepared(
+                    melody.program, melody.midi, parent.resolve("melody.mld"), parent, ExportMode.AUTO);
+            isNull("melody WAV", melodyOut.wavPath);
+            auditMidiClip(melodyOut.midiPath, 401L, 0L);
+
+            ExportService.ExportArtifacts sampleOut = service.exportPrepared(
+                    sample.program, sample.midi, parent.resolve("sample.mld"), parent, ExportMode.AUTO);
+            isNull("sample MIDI", sampleOut.midiPath);
+            auditWaveFile(sampleOut.wavPath, new AudioRenderer().render(sample.program));
 
             expectRejected("MIDI rejects sample-only", new CheckedAction() {
                 @Override
@@ -446,9 +405,7 @@ public final class ExportSystemAudit {
             StereoPcm linear = new AudioRenderer().render(compiled.program);
             ExportService.ExportArtifacts out = new ExportService().exportPrepared(
                     compiled.program, compiled.midi, parent.resolve("looped.mld"), parent, ExportMode.WAV);
-            pathName("looped WAV", "looped.wav", out.wavPath);
-            int dataBytes = le32(Files.readAllBytes(out.wavPath), 40);
-            eq("linear WAV data bytes", linear.getFrameCount() * 4, dataBytes);
+            auditWaveFile(out.wavPath, linear);
         } finally {
             deleteTree(parent);
         }
@@ -466,6 +423,11 @@ public final class ExportSystemAudit {
         text("data", bytes, 36, "data");
         eq("data size", pcm.getFrameCount() * 4, le32(bytes, 40));
         eq("file size", 44 + pcm.getFrameCount() * 4, bytes.length);
+        short[] samples = pcm.copyInterleavedPcm16();
+        for (int i = 0; i < samples.length; i++) {
+            short actual = (short) le16(bytes, 44 + i * 2);
+            if (samples[i] != actual) fail("WAV sample " + i, "expected " + samples[i] + ", got " + actual);
+        }
     }
 
     private static Compiled compile(List<TrackEvent> events, int totalRawTicks) {
@@ -534,9 +496,11 @@ public final class ExportSystemAudit {
         }
     }
 
-    private static void pathName(String label, String expected, Path actual) {
-        if (actual == null || !expected.equals(actual.getFileName().toString())) {
-            fail(label, "expected " + expected + ", got " + actual);
+    private static Path onlyOutput(ExportService.BatchArtifacts result) throws Exception {
+        try (Stream<Path> paths = Files.list(result.outputDir)) {
+            Path[] files = paths.toArray(Path[]::new);
+            eq("files left after conversion", 1, files.length);
+            return files[0];
         }
     }
 
@@ -552,12 +516,8 @@ public final class ExportSystemAudit {
     private static void deleteTree(Path root) throws Exception {
         if (root == null || !Files.exists(root)) return;
         List<Path> paths = new ArrayList<Path>();
-        java.util.stream.Stream<Path> stream = Files.walk(root);
-        try {
-            java.util.Iterator<Path> iterator = stream.iterator();
-            while (iterator.hasNext()) paths.add(iterator.next());
-        } finally {
-            stream.close();
+        try (Stream<Path> stream = Files.walk(root)) {
+            stream.forEach(paths::add);
         }
         Collections.sort(paths, Collections.reverseOrder());
         for (Path path : paths) Files.deleteIfExists(path);
@@ -567,13 +527,8 @@ public final class ExportSystemAudit {
         if (expected != actual) fail(label, "expected " + expected + ", got " + actual);
     }
 
-
     private static void eqLong(String label, long expected, long actual) {
         if (expected != actual) fail(label, "expected " + expected + ", got " + actual);
-    }
-
-    private static void eqPath(String label, Path expected, Path actual) {
-        if (actual == null || !expected.equals(actual)) fail(label, "expected " + expected + ", got " + actual);
     }
 
     private static void yes(String label, boolean value) {

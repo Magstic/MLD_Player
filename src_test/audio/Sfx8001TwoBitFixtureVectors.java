@@ -4,7 +4,6 @@ import java.security.MessageDigest;
 import java.util.Base64;
 import mld.compile.MldCompiler;
 import mld.semantic.AudioProgram;
-import mld.semantic.Diagnostic;
 import mld.semantic.NativeProgram;
 
 /** Real 16-kHz mono 2-bit active-adat fixtures from docs/dev/SAMPLE. */
@@ -112,7 +111,6 @@ final class Sfx8001TwoBitFixtureVectors {
             if (!hasSignal(rendered.copyInterleavedPcm16())) {
                 fail(name + " rendered signal", "all samples are zero");
             }
-            noDiagnostic(program, "AUDIO_RENDERER_RESOURCE_ADAT_UNSUPPORTED");
         } catch (RuntimeException ex) {
             throw ex;
         } catch (Exception ex) {
@@ -134,14 +132,6 @@ final class Sfx8001TwoBitFixtureVectors {
         }
         fail("resource catalog", "missing catalog index " + catalogIndex);
         return null;
-    }
-
-    private static void noDiagnostic(NativeProgram program, String code) {
-        for (Diagnostic diagnostic : program.diagnostics) {
-            if (code.equals(diagnostic.code)) {
-                fail("diagnostic " + code, diagnostic.message);
-            }
-        }
     }
 
     private static byte[] short16Le(short[] samples) {

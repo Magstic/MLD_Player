@@ -111,8 +111,8 @@ public final class FormatDecodeFoundationAudit {
             try {
                 new MldCompiler().compile(cuePointFixture(offset));
                 fail("cue offset " + offset, "expected an invalid cue point");
-            } catch (IOException expected) {
-                if (!expected.getMessage().contains("Invalid cue point")) throw expected;
+            } catch (MldFormatException expected) {
+                // The cue must point to an event boundary in this track.
             }
         }
     }

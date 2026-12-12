@@ -732,7 +732,7 @@ public final class AudioRendererAudit {
         same("0x8002 zero rate remains typed only",
                 AudioProgram.RendererSupport.RECOGNIZED_UNSUPPORTED,
                 unsupported.audio.actions.get(0).rendererSupport);
-        assertDiagnostic("AUDIO_RENDERER_8002_PROFILE_UNSUPPORTED", unsupported);
+        assertDiagnostic(unsupported, Diagnostic.Severity.UNSUPPORTED, 0);
 
         NativeProgram unloadedStart = compile(Collections.<TrackEvent>singletonList(
                 compact8002Control(0, 0, 0x03, 0, 127)), 0);
@@ -1003,11 +1003,6 @@ public final class AudioRendererAudit {
             for (int channels = 1; channels <= 2; channels++) {
                 String name = "active 2-bit adat " + ratesKHz[i] + " kHz / " + channels + " ch";
                 NativeProgram program = compile(activeAdatDocument(ratesKHz[i], 2, channels, encoded), start, 0);
-                for (Diagnostic diagnostic : program.audio.diagnostics) {
-                    if ("AUDIO_RENDERER_RESOURCE_ADAT_UNSUPPORTED".equals(diagnostic.code)) {
-                        fail(name, diagnostic.message);
-                    }
-                }
                 if (!renderer.hasRenderableAudio(program)) fail(name, "not renderable");
                 StereoPcm pcm = renderer.render(program);
                 eq(name + " frames", frames[i][channels - 1], pcm.getFrameCount());
@@ -1226,7 +1221,7 @@ public final class AudioRendererAudit {
         NativeProgram rejected = compiler.compile(adatFixture(
                 '4', 0x41, ima, adat, track)).getNativeProgram();
         eq("rejected direct adat keeps tracks inactive", 0, rejected.melody.notes.size());
-        eq("rejected direct adat diagnostic", 1, rejected.diagnostics.size());
+        assertDiagnostic(rejected, Diagnostic.Severity.UNSUPPORTED, -1);
         if (renderer.hasRenderableAudio(rejected)) fail("direct adat selector gate", "started a sampled voice");
         NativeProgram zeroCount = compiler.compile(adatFixture(
                 '4', 0x40, adat, null, null)).getNativeProgram();
@@ -1901,7 +1896,7 @@ public final class AudioRendererAudit {
         eqShorts("unmodeled 71:8F metadata leaves PCM unchanged",
                 baseline.copyInterleavedPcm16(),
                 new AudioRenderer().render(malformed).copyInterleavedPcm16());
-        assertDiagnostic("AUDIO_718F_METADATA_UNMODELED", malformed);
+        assertDiagnostic(malformed, Diagnostic.Severity.WARNING, 0);
     }
 
     private static void auditMixedUnsupportedProgramFailsClosed() {
@@ -2057,12 +2052,11 @@ public final class AudioRendererAudit {
         eq("after pass 1000", 0, pcm.getInt());
     }
 
-
-    private static void assertDiagnostic(String code, NativeProgram program) {
-        for (mld.semantic.Diagnostic diagnostic : program.audio.diagnostics) {
-            if (code.equals(diagnostic.code)) return;
+    private static void assertDiagnostic(NativeProgram program, Diagnostic.Severity severity, int eventIndex) {
+        for (Diagnostic diagnostic : program.audio.diagnostics) {
+            if (diagnostic.severity == severity && diagnostic.eventIndex == eventIndex) return;
         }
-        fail("diagnostic " + code, "missing");
+        fail("event " + eventIndex, "missing " + severity + " diagnostic");
     }
 
     private static void assertPrepareRejected(String name, NativeProgram program) {

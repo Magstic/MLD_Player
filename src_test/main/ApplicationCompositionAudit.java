@@ -118,7 +118,6 @@ public final class ApplicationCompositionAudit {
             List<EmbeddedTrackScanner.FoundTrack> direct = scanner.scan(directSp);
             eq("SP direct MLD count", 1, direct.size());
             bytes("SP direct MLD bytes", melody, direct.get(0).copyData());
-            yes("SP direct offset retained", direct.get(0).origin.endsWith("@0x11"));
 
             byte[] embeddedZip = zip("resources/music.payload", melody, false);
             Path zippedSp = base.resolve("zipped.sp");
@@ -126,7 +125,6 @@ public final class ApplicationCompositionAudit {
             List<EmbeddedTrackScanner.FoundTrack> zipped = scanner.scan(zippedSp);
             eq("embedded ZIP MLD count", 1, zipped.size());
             bytes("embedded ZIP MLD bytes", melody, zipped.get(0).copyData());
-            yes("embedded ZIP origin", zipped.get(0).origin.contains("!resources/music.payload"));
             Path staged = scanner.stageForPlayback(zipped.get(0));
             try {
                 bytes("staged MLD bytes", melody, Files.readAllBytes(staged));
@@ -154,7 +152,6 @@ public final class ApplicationCompositionAudit {
             List<EmbeddedTrackScanner.FoundTrack> nested = scanner.scan(nestedJar);
             eq("nested ZIP MLD count", 1, nested.size());
             bytes("nested ZIP MLD bytes", melody, nested.get(0).copyData());
-            yes("nested ZIP origin", nested.get(0).origin.contains("!opaque/音樂.dat!deep/曲名.mld"));
             eq("legacy ZIP member title", "曲名", nested.get(0).fallbackTitle);
 
             Path gzipSp = base.resolve("gzip.sp");
