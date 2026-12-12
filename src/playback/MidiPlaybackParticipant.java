@@ -13,6 +13,7 @@ import javax.sound.midi.ShortMessage;
 
 import midi.MidiLiveProjector;
 import midi.MidiPlan;
+import midi.MidiTimingMapper;
 import midi.StandardMidiFile;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
@@ -401,7 +402,8 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         List<Event> events = new ArrayList<Event>();
         for (MidiPlan.MappedControlEvent control : plan.mappedControls) {
             if (control.rawTick < endRawTick) {
-                events.add(controlEvent(timing.rawTickToMicros(control.rawTick), control));
+                long micros = MidiTimingMapper.controlMicros(timing, plan.tempoPoints, control);
+                events.add(controlEvent(micros, control));
             }
         }
         for (MidiPlan.CompiledNote note : plan.notes) {

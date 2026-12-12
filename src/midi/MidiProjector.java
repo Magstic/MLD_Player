@@ -16,6 +16,10 @@ public final class MidiProjector {
         MidiTimingMapper timing = new MidiTimingMapper(program.timing);
         MidiPlan.LoopInfo loop = timing.projectLoop(program.loop);
         MidiProjectionState.Result projection = new MidiProjectionState(timing, warnings).project(program);
+        // Held notes can outlast the precompiled passes. Finish their controller
+        // ramps before the live projector takes over at the next cycle boundary.
+        long mixEnd = program.nativeLoop == null ? projection.totalMidiTicks
+                : timing.rawToMidiTick(program.nativeLoop.initialEndRawTick());
         MidiLaneMapper.Result mapped = MidiLaneMapper.finalizeOutput(
                 program.sourceTrackCount,
                 program.melody.copyFinalVoiceMap(),
@@ -24,9 +28,9 @@ public final class MidiProjector {
                 projection.controls,
                 timing.tempoPoints(),
                 loop,
-                projection.totalMidiTicks,
+                mixEnd,
                 warnings);
         return new MidiPlan(timing.tempoPoints(), loop, mapped.outputChannels,
-                mapped.notes, mapped.mappedControls, mapped.totalMidiTicks, warnings);
+                mapped.notes, mapped.mappedControls, Math.max(projection.totalMidiTicks, mapped.totalMidiTicks), warnings);
     }
 }

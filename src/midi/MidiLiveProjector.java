@@ -19,6 +19,7 @@ import mld.semantic.NativeProgram;
 public final class MidiLiveProjector {
     private final int[] outputChannels;
     private final MidiProjectionState state;
+    private final MidiLiveMixChaser mix;
     private final Set<Integer> nativeStarts = new HashSet<Integer>();
     private final IntPredicate initialPcmNotes;
     private final Function<NativeLoopRuntime.Cycle, IntPredicate> livePcmNotes;
@@ -28,23 +29,29 @@ public final class MidiLiveProjector {
         if (basePlan == null || baseProgram == null) {
             throw new IllegalArgumentException("Base MIDI and native programs are required.");
         }
+        if (baseProgram.nativeLoop == null) throw new IllegalArgumentException("Native loop is required.");
         this.initialPcmNotes = initialPcmNotes;
         this.livePcmNotes = livePcmNotes;
         outputChannels = basePlan.copyOutputChannels();
         state = new MidiProjectionState(new MidiTimingMapper(baseProgram.timing), null);
-        state.project(baseProgram);
+        MidiProjectionState.Result initial = state.project(baseProgram);
+        mix = new MidiLiveMixChaser(initial, baseProgram.nativeLoop.initialEndRawTick());
         state.discardProjectedOutput();
     }
 
     public List<Event> project(NativeLoopRuntime.Cycle cycle) {
         if (cycle == null) throw new IllegalArgumentException("Native semantic cycle is required.");
         List<Event> result = new ArrayList<Event>();
-        state.setTiming(new MidiTimingMapper(cycle.localTiming));
-        state.project(cycle.program);
-        for (MidiPlan.MappedControlEvent control : state.drainProjectedControls()) {
+        MidiTimingMapper timing = new MidiTimingMapper(cycle.localTiming);
+        state.setTiming(timing);
+        MidiProjectionState.Result projection = state.project(cycle.program);
+        List<MidiPlan.MappedControlEvent> controls = mix.applyCycle(cycle, timing, projection.controls);
+        state.discardProjectedOutput();
+        for (MidiPlan.MappedControlEvent control : controls) {
             int channel = outputChannel(control.logicalChannel, control.midiChannel);
+            long micros = MidiTimingMapper.controlMicros(cycle.localTiming, timing.tempoPoints(), control);
             result.add(new Event(
-                    cycle.transportMicrosAtRawTick(cycle.rawStartTick + control.rawTick),
+                    cycle.transportStartMicros + micros,
                     1,
                     channel,
                     control.status,

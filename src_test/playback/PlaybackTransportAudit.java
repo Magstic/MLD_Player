@@ -60,6 +60,9 @@ public final class PlaybackTransportAudit {
         auditPcmSeek();
         auditSameTickStopAndReset();
         auditSessionResetTiming();
+        auditLiveMixTiming();
+        auditMixTempoChange();
+        auditLoopMixTiming();
         auditNativeInfiniteDirectRepeat();
         auditLateNativeLoopRebuildsCurrentState();
         System.out.println("PlaybackTransportAudit: PASS");
@@ -550,6 +553,89 @@ public final class PlaybackTransportAudit {
         }
     }
 
+    private static void auditLiveMixTiming() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(system(0, 0, 0xE2, 10));
+        events.add(note(1, 0, 8, 5));
+        events.add(system(2, 2, 0xE2, 50));
+        events.add(system(3, 2, 0xE3, 16));
+        NativeProgram program = compile(events, 8);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        RecordingReceiver receiver = new RecordingReceiver();
+        try (MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
+                content, TransportTimeline.from(content, 0), receiver::sendBatch)) {
+            // 125 BPM: the 4 ms ramp spans 16 MIDI ticks, at offsets 0, 5, 10 and 16.
+            long start = program.timing.rawTickToMicros(2);
+            participant.sync(start - 1);
+            eq("volume before ramp", 20, receiver.lastControlValue(0, 7));
+            long[] offsets = {0L, 1250L, 2500L, 4000L};
+            for (int i = 0; i < offsets.length; i++) {
+                long now = start + offsets[i];
+                participant.sync(now);
+                eq("live volume step", 40 + 20 * i, receiver.lastControlValue(0, 7));
+                eq("live pan step", 56 - 8 * i, receiver.lastControlValue(0, 10));
+                if (i + 1 < offsets.length) {
+                    eqLong("next mix deadline", offsets[i + 1] - offsets[i], participant.microsUntilNextEvent(now));
+                }
+            }
+            participant.seek(start + 2000L);
+            participant.resume();
+            eq("seek restores intermediate volume", 60, receiver.lastControlValue(0, 7));
+            participant.sync(start + 2500L);
+            eq("seek continues pan ramp", 40, receiver.lastControlValue(0, 10));
+        }
+    }
+
+    private static void auditMixTempoChange() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(new SystemEvent(0, 0, 0, 0, 0xCE, 125, "tempo", -1, 960));
+        events.add(system(1, 0, 0xE2, 10));
+        events.add(note(2, 0, 20, 5));
+        events.add(system(3, 4, 0xE2, 50));
+        events.add(new SystemEvent(0, 4, 0, 8, 0xCE, 250, "tempo", -1, 960));
+        NativeProgram program = compile(events, 20);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        RecordingReceiver receiver = new RecordingReceiver();
+        try (MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
+                content, TransportTimeline.from(content, 0), receiver::sendBatch)) {
+            // The tempo doubles at 4000 us, halfway through the 16-tick ramp.
+            participant.sync(3250L);
+            eq("volume before tempo change", 60, receiver.lastControlValue(0, 7));
+            eqLong("third step crosses tempo change", 1000L, participant.microsUntilNextEvent(3250L));
+            participant.sync(4250L);
+            eq("volume after tempo change", 80, receiver.lastControlValue(0, 7));
+            participant.sync(5000L);
+            eq("volume finishes at new tempo", 100, receiver.lastControlValue(0, 7));
+        }
+    }
+
+    private static void auditLoopMixTiming() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(new SystemEvent(0, 0, 0, 0, 0xCE, 125, "tempo", -1, 960));
+        events.add(system(1, 0, 0xE2, 10));
+        events.add(note(2, 1, 60, 5));
+        events.add(system(3, 2, 0xDD, 0));
+        events.add(system(4, 5, 0xE6, 40));
+        events.add(system(5, 6, 0xDD, 1));
+        NativeProgram program = compile(events, 6);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        RecordingReceiver receiver = new RecordingReceiver();
+        try (MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
+                content, TransportTimeline.from(content, 0), receiver::sendBatch)) {
+            // The intro note is still held after the precompiled passes run out.
+            for (int pass = 0; pass < 4; pass++) {
+                long start = program.timing.rawTickToMicros(5 + pass * 4);
+                participant.sync(start);
+                // Only two MIDI ticks remain before the loop boundary, so there are three steps.
+                eq("loop volume starts from previous level", 25 + 16 * pass, receiver.lastControlValue(0, 7));
+                participant.sync(start + 250L);
+                eq("loop volume middle step", 31 + 16 * pass, receiver.lastControlValue(0, 7));
+                participant.sync(start + 500L);
+                eq("loop volume reaches target", 36 + 16 * pass, receiver.lastControlValue(0, 7));
+            }
+        }
+    }
+
     private static void auditNativeInfiniteDirectRepeat() throws Exception {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
         events.add(system(0, 0, 0xE2, 10));
@@ -660,8 +746,10 @@ public final class PlaybackTransportAudit {
             eq("seek restores pre-target level", 20, receiver.lastControlValue(0, 7));
             eq("seek does not retrigger a skipped note", 0, receiver.count(ShortMessage.NOTE_ON, oldNote));
             participant.sync(target);
-            eq("target control executes on playback", 40, receiver.lastControlValue(0, 7));
+            eq("target volume starts its ramp", 25, receiver.lastControlValue(0, 7));
             eq("target note executes on playback", 1, receiver.count(ShortMessage.NOTE_ON, targetNote));
+            participant.sync(target + 4000L);
+            eq("target volume finishes its ramp", 40, receiver.lastControlValue(0, 7));
 
             participant.seek(first);
             participant.resume();

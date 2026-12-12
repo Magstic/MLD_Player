@@ -9,7 +9,7 @@ import mld.semantic.TimingModel;
 /**
  * Host PPQ projection of native raw-tick timing.
  */
-final class MidiTimingMapper {
+public final class MidiTimingMapper {
     private final TimingModel timing;
     private final List<MidiPlan.TempoPoint> points;
 
@@ -25,6 +25,18 @@ final class MidiTimingMapper {
     long rawToMidiTick(int raw) {
         MidiPlan.TempoPoint point = points.get(timing.pointIndexAt(raw));
         return point.midiTick + ((long) raw - point.rawTick) * MidiPlan.MIDI_PPQ / point.timebase;
+    }
+
+    /** A mix step can fall between native ticks, or after a tempo change within the ramp. */
+    public static long controlMicros(TimingModel timing, List<MidiPlan.TempoPoint> points,
+            MidiPlan.MappedControlEvent control) {
+        if (!MidiLiveMixChaser.isSmoothable(control)) return timing.rawTickToMicros(control.rawTick);
+        int index = timing.pointIndexAt(control.rawTick);
+        while (index + 1 < points.size() && points.get(index + 1).midiTick <= control.midiTick) index++;
+        MidiPlan.TempoPoint point = points.get(index);
+        // Anchor each tempo segment to the native clock to avoid accumulating MIDI rounding error.
+        long ticks = control.midiTick - point.midiTick;
+        return timing.rawTickToMicros(point.rawTick) + ticks * (60000000L / MidiPlan.MIDI_PPQ) / Math.max(1, point.tempo);
     }
 
     MidiPlan.LoopInfo projectLoop(LoopModel l) {

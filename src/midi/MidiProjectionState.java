@@ -41,14 +41,6 @@ final class MidiProjectionState {
         controls.clear();
     }
 
-    List<MidiPlan.MappedControlEvent> drainProjectedControls() {
-        List<MidiPlan.MappedControlEvent> result =
-                new ArrayList<MidiPlan.MappedControlEvent>(controls);
-        notes.clear();
-        controls.clear();
-        return result;
-    }
-
     Result project(NativeProgram program) {
         MelodyProgram melody = program.melody;
         // Classify all percussion channels before emitting the first patch.
