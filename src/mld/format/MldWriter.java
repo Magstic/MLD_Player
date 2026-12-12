@@ -12,12 +12,13 @@ import java.util.List;
 
 /** Serializes MLD headers, resources and track chunks. */
 public final class MldWriter {
-    public byte[] writeMelody(String version, boolean noteAttributes, List<byte[]> tracks) throws IOException {
-        return writeContainer(version, null, noteAttributes ? 2 : 1, noteAttributes, null, tracks);
+    public byte[] writeMelody(String version, String title, boolean noteAttributes, int extendedStatus,
+            List<byte[]> tracks) throws IOException {
+        return writeContainer(version, title, 1, noteAttributes, extendedStatus, null, tracks);
     }
 
     public byte[] writeSampleTrack(String version, String title, boolean compact, byte[] track) throws IOException {
-        return writeContainer(version, title, compact ? 1 : 2, true, null,
+        return writeContainer(version, title, compact ? 1 : 2, true, 0, null,
                 Collections.singletonList(track));
     }
 
@@ -31,11 +32,11 @@ public final class MldWriter {
         writeInfo(resource, "adpm", new byte[] {(byte)(rate / 1000), (byte)bits,
                 (byte)(channels | (channels - 1) << 3)});
         resource.write(codes);
-        return writeContainer(version, title, 2, false, bytes.toByteArray(), Collections.singletonList(track));
+        return writeContainer(version, title, 2, false, 1, bytes.toByteArray(), Collections.singletonList(track));
     }
 
     private byte[] writeContainer(String version, String title, int majorType,
-            boolean noteAttributes, byte[] resource, List<byte[]> tracks) throws IOException {
+            boolean noteAttributes, int extendedStatus, byte[] resource, List<byte[]> tracks) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream output = new DataOutputStream(bytes);
 
@@ -47,8 +48,8 @@ public final class MldWriter {
         info.writeShort(4);
         info.writeBytes(version);
         if (noteAttributes) writeInfo(info, "note", new byte[] {0, 1});
-        if (noteAttributes || resource != null) {
-            writeInfo(info, "exst", new byte[] {0, (byte)(resource == null ? 0 : 1)});
+        if (extendedStatus >= 0) {
+            writeInfo(info, "exst", new byte[] {0, (byte)extendedStatus});
         }
         if (resource != null) writeInfo(info, "ainf", new byte[] {1});
 

@@ -65,11 +65,11 @@ public final class ExportService {
     public BatchArtifacts convertMelodies(
             List<Path> inputPaths,
             Path selectedDirectory,
-            MfiVersion version) throws IOException {
+            MelodyMldTarget target) throws IOException {
         return convertBatch(inputPaths, selectedDirectory,
                 (input, root, usedStems, warnings) -> {
                     String stem = fileStem(input);
-                    if (version == null) {
+                    if (target == null) {
                         MldCompilation compilation = compiler.compile(input);
                         NativeProgram program = compilation.getNativeProgram();
                         MidiPlan midi = compilation.getMidiPlan();
@@ -80,9 +80,9 @@ public final class ExportService {
                             warnings.add("The sampled audio could not be exported.");
                         }
                     } else {
-                        MidiMelodyEncoder encoder = new MidiMelodyEncoder(version);
+                        MidiMelodyEncoder encoder = new MidiMelodyEncoder(target);
                         try (InputStream data = new BufferedInputStream(Files.newInputStream(input))) {
-                            writeMld(root, stem, usedStems, encoder.encode(StandardMidiFile.readSequence(data)));
+                            writeMld(root, stem, usedStems, encoder.encode(StandardMidiFile.readSequence(data), stem));
                         }
                         warnings.addAll(encoder.warnings());
                     }

@@ -2,10 +2,11 @@ package export;
 
 /** Melody export targets. */
 public enum MfiVersion {
-    MFI_1("MFi 1 · Early i-mode", "0100"),
-    MFI_2("MFi 2 · 503i era", "0200"),
-    MFI_3_0("MFi 3.0 · 504i era", "0300"),
-    MFI_3_1("MFi 3.1 · 505i era", "0301");
+    MFI_1("MFi 1.0", "0100"),
+    MFI_2("MFi 2.0", "0200"),
+    MFI_3_0("MFi 3.0", "0300"),
+    MFI_3_1("MFi 3.1", "0301"),
+    MFI_4("MFi 4.0", "0400");
 
     private final String label;
     final String version;

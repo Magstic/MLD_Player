@@ -1,6 +1,8 @@
 package export;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 import mld.semantic.AudioProgram.AudioType;
 
@@ -90,14 +92,25 @@ public final class SampledMldTarget {
     final int channels;
 
     public SampledMldTarget(Version version, Codec codec, int sampleRate, int channels) {
-        if (!Arrays.asList(version.codecs).contains(codec)
-                || Arrays.binarySearch(codec.sampleRates, sampleRate) < 0
-                || channels < 1 || channels > 2 || (channels == 2 && !codec.supportsStereo(sampleRate))) {
+        if (!supports(version, codec, sampleRate, channels)) {
             throw new IllegalArgumentException("Unsupported MFi version, codec, rate, or channel combination.");
         }
         this.version = version;
         this.codec = codec;
         this.sampleRate = sampleRate;
         this.channels = channels;
+    }
+
+    /** Handsets documented for this exact output; an empty list indicates no known match. */
+    public static List<String> documentedHandsets(Version version, Codec codec, int sampleRate, int channels) {
+        return supports(version, codec, sampleRate, channels)
+                ? Collections.unmodifiableList(SampledMldHandsets.forOutput(version, codec, sampleRate, channels))
+                : Collections.emptyList();
+    }
+
+    private static boolean supports(Version version, Codec codec, int sampleRate, int channels) {
+        return Arrays.asList(version.codecs).contains(codec)
+                && Arrays.binarySearch(codec.sampleRates, sampleRate) >= 0
+                && (channels == 1 || (channels == 2 && codec.supportsStereo(sampleRate)));
     }
 }

@@ -40,7 +40,7 @@ public final class StandardMidiFile {
         Track[] tracks = sequence.getTracks();
         this.type = type;
         trackCount = tracks.length;
-        title = tracks.length == 0 ? "" : trackText(tracks[0], 0x03);
+        title = title(sequence);
         String credit = "";
         for (Track track : tracks) {
             credit = trackText(track, 0x02);
@@ -90,6 +90,11 @@ public final class StandardMidiFile {
         } catch (InvalidMidiDataException e) {
             throw new FormatException(e);
         }
+    }
+
+    public static String title(Sequence sequence) {
+        Track[] tracks = sequence.getTracks();
+        return tracks.length == 0 ? "" : trackText(tracks[0], 0x03);
     }
 
     public static List<MidiEvent> orderedEvents(Sequence sequence) {

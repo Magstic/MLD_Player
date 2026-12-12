@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -38,11 +39,15 @@ import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
+import javax.swing.ListCellRenderer;
 import javax.swing.SwingWorker;
+import javax.swing.ToolTipManager;
 import javax.swing.TransferHandler;
 import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.plaf.basic.ComboPopup;
 
 import export.ExportService;
+import export.MelodyMldTarget;
 import export.MfiVersion;
 import export.SampledMldTarget;
 
@@ -52,7 +57,9 @@ final class ConversionDialog extends JDialog {
     private final JComboBox<Format> source = new JComboBox<Format>(new Format[] {Format.MLD, Format.MIDI});
     private final JComboBox<Format> target = new JComboBox<Format>(new Format[] {Format.MLD, Format.MIDI});
     private final JComboBox<MfiVersion> version = new JComboBox<MfiVersion>(MfiVersion.values());
+    private final JComboBox<MelodyMldTarget> handset = new JComboBox<MelodyMldTarget>();
     private final JPanel versionField = field("MFi version", version);
+    private final JPanel handsetField = field("Handset", handset);
     // 依頁面和來源格式保存待轉檔案，切換後仍可恢復先前的清單。
     private final DefaultListModel<Path> mldFiles = new DefaultListModel<Path>();
     private final DefaultListModel<Path> midiFiles = new DefaultListModel<Path>();
@@ -74,6 +81,10 @@ final class ConversionDialog extends JDialog {
         super(owner, "Converter", true);
         target.setSelectedItem(Format.MIDI);
         version.setSelectedItem(MfiVersion.MFI_3_0);
+        version.addActionListener(event -> updateHandsets());
+        handset.addActionListener(event -> updateHandsetTooltip());
+        updateHandsets();
+        installRowTooltips(handset, profile -> handsetTooltip(profile.modelNames()));
         source.addActionListener(event -> syncFormats(source, target));
         target.addActionListener(event -> syncFormats(target, source));
         sampleOptions.input.addActionListener(event -> refreshActions());
@@ -184,6 +195,13 @@ final class ConversionDialog extends JDialog {
     private JPanel createMelodyTab() {
         JPanel formats = settingsGrid();
         addSettingsRow(formats, 0, field("From", source), field("To", target), versionField);
+        GridBagConstraints handsetCell = new GridBagConstraints();
+        handsetCell.gridx = 0;
+        handsetCell.gridy = 1;
+        handsetCell.gridwidth = 3;
+        handsetCell.fill = GridBagConstraints.HORIZONTAL;
+        handsetCell.insets = new Insets(10, 0, 0, 0);
+        formats.add(handsetField, handsetCell);
 
         fileList.getAccessibleContext().setAccessibleName("Conversion files");
         filePane.setBorder(SwingPlayerWidgets.listBorder());
@@ -272,8 +290,9 @@ final class ConversionDialog extends JDialog {
     }
 
     private void refreshActions() {
-        boolean toMld = inputFormat() == Format.MIDI;
+        boolean toMld = source.getSelectedItem() == Format.MIDI;
         versionField.setVisible(toMld);
+        handsetField.setVisible(toMld);
         if (fileList.getModel() != files()) fileList.setModel(files());
         dropHint.setText("Drop " + inputFormat() + " files here");
         Component viewport = files().isEmpty() ? dropHint : fileList;
@@ -283,6 +302,7 @@ final class ConversionDialog extends JDialog {
         source.setEnabled(!busy);
         target.setEnabled(!busy);
         version.setEnabled(!busy);
+        handset.setEnabled(!busy);
         sampleOptions.setEnabled(!busy);
         tabs.setEnabled(!busy);
         for (int tab = 0; tab < tabs.getTabCount(); tab++) {
@@ -339,12 +359,55 @@ final class ConversionDialog extends JDialog {
         }
     }
 
+    // 只列出所選版本可以寫出的機種，機種組的完整名稱可從選單提示查看。
+    private void updateHandsets() {
+        MfiVersion selection = (MfiVersion) version.getSelectedItem();
+        handset.setModel(new DefaultComboBoxModel<MelodyMldTarget>(MelodyMldTarget.forVersion(selection)));
+        updateHandsetTooltip();
+    }
+
+    private void updateHandsetTooltip() {
+        MelodyMldTarget profile = (MelodyMldTarget) handset.getSelectedItem();
+        handset.setToolTipText(profile == null ? null : handsetTooltip(profile.modelNames()));
+    }
+
+    // 沿用系統繪製的選單。游標停在哪一列，就從該列取得完整的機種名稱。
+    private static <T> void installRowTooltips(JComboBox<T> combo, Function<T, String> tooltip) {
+        Object popup = combo.getUI().getAccessibleChild(combo, 0);
+        if (!(popup instanceof ComboPopup)) return;
+
+        ListCellRenderer<? super T> renderer = combo.getRenderer();
+        combo.setRenderer((list, value, index, selected, focused) -> {
+            Component cell = renderer.getListCellRendererComponent(list, value, index, selected, focused);
+            if (cell instanceof JComponent) {
+                ((JComponent) cell).setToolTipText(index >= 0 && value != null ? tooltip.apply(value) : null);
+            }
+            return cell;
+        });
+        ToolTipManager.sharedInstance().registerComponent(((ComboPopup) popup).getList());
+    }
+
+    // 每行最多三部機種，讓原生提示依實際行數決定高度。
+    private static String handsetTooltip(List<String> models) {
+        return models.size() == 1 ? models.get(0) : handsetTooltip(models, "");
+    }
+
+    private static String handsetTooltip(List<String> models, String format) {
+        StringBuilder tooltip = new StringBuilder("<html>");
+        if (!format.isEmpty()) tooltip.append(format).append("<br>");
+        for (int index = 0; index < models.size(); index++) {
+            if (index != 0) tooltip.append(index % 3 == 0 ? "<br>" : " / ");
+            tooltip.append(models.get(index));
+        }
+        return tooltip.append("</html>").toString();
+    }
+
     private void convert(Path parent) {
         List<Path> inputs = new ArrayList<Path>(files().size());
         for (int index = 0; index < files().size(); index++) {
             inputs.add(files().get(index));
         }
-        MfiVersion profile = inputFormat() == Format.MIDI ? (MfiVersion) version.getSelectedItem() : null;
+        MelodyMldTarget profile = inputFormat() == Format.MIDI ? (MelodyMldTarget) handset.getSelectedItem() : null;
         boolean sampled = samplesSelected();
         boolean fromWav = inputFormat() == Format.WAV;
         SampledMldTarget sampleTarget = sampled ? sampleOptions.mldTarget() : null;
@@ -464,6 +527,11 @@ final class ConversionDialog extends JDialog {
             sampleRate.addActionListener(event -> updateChannels());
             updateCodecs();
             updateFormats();
+            installRowTooltips(codec, this::codecTooltip);
+            installRowTooltips(sampleRate, value -> sampleTooltip((SampledMldTarget.Codec) codec.getSelectedItem(),
+                    value, selectedChannelCount()));
+            installRowTooltips(channels, value -> sampleTooltip((SampledMldTarget.Codec) codec.getSelectedItem(),
+                    (SampleRate) sampleRate.getSelectedItem(), "Stereo".equals(value) ? 2 : 1));
         }
 
         private boolean readsWav() {
@@ -521,10 +589,33 @@ final class ConversionDialog extends JDialog {
             SampledMldTarget.Codec selected = (SampledMldTarget.Codec) codec.getSelectedItem();
             SampleRate rate = (SampleRate) sampleRate.getSelectedItem();
             boolean stereo = selected != null && rate != null && selected.supportsStereo(rate.hertz);
-            if (channels.getItemCount() == (stereo ? 2 : 1)) return;
-            channels.setModel(new DefaultComboBoxModel<String>(stereo
-                    ? new String[] {"Mono", "Stereo"} : new String[] {"Mono"}));
-            if (stereo) channels.setSelectedIndex(oldChannel < 0 ? 1 : oldChannel);
+            if (channels.getItemCount() != (stereo ? 2 : 1)) {
+                channels.setModel(new DefaultComboBoxModel<String>(stereo
+                        ? new String[] {"Mono", "Stereo"} : new String[] {"Mono"}));
+                if (stereo) channels.setSelectedIndex(oldChannel < 0 ? 1 : oldChannel);
+            }
+        }
+
+        private int selectedChannelCount() {
+            return channels.getSelectedIndex() + 1;
+        }
+
+        // 切換編碼時會保留可用的取樣率，否則選最高值。提示使用切換後的設定。
+        private String codecTooltip(SampledMldTarget.Codec choice) {
+            int[] rates = choice.sampleRates();
+            SampleRate current = (SampleRate) sampleRate.getSelectedItem();
+            SampleRate effective = current != null && Arrays.binarySearch(rates, current.hertz) >= 0
+                    ? current : new SampleRate(rates[rates.length - 1]);
+            return sampleTooltip(choice, effective, selectedChannelCount());
+        }
+
+        private String sampleTooltip(SampledMldTarget.Codec choice, SampleRate rate, int channelCount) {
+            if (!writesMld() || choice == null || rate == null) return null;
+            int channelsForOutput = choice.supportsStereo(rate.hertz) ? channelCount : 1;
+            List<String> models = SampledMldTarget.documentedHandsets((SampledMldTarget.Version) version.getSelectedItem(),
+                    choice, rate.hertz, channelsForOutput);
+            String format = choice + " · " + rate + (channelsForOutput == 2 ? " · Stereo" : " · Mono");
+            return handsetTooltip(models.isEmpty() ? Arrays.asList("Handset compatibility unverified") : models, format);
         }
 
         @Override
@@ -544,7 +635,7 @@ final class ConversionDialog extends JDialog {
 
         SampledMldTarget mldTarget() {
             return writesMld() ? new SampledMldTarget((SampledMldTarget.Version) version.getSelectedItem(),
-                    (SampledMldTarget.Codec) codec.getSelectedItem(), rate(), channels.getSelectedIndex() + 1) : null;
+                    (SampledMldTarget.Codec) codec.getSelectedItem(), rate(), selectedChannelCount()) : null;
         }
     }
 

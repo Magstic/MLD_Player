@@ -26,10 +26,12 @@ import mld.compile.MldCompiler;
 import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
 import mld.decode.NoteEvent;
+import mld.decode.ReservedEvent;
 import mld.decode.SystemEvent;
 import mld.decode.TrackDecoder;
 import mld.decode.TrackEvent;
 import mld.format.MldDocument;
+import mld.format.MldReader;
 import mld.format.MldWriter;
 import mld.semantic.NativeCompiler;
 import mld.semantic.NativeProgram;
@@ -48,6 +50,7 @@ public final class ExportSystemAudit {
         auditInfiniteLoopMidiSegmentExport();
         auditWavUsesSemanticFiniteLoopTimeline();
         auditMelodyConversions();
+        auditHandsetProfiles();
         auditSampleConversions();
         auditWavImport();
         System.out.println("ExportSystemAudit: PASS");
@@ -87,18 +90,21 @@ public final class ExportSystemAudit {
             MidiSystem.write(source, 1, midi.toFile());
 
             ExportService service = new ExportService();
-            String[] versionHeaders = {"0100", "0200", "0300", "0301"};
-            MfiVersion[] profiles = MfiVersion.values();
+            String[] versionHeaders = {"0100", "0200", "0300", "0301", "0400"};
+            MelodyMldTarget[] profiles = {MelodyMldTarget.P502, MelodyMldTarget.P503,
+                    MelodyMldTarget.N504, MelodyMldTarget.N505, MelodyMldTarget.N901};
             for (int index = 0; index < profiles.length; index++) {
-                MfiVersion version = profiles[index];
-                boolean mfi3 = index >= 2;
+                MelodyMldTarget profile = profiles[index];
+                boolean standardBend = index >= 2;
                 ExportService.BatchArtifacts result =
-                        service.convertMelodies(Collections.singletonList(midi), parent, version);
+                        service.convertMelodies(Collections.singletonList(midi), parent, profile);
                 eq("MIDI to MLD converted count " + result.failures, 1, result.exportedCount);
                 Path mld = onlyOutput(result);
                 MldCompilation roundTrip = new MldCompiler().compile(mld);
                 yes("written generation " + versionHeaders[index],
                         versionHeaders[index].equals(roundTrip.getDocument().lastInfoText("vers")));
+                yes("untitled MIDI uses the file stem for its handset title",
+                        "melody".equals(roundTrip.getDocument().lastInfoText("titl")));
                 MidiPlan plan = roundTrip.getMidiPlan();
                 eq("round-trip notes with duplicates and overlaps", 6, plan.notes.size());
                 eq("round-trip pitch", 60, plan.notes.get(0).midiNote);
@@ -118,11 +124,11 @@ public final class ExportSystemAudit {
                 eqLong("all notes off releases both attacks when the pedal lifts", 29L * MidiPlan.MIDI_PPQ,
                         plan.notes.get(5).midiEndTick);
                 eq("SMF default tempo", 120, plan.tempoPoints.get(0).tempo);
-                eq("timebase", mfi3 ? 480 : 48, plan.tempoPoints.get(0).timebase);
+                eq("timebase", standardBend ? 120 : 48, plan.tempoPoints.get(0).timebase);
                 eq("round-trip tempo change", 150, plan.tempoPoints.get(plan.tempoPoints.size() - 1).tempo);
                 yes("round-trip guitar program", plan.mappedControls.stream().anyMatch(
                         control -> control.status == ShortMessage.PROGRAM_CHANGE && control.data1 == 24));
-                if (mfi3) {
+                if (standardBend) {
                     yes("round-trip pitch bend", plan.mappedControls.stream().anyMatch(control ->
                             control.status == ShortMessage.PITCH_BEND && control.data1 == 0 && control.data2 == 72));
                     yes("round-trip modulation", plan.mappedControls.stream().anyMatch(control ->
@@ -144,9 +150,170 @@ public final class ExportSystemAudit {
     }
 
     private static void addMidi(Track melody, long tick, int command, int data1, int data2) throws Exception {
+        addMidi(melody, tick, command, 0, data1, data2);
+    }
+
+    private static void addMidi(Track melody, long tick, int command, int channel, int data1, int data2)
+            throws Exception {
         ShortMessage message = new ShortMessage();
-        message.setMessage(command, 0, data1, data2);
+        message.setMessage(command, channel, data1, data2);
         melody.add(new MidiEvent(message, tick));
+    }
+
+    private static void auditHandsetProfiles() throws Exception {
+        Sequence chord = new Sequence(Sequence.PPQ, 240);
+        Track track = chord.createTrack();
+        addMidi(track, 0, ShortMessage.PITCH_BEND, 32, 72);
+        for (int key = 48; key <= 86; key++) {
+            addMidi(track, 0, ShortMessage.NOTE_ON, key, key);
+            addMidi(track, 240, ShortMessage.NOTE_OFF, key, 0);
+        }
+
+        for (MelodyMldTarget target : MelodyMldTarget.values()) {
+            byte[] bytes = new MidiMelodyEncoder(target).encode(chord, "Chord");
+            MldDocument mld = new MldReader().read(bytes);
+            List<DecodedTrack> decoded = new TrackDecoder().decodeAll(mld);
+            eq("melody major type " + target.name(), 1, mld.majorType);
+            eq("track count " + target.name(), target.legacy() ? 1 : 4, mld.trackCount);
+            eq("note attributes " + target.name(), target.legacy() ? 0 : 1, mld.noteExtraBytes);
+            eq("maximum parallel notes " + target.name(), Math.min(39, target.voices), decoded.get(0).noteCount);
+            yes("handset version " + target.name(), target.version.version.equals(mld.lastInfoText("vers")));
+            eq("flags " + target.name(), Math.max(0, target.extendedStatus()), mld.exstSize);
+            yes("exst presence " + target.name(),
+                    (target.extendedStatus() >= 0) == (mld.firstTopLevelChunk("exst") != null));
+            yes("handset controls timing " + target.name(), decoded.get(0).events.stream().anyMatch(event ->
+                    event instanceof SystemEvent && ((SystemEvent) event).timebase == target.timebase()));
+            switch (target) {
+                case P502:
+                    yes("three-voice arrangement preserves strong upper notes", decoded.get(0).events.stream()
+                            .filter(event -> event instanceof NoteEvent).allMatch(event -> ((NoteEvent) event).pitch >= 39));
+                    break;
+                case N502:
+                    yes("FM startup includes four tone records", decoded.get(0).events.stream().anyMatch(event ->
+                            event instanceof ReservedEvent && ((ReservedEvent) event).command == 0xF0
+                                    && ((ReservedEvent) event).bodyLength() == 41));
+                    break;
+                case N503:
+                    yes("NEC bend", hasMachineRecord(decoded, 0x11, 0xF1, 2, 32, 72));
+                    break;
+                case F503:
+                    yes("Fujitsu bend", hasMachineRecord(decoded, 0x21, 2, 3, 72)
+                            && hasMachineRecord(decoded, 0x21, 2, 4, 32));
+                    break;
+                case SO503:
+                    yes("Sony bend", hasMachineRecord(decoded, 0x31, 0xE0, 32)
+                            && hasMachineRecord(decoded, 0x31, 0xE8, 72));
+                    break;
+                case R692:
+                    yes("R692 bend", hasMachineRecord(decoded, 0x51, 3, 0, 72)
+                            && hasMachineRecord(decoded, 0x51, 4, 0, 32));
+                    break;
+                case N901:
+                case N902:
+                    yes("MFi 4 Yamaha startup", hasMachineRecord(decoded, 0x11, 1, 0xF3, 3, 8)
+                            && hasMachineRecord(decoded, 0x11, target == MelodyMldTarget.N902 ? 2 : 1, 0xF3, 0x0A, 1));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        Sequence large = new Sequence(Sequence.PPQ, 48);
+        Track longTrack = large.createTrack();
+        for (int index = 0; index < 3000; index++) {
+            addMidi(longTrack, 24 * index, ShortMessage.NOTE_ON, 60, 90);
+            addMidi(longTrack, 24 * index + 12, ShortMessage.NOTE_OFF, 60, 0);
+        }
+        byte[] fitted = new MidiMelodyEncoder(MelodyMldTarget.P502).encode(large, "Long score");
+        yes("old handset file meets its 5 KiB limit", fitted.length <= 5120 && fitted.length > 5100);
+        DecodedTrack fittedTrack = new TrackDecoder().decodeAll(new MldReader().read(fitted)).get(0);
+        yes("size reduction retains the beginning as a valid score",
+                fittedTrack.noteCount > 1000 && fittedTrack.noteCount < 3000);
+        for (int index = 3000; index < 26_000; index++) {
+            addMidi(longTrack, 24 * index, ShortMessage.NOTE_ON, 60, 90);
+            addMidi(longTrack, 24 * index + 12, ShortMessage.NOTE_OFF, 60, 0);
+        }
+        for (MelodyMldTarget target : new MelodyMldTarget[] {MelodyMldTarget.N905, MelodyMldTarget.P901}) {
+            byte[] expanded = new MidiMelodyEncoder(target).encode(large, "Long score");
+            yes("100 KiB handsets fit a longer score up to their own limit",
+                    expanded.length > 102_000 && expanded.length <= 102_400);
+            MldDocument document = new MldReader().read(expanded);
+            DecodedTrack melodyTrack = new TrackDecoder().decodeAll(document).get(0);
+            yes("100 KiB export retains the largest playable prefix",
+                    melodyTrack.noteCount > 25_000 && melodyTrack.noteCount < 26_000);
+            eq("unused melody tracks store only their end event", 4, document.tracks.get(1).copyPayload().length);
+            yes("pure melody output omits sample resources", document.firstTopLevelChunk("ainf") == null);
+        }
+        auditHandsetRange(MelodyMldTarget.P502, 0, 45, 107);
+        auditHandsetRange(MelodyMldTarget.N502, 14, 49, 84);
+        auditHandsetRange(MelodyMldTarget.N504, 0, 21, 114);
+        auditHandsetRange(MelodyMldTarget.P505, 0, 21, 119);
+
+        Sequence pools = new Sequence(Sequence.PPQ, 240);
+        Track mixed = pools.createTrack();
+        for (int key = 60; key < 77; key++) {
+            addMidi(mixed, 0, ShortMessage.NOTE_ON, key, 127);
+            addMidi(mixed, 240, ShortMessage.NOTE_OFF, key, 0);
+        }
+        for (int key = 40; key <= 52; key++) {
+            addMidi(mixed, 0, ShortMessage.NOTE_ON, 9, key, 127);
+            addMidi(mixed, 240, ShortMessage.NOTE_OFF, 9, key, 0);
+        }
+        for (MelodyMldTarget target : new MelodyMldTarget[] {MelodyMldTarget.N504, MelodyMldTarget.N505}) {
+            byte[] bytes = new MidiMelodyEncoder(target).encode(pools, "Drum pools");
+            List<DecodedTrack> decoded = new TrackDecoder().decodeAll(new MldReader().read(bytes));
+            eq("MA series FM budget", 16, decoded.get(0).noteCount);
+            eq("MA series independent drum budget", target == MelodyMldTarget.N504 ? 8 : 13,
+                    decoded.get(2).noteCount);
+        }
+
+        Sequence earlyDrums = new Sequence(Sequence.PPQ, 240);
+        Track parts = earlyDrums.createTrack();
+        addMidi(parts, 0, ShortMessage.NOTE_ON, 60, 100);
+        addMidi(parts, 0, ShortMessage.NOTE_ON, 9, 42, 90);
+        addMidi(parts, 0, ShortMessage.NOTE_ON, 9, 27, 80);
+        addMidi(parts, 0, ShortMessage.CONTROL_CHANGE, 1, 78);
+        addMidi(parts, 240, ShortMessage.NOTE_OFF, 60, 0);
+        addMidi(parts, 240, ShortMessage.NOTE_OFF, 9, 42, 0);
+        addMidi(parts, 240, ShortMessage.NOTE_OFF, 9, 27, 0);
+        byte[] fm = new MidiMelodyEncoder(MelodyMldTarget.N502).encode(earlyDrums, "Noise");
+        DecodedTrack noiseTrack = new TrackDecoder().decodeAll(new MldReader().read(fm)).get(0);
+        yes("MA-1 hi-hat uses its fixed noise lane and pitch", noiseTrack.events.stream().anyMatch(event ->
+                event instanceof NoteEvent && ((NoteEvent) event).status == 0xCF));
+        byte[] ma2 = new MidiMelodyEncoder(MelodyMldTarget.N503).encode(earlyDrums, "Drums");
+        List<DecodedTrack> ma2Tracks = new TrackDecoder().decodeAll(new MldReader().read(ma2));
+        List<Integer> status = new ArrayList<Integer>();
+        for (TrackEvent event : ma2Tracks.get(0).events) {
+            if (event instanceof NoteEvent) status.add(((NoteEvent) event).status);
+        }
+        yes("MA-2 gives each drum key its own lane and moves melody after the drums",
+                status.equals(Arrays.asList(0x8F, 0x07, 0x5B)));
+        yes("MA-2 modulation addresses the relocated melody lane", hasMachineRecord(ma2Tracks, 0x11, 0xF1, 0x81, 78));
+    }
+
+    private static void auditHandsetRange(MelodyMldTarget target, int program, int low, int high) throws Exception {
+        Sequence melody = new Sequence(Sequence.PPQ, 240);
+        Track track = melody.createTrack();
+        addMidi(track, 0, ShortMessage.PROGRAM_CHANGE, program, 0);
+        int tick = 0;
+        for (int key : new int[] {low - 1, low, high, high + 1}) {
+            addMidi(track, tick, ShortMessage.NOTE_ON, key, 126);
+            addMidi(track, tick + 120, ShortMessage.NOTE_OFF, key, 0);
+            tick += 240;
+        }
+        MidiMelodyEncoder encoder = new MidiMelodyEncoder(target);
+        MidiPlan plan = new MldCompiler().compile(encoder.encode(melody, "Range")).getMidiPlan();
+        eq("only in-range notes are written for " + target.name(), 2, plan.notes.size());
+        eq("lowest key is preserved", low, plan.notes.get(0).midiNote);
+        eq("highest key is preserved", high, plan.notes.get(1).midiNote);
+        eqLong("omitting a note preserves timing", MidiPlan.MIDI_PPQ, plan.notes.get(0).midiStartTick);
+    }
+
+    private static boolean hasMachineRecord(List<DecodedTrack> tracks, int... values) {
+        byte[] payload = new byte[values.length];
+        for (int index = 0; index < values.length; index++) payload[index] = (byte) values[index];
+        return tracks.get(0).events.stream().anyMatch(event -> event instanceof MachineDependentEvent
+                && Arrays.equals(((MachineDependentEvent) event).copyPayload(), payload));
     }
 
     private static void auditSampleConversions() throws Exception {

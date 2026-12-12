@@ -2,6 +2,7 @@ package main;
 
 import java.awt.EventQueue;
 
+import javax.swing.PopupFactory;
 import javax.swing.UIManager;
 
 public final class SwingPlayer {
@@ -12,7 +13,10 @@ public final class SwingPlayer {
         final String[] launchArgs = args == null ? new String[0] : args.clone();
         installLookAndFeel();
         // 在 Swing 的畫面執行緒建立視窗，確保後續操作與畫面更新依序進行。
-        EventQueue.invokeLater(() -> new SwingPlayerController(launchArgs).show());
+        EventQueue.invokeLater(() -> {
+            PopupFactory.setSharedInstance(new SwingToolTipPopupFactory());
+            new SwingPlayerController(launchArgs).show();
+        });
     }
 
     private static void installLookAndFeel() {
