@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.TreeSet;
 
 import mld.semantic.LoopModel;
-import mld.semantic.NativeLoopRuntime;
+import mld.semantic.NativeProgram;
 import mld.semantic.TimingModel;
 
 /** Pure shared-transport policy in microseconds for MIDI and PCM participants. */
@@ -22,8 +22,7 @@ final class TransportTimeline {
     final int totalPasses;
     private final LoopPlayhead playhead;
     private final LoopModel loop;
-    private volatile NativeLoopRuntime.Cycle observedNativeCycle;
-    private volatile long observedNativeCycleNumber = 2L;
+    private final NativeLoopClock loopClock;
 
     private TransportTimeline(
             boolean infinite,
@@ -34,8 +33,7 @@ final class TransportTimeline {
             long baseDurationMicros,
             long totalDurationMicros,
             int totalPasses,
-            TimingModel timing,
-            LoopModel loop) {
+            NativeProgram program) {
         this.infinite = infinite;
         this.hasLoopRegion = hasLoopRegion;
         this.nativeLoop = nativeLoop;
@@ -45,9 +43,10 @@ final class TransportTimeline {
         this.baseDurationMicros = Math.max(1L, baseDurationMicros);
         this.totalDurationMicros = infinite ? Long.MAX_VALUE : Math.max(1L, totalDurationMicros);
         this.totalPasses = totalPasses;
-        this.loop = loop;
-        playhead = loop != null && timing != null && loop.hasNativeLoops()
-                ? new LoopPlayhead(timing, loop, nativeLoop ? this.loopEndMicros : this.baseDurationMicros) : null;
+        loop = program == null ? null : program.loop;
+        loopClock = nativeLoop ? new NativeLoopClock(program) : null;
+        playhead = loop != null && loop.hasNativeLoops()
+                ? new LoopPlayhead(program.timing, loop, nativeLoop ? this.loopEndMicros : this.baseDurationMicros) : null;
     }
 
     static TransportTimeline from(PlaybackContent content, int requestedLoopCount) {
@@ -71,8 +70,7 @@ final class TransportTimeline {
                     Math.max(baseDuration, end),
                     Long.MAX_VALUE,
                     -1,
-                    timing,
-                    loop);
+                    content.program);
         }
 
         if (requestedLoopCount < 0) {
@@ -85,8 +83,7 @@ final class TransportTimeline {
                     baseDuration,
                     Long.MAX_VALUE,
                     -1,
-                    timing,
-                    loop);
+                    content.program);
         }
         if (requestedLoopCount > 0) {
             int passes = requestedLoopCount + 1;
@@ -103,8 +100,7 @@ final class TransportTimeline {
                     baseDuration,
                     total,
                     passes,
-                    timing,
-                    loop);
+                    content.program);
         }
         return new TransportTimeline(
                 false,
@@ -115,8 +111,7 @@ final class TransportTimeline {
                 baseDuration,
                 baseDuration,
                 1,
-                timing,
-                loop);
+                content.program);
     }
 
     long midiPositionMicros(long transportMicros) {
@@ -127,24 +122,9 @@ final class TransportTimeline {
     long pollSleepMillis(long transportMicros, long defaultMillis) {
         if (!hasLoopRegion || defaultMillis <= 1L) return Math.max(1L, defaultMillis);
         long position = Math.max(0L, transportMicros);
-        long nextBoundary;
-        if (nativeLoop) {
-            NativeLoopRuntime.Cycle cycle = observedNativeCycle;
-            if (cycle != null && position >= cycle.transportStartMicros
-                    && position < cycle.transportEndMicros) {
-                nextBoundary = cycle.transportEndMicros;
-            } else {
-                long pass = position < loopStartMicros
-                        ? -1L : (position - loopStartMicros) / loopBodyMicros;
-                nextBoundary = pass < 0L
-                        ? loopStartMicros
-                        : safeAdd(loopStartMicros, safeMultiply(pass + 1L, loopBodyMicros));
-            }
-        } else {
-            long pass = position / baseDurationMicros;
-            nextBoundary = safeMultiply(pass + 1L, baseDurationMicros);
-        }
-        long remainingMicros = Math.max(0L, nextBoundary - position);
+        long remainingMicros = nativeLoop
+                ? loopClock.microsUntilBoundary(position)
+                : baseDurationMicros - position % baseDurationMicros;
         long boundaryMillis = Math.max(1L, (remainingMicros + 999L) / 1000L);
         return Math.max(1L, Math.min(defaultMillis, boundaryMillis));
     }
@@ -212,20 +192,6 @@ final class TransportTimeline {
         return !infinite && transportMicros >= totalDurationMicros;
     }
 
-    void observeNativeCycle(NativeLoopRuntime.Cycle cycle) {
-        if (!nativeLoop || cycle == null) return;
-        NativeLoopRuntime.Cycle previous = observedNativeCycle;
-        if (previous == null || cycle.transportStartMicros > previous.transportStartMicros) {
-            observedNativeCycleNumber++;
-        }
-        observedNativeCycle = cycle;
-    }
-
-    void resetNativeCycle() {
-        observedNativeCycle = null;
-        observedNativeCycleNumber = 2L;
-    }
-
     String describeLoop() {
         if (!hasLoopRegion) return "once";
         if (infinite) return "infinite";
@@ -234,17 +200,7 @@ final class TransportTimeline {
 
     private long sourcePositionMicros(long position) {
         if (!hasLoopRegion) return position;
-        if (nativeLoop) {
-            if (position < loopStartMicros) return position;
-            NativeLoopRuntime.Cycle cycle = observedNativeCycle;
-            if (cycle != null && position >= cycle.transportStartMicros
-                    && position < cycle.transportEndMicros) {
-                long duration = Math.max(1L, cycle.transportEndMicros - cycle.transportStartMicros);
-                long phase = position - cycle.transportStartMicros;
-                return loopStartMicros + (phase * loopBodyMicros) / duration;
-            }
-            return loopStartMicros + ((position - loopStartMicros) % loopBodyMicros);
-        }
+        if (nativeLoop) return loopClock.firstPassMicros(position);
         if (!infinite && position >= totalDurationMicros) return -1L;
         return position % baseDurationMicros;
     }
@@ -253,14 +209,7 @@ final class TransportTimeline {
         if (!hasLoopRegion) return "play";
         if (nativeLoop) {
             if (position < loopStartMicros && !finalFrame) return "intro";
-            NativeLoopRuntime.Cycle cycle = observedNativeCycle;
-            if (cycle != null && position >= cycle.transportStartMicros
-                    && position < cycle.transportEndMicros) {
-                return "loop " + Math.min(Integer.MAX_VALUE, observedNativeCycleNumber) + "/inf";
-            }
-            long relative = Math.max(0L, position - loopStartMicros);
-            long pass = (relative / loopBodyMicros) + 1L;
-            return "loop " + Math.min(Integer.MAX_VALUE, pass) + "/inf";
+            return "loop " + Math.min(Integer.MAX_VALUE, loopClock.passAt(position)) + "/inf";
         }
         int pass = (int) Math.min(Integer.MAX_VALUE, position / baseDurationMicros) + 1;
         if (!infinite) pass = Math.min(pass, Math.max(1, totalPasses));
@@ -271,10 +220,5 @@ final class TransportTimeline {
         if (left == 0L || right == 0L) return 0L;
         if (left > Long.MAX_VALUE / right) return Long.MAX_VALUE;
         return left * right;
-    }
-
-    private static long safeAdd(long left, long right) {
-        if (right > 0L && left > Long.MAX_VALUE - right) return Long.MAX_VALUE;
-        return left + right;
     }
 }

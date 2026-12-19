@@ -47,6 +47,7 @@ public final class PlaybackTransportAudit {
         auditFiniteNativeLoopTimeline();
         auditInfiniteNativeLoopTimeline();
         auditNativeLoopProgressRewinds();
+        auditChangingLoopTempo();
         auditNestedLoopPlayhead();
         auditWholeProgramRepeatTimeline();
         auditPcmLoopFrameMapping();
@@ -291,6 +292,67 @@ public final class PlaybackTransportAudit {
                         infinite.progress(infinite.loopEndMicros, false).fraction));
         eqLong("infinite DD right edge stays inside the seek range",
                 infinite.loopEndMicros - 1L, infinite.seekTargetMicros(1.0));
+    }
+
+    private static void auditChangingLoopTempo() {
+        for (int delta : new int[] {0, 32, -32, 1, -1}) {
+            for (int tick : new int[] {10, 15, 20}) {
+                checkLoopClock("delta=" + delta + " at " + tick, system(1, tick, 0xBC, 64 + delta));
+            }
+        }
+        checkLoopClock("timebase change", new SystemEvent(0, 1, 0, 15, 0xCE, 137, "tempo", -1, 960));
+
+        // A slower finite pass must not seek into the outro before the last tick expires.
+        List<TrackEvent> events = new ArrayList<>();
+        events.add(system(0, 10, 0xDD, 0));
+        events.add(system(1, 15, 0xBC, 0));
+        events.add(system(2, 20, 0xDD, 5));
+        events.add(system(3, 30, 0xB3, 0));
+        NativeProgram program = compile(events, 30);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        TransportTimeline timeline = TransportTimeline.from(content, 0);
+        long end = program.timing.rawTickToMicros(30);
+        double beforeEnd = timeline.progress(end - 1, false).fraction;
+        eqBool("last microsecond belongs to the loop", true, timeline.seekTargetMicros(beforeEnd) < end);
+    }
+
+    private static void checkLoopClock(String name, SystemEvent change) {
+        List<TrackEvent> events = new ArrayList<>();
+        events.add(system(0, 10, 0xDD, 0));
+        events.add(change);
+        events.add(system(2, 20, 0xDD, 1));
+        NativeProgram program = compile(events, 20);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        TransportTimeline timeline = TransportTimeline.from(content, 0);
+        NativeLoopRuntime runtime = program.nativeLoop.openRuntime();
+
+        // Read timestamps from the actual executor, including both precompiled passes.
+        long[][] times = new long[11][11];
+        for (int pass = 1; pass <= 10; pass++) {
+            NativeLoopRuntime.Cycle cycle = pass <= 2 ? null : runtime.nextCycle();
+            for (int offset = 0; offset <= 10; offset++) {
+                times[pass][offset] = cycle == null
+                        ? program.timing.rawTickToMicros(pass * 10 + offset)
+                        : cycle.transportMicrosAtRawTick(cycle.rawStartTick + offset);
+            }
+        }
+
+        // Include a forward jump past the tempo clamps and a backward seek.
+        for (int pass : new int[] {1, 2, 3, 6, 10, 2, 1}) {
+            for (int offset = 0; offset < 10; offset++) {
+                long now = times[pass][offset];
+                long expected = times[1][offset];
+                String label = name + " pass=" + pass + " offset=" + offset;
+                PlaybackMonitor.Progress progress = timeline.progress(now, false);
+                eqLong(label + " cursor", expected, progress.position);
+                eqLong(label + " seek", expected, timeline.seekTargetMicros(progress.fraction));
+                eqBool(label + " pass number", true, progress.label.equals("loop " + pass + "/inf"));
+
+                long beforeNext = timeline.progress(times[pass][offset + 1] - 1, false).position;
+                eqBool(label + " stays within tick", true, beforeNext >= expected && beforeNext < times[1][offset + 1]);
+            }
+            eqLong(name + " poll before rewind", 1L, timeline.pollSleepMillis(times[pass][10] - 1, 10L));
+        }
     }
 
     private static void auditWholeProgramRepeatTimeline() throws Exception {

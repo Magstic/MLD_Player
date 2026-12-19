@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import mld.decode.SystemEvent;
 import mld.decode.TrackEvent;
 import mld.format.MldDocument;
 
@@ -37,6 +38,18 @@ public final class NativeLoopPlan {
 
     public long initialEndMicros() {
         return initialEndMicros;
+    }
+
+    /** Replay just the clock changes, without advancing any voices or samples. */
+    public TimingModel nextCycleTiming(TimingModel previous) {
+        TimingModel.Point inherited = previous.points.get(previous.points.size() - 1);
+        TimingState timing = new TimingState(inherited, loop.infiniteRegion.parserCycleStartRawTick);
+        for (TrackEvent event : repeatEvents) {
+            if (event instanceof SystemEvent) {
+                timing.apply((SystemEvent) event);
+            }
+        }
+        return timing.snapshot();
     }
 
     public NativeLoopRuntime openRuntime() {

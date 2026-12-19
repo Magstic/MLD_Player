@@ -17,6 +17,12 @@ final class TimingState {
         points.add(new TimingModel.Point(0, timebase, tempo, true));
     }
 
+    TimingState(TimingModel.Point inherited, int cycleStartRawTick) {
+        timebase = inherited.timebase;
+        tempo = inherited.tempo;
+        beginCycle(cycleStartRawTick);
+    }
+
     void beginCycle(int rawTick) {
         // Keep the tempo reached in the previous cycle, but restart the local clock.
         origin = rawTick;

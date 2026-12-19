@@ -43,12 +43,23 @@ public final class LoopModel {
      */
     public int sourceRawTickAt(int executedRawTick) {
         int tick = Math.max(0, executedRawTick);
-        long offset = 0L;
-        for (Rewind rewind : rewinds) {
-            if (rewind.executedRawTick > tick) break;
-            offset = (long) rewind.sourceRawTick - rewind.executedRawTick;
+        // Rewinds are recorded in execution order. At the boundary the new offset already applies.
+        int low = 0;
+        int high = rewinds.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            if (rewinds.get(mid).executedRawTick <= tick) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
         }
-        long mapped = tick + offset;
+
+        long mapped = tick;
+        if (low > 0) {
+            Rewind latest = rewinds.get(low - 1);
+            mapped = latest.sourceRawTick + (long) (tick - latest.executedRawTick);
+        }
         if (mapped <= 0L) return 0;
         if (sourceEndRawTick > 0 && mapped >= sourceEndRawTick) return sourceEndRawTick;
         return mapped > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) mapped;

@@ -70,11 +70,17 @@ final class LoopPlayhead {
         int sourceTick = loop.sourceRawTickAt(tick);
         long start = displayAtTick(sourceTick);
         if (tick == Integer.MAX_VALUE || sourceTick == Integer.MAX_VALUE) return start;
-        long withinTick = executedMicros - timing.rawTickToMicros(tick);
-        if (withinTick == 0) return start;
-        long tickDuration = timing.rawTickToMicros(tick + 1) - timing.rawTickToMicros(tick);
-        return start + Math.round((displayAtTick(sourceTick + 1) - start)
-                * ((double) withinTick / Math.max(1L, tickDuration)));
+        return mapWithinTick(timing, tick, executedMicros, start, displayAtTick(sourceTick + 1));
+    }
+
+    static long mapWithinTick(TimingModel clock, int tick, long micros, long targetStart, long targetEnd) {
+        long start = clock.rawTickToMicros(tick);
+        long elapsed = micros - start;
+        if (elapsed == 0) return targetStart;
+
+        // Both ticks are half-open. Truncate so the last microsecond cannot reach the next tick.
+        long duration = clock.rawTickToMicros(tick + 1) - start;
+        return targetStart + elapsed * (targetEnd - targetStart) / duration;
     }
 
     private static final class Span {

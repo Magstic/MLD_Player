@@ -22,6 +22,7 @@ public final class SystemEventSemanticsAudit {
         auditSystemEnvelopeFraming();
         auditDfTerminatesTrackDecode();
         auditTempoControls();
+        auditTickBoundaries();
         auditMasterVolumeForms();
         auditGlobalStopGate();
         auditSessionResetValueGate();
@@ -36,6 +37,7 @@ public final class SystemEventSemanticsAudit {
         auditLoopStartOverwrite();
         auditSequentialLoopSlots();
         auditNestedLoopSlots();
+        auditNestedRewindPositions();
         auditCrossTrackLoopBookmark();
         auditCrossingLoopSlots();
         auditLoopNoOpForms();
@@ -136,6 +138,26 @@ public final class SystemEventSemanticsAudit {
         List<TrackEvent> reservedCx = new ArrayList<TrackEvent>();
         reservedCx.add(system(0, 0, 0, 0, 0xC7, 200));
         assertPoint("C7 ignored", compile(reservedCx, 48), 0, 0, 48, 125);
+    }
+
+    private static void auditTickBoundaries() {
+        List<TrackEvent> events = new ArrayList<>();
+        int tick = 0;
+        for (int command = 0xC0; command <= 0xCE; command++) {
+            if (command == 0xC7) continue;
+            for (int tempo : new int[] {20, 97, 125, 255}) {
+                tick += 7;
+                events.add(system(0, events.size(), 7, tick, command, tempo));
+            }
+        }
+
+        TimingModel timing = compile(events, tick + 7).program.timing;
+        for (int t = 0; t < tick + 7; t++) {
+            long start = timing.rawTickToMicros(t);
+            long end = timing.rawTickToMicros(t + 1);
+            eq("first microsecond of tick " + t, t, timing.microsToRawTick(start));
+            eq("last microsecond of tick " + t, t, timing.microsToRawTick(end - 1));
+        }
     }
 
     private static void assertPoint(
@@ -394,6 +416,29 @@ public final class SystemEventSemanticsAudit {
         eqInts("nested DD body/suffix ticks",
                 new int[] {30, 50, 90, 110, 140}, unmappedTicks(result, 0xB3));
         eq("nested DD suffix end", 140, result.program.linearEndRawTick);
+    }
+
+    private static void auditNestedRewindPositions() {
+        // Each slot repeats the same ten ticks three times, including all inner slots.
+        int passes = 1;
+        for (int depth = 1; depth <= 4; depth++) {
+            List<TrackEvent> events = new ArrayList<>();
+            for (int slot = 0; slot < depth; slot++) {
+                events.add(system(0, events.size(), slot == 0 ? 10 : 0, 10, 0xDD, slot << 6));
+            }
+            for (int slot = depth - 1; slot >= 0; slot--) {
+                int delta = slot == depth - 1 ? 10 : 0;
+                events.add(system(0, events.size(), delta, 20, 0xDD, (slot << 6) | 0x09));
+            }
+            events.add(system(0, events.size(), 10, 30, 0xB3, 0));
+            LoopModel loop = compile(events, 30).program.loop;
+            passes *= 3;
+            eq("rewinds at depth " + depth, passes - 1, loop.rewinds.size());
+            for (int i = 0; i < passes * 10; i++) {
+                eq("source at depth " + depth + " offset " + i, 10 + i % 10, loop.sourceRawTickAt(10 + i));
+            }
+            eq("return to suffix at depth " + depth, 20, loop.sourceRawTickAt(10 + passes * 10));
+        }
     }
 
     private static void auditCrossTrackLoopBookmark() {

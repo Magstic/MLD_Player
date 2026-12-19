@@ -136,7 +136,6 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         linearPass = 0L;
         if (timeline.nativeLoop) {
             resetNativeRuntime();
-            timeline.resetNativeCycle();
         }
         while (true) {
             Scheduled scheduled = nextScheduled();
@@ -175,7 +174,6 @@ final class MidiPlaybackParticipant implements AutoCloseable {
 
     private void loadNextNativeCycle() {
         NativeLoopRuntime.Cycle cycle = nativeRuntime.nextCycle();
-        timeline.observeNativeCycle(cycle);
         events = liveProjector.project(cycle);
         if (events.isEmpty()) {
             // Wait for the silent cycle to end before projecting another.
