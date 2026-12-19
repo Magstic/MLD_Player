@@ -20,7 +20,6 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ExecutionException;
 import java.util.prefs.Preferences;
 
 import javax.swing.AbstractAction;
@@ -39,12 +38,10 @@ import javax.swing.JPanel;
 import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.KeyStroke;
-import javax.swing.SwingWorker;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
 import playback.MidiOutput;
 import playback.MidiOutput.Backend;
-import playback.MidiOutputCatalog;
 
 final class SoundSettingsDialog extends JDialog {
     private static final long serialVersionUID = 1L;
@@ -60,10 +57,8 @@ final class SoundSettingsDialog extends JDialog {
     private final JLabel emptyList = new JLabel("No SoundFonts", JLabel.CENTER);
     private final CardLayout fontCards = new CardLayout();
     private final JPanel fontContent = new JPanel(fontCards);
-    private final JPanel details = new JPanel(new BorderLayout());
     private final JPanel soundFonts = new JPanel(new BorderLayout(0, 8));
     private final JPanel soundFontActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
-    private final JButton configure = new JButton("Open VirtualMIDISynth Configurator");
     private final JButton remove = new JButton("Remove");
     private final JButton apply = new JButton("Apply");
     private MidiOutput output; // 已套用的設定。
@@ -78,11 +73,10 @@ final class SoundSettingsDialog extends JDialog {
         JPanel root = new JPanel(new BorderLayout(0, 18));
         root.setBorder(BorderFactory.createEmptyBorder(18, 18, 16, 18));
         JPanel middle = new JPanel(new BorderLayout(0, 16));
-        JPanel backends = new JPanel(new GridLayout(1, 3, 8, 0));
+        JPanel backends = new JPanel(new GridLayout(1, 2, 8, 0));
         ButtonGroup backendGroup = new ButtonGroup();
         addBackend(backends, backendGroup, Backend.JAVA_SYNTH, "System GM");
         addBackend(backends, backendGroup, Backend.FLUIDSYNTH, "FluidSynth");
-        addBackend(backends, backendGroup, Backend.MIDI_DEVICE, "VirtualMIDISynth");
         Dimension backendSize = backends.getPreferredSize();
         int selectorWidth = Math.max(420, backendSize.width);
         backends.setPreferredSize(new Dimension(selectorWidth, backendSize.height));
@@ -92,7 +86,7 @@ final class SoundSettingsDialog extends JDialog {
         selector.add(outputLabel, BorderLayout.NORTH);
         selector.add(backends, BorderLayout.CENTER);
         middle.add(selector, BorderLayout.NORTH);
-        middle.add(details, BorderLayout.CENTER);
+        middle.add(soundFonts, BorderLayout.CENTER);
         root.add(middle, BorderLayout.CENTER);
 
         JButton add = new JButton("Add");
@@ -118,7 +112,6 @@ final class SoundSettingsDialog extends JDialog {
         fontContent.add(scroll, "list");
         soundFonts.add(fontContent, BorderLayout.CENTER);
         fontList.addListSelectionListener(event -> refreshFontActions());
-        configure.addActionListener(event -> openConfigurator());
 
         apply.addActionListener(event -> applySelection());
         JPanel footer = new JPanel(new BorderLayout());
@@ -187,14 +180,8 @@ final class SoundSettingsDialog extends JDialog {
 
     private void showBackend(Backend backend) {
         selectedBackend = backend;
-        details.removeAll();
+        soundFonts.setVisible(backend == Backend.FLUIDSYNTH);
         soundFontActions.setVisible(backend == Backend.FLUIDSYNTH);
-        details.setVisible(backend == Backend.FLUIDSYNTH || backend == Backend.MIDI_DEVICE);
-        if (backend == Backend.FLUIDSYNTH) {
-            details.add(soundFonts, BorderLayout.CENTER);
-        } else if (backend == Backend.MIDI_DEVICE) {
-            details.add(configure, BorderLayout.LINE_START);
-        }
         refreshFontActions();
         pack();
     }
@@ -230,23 +217,18 @@ final class SoundSettingsDialog extends JDialog {
     }
 
     private MidiOutput initialOutput() {
+        MidiOutput system = outputs.get(Backend.JAVA_SYNTH);
+        MidiOutput fluid = outputs.get(Backend.FLUIDSYNTH);
         String saved = settings.get(SELECTED_BACKEND, Backend.JAVA_SYNTH.name());
-        for (MidiOutput available : outputs.values()) {
-            if (available.backend().name().equals(saved)) {
-                if (available.backend() != Backend.FLUIDSYNTH) {
-                    return available;
-                }
-                if (fontList.getSelectedValue() != null) {
-                    try {
-                        return available.withSoundFont(fontList.getSelectedValue());
-                    } catch (IllegalArgumentException ignored) {
-                        // 音色庫可能已變更，改用其他可用的合成器。
-                    }
-                }
+        if (system != null && !Backend.FLUIDSYNTH.name().equals(saved)) return system;
+        if (fluid != null && fontList.getSelectedValue() != null) {
+            try {
+                return fluid.withSoundFont(fontList.getSelectedValue());
+            } catch (IllegalArgumentException ignored) {
+                // 音色庫可能已變更，改用系統合成器。
             }
         }
-        return outputs.containsKey(Backend.JAVA_SYNTH)
-                ? outputs.get(Backend.JAVA_SYNTH) : outputs.get(Backend.MIDI_DEVICE);
+        return system;
     }
 
     private static Path existingPath(String value) {
@@ -335,28 +317,4 @@ final class SoundSettingsDialog extends JDialog {
         setVisible(false);
     }
 
-    // 開啟設定程式期間停用按鈕，避免重複啟動。
-    private void openConfigurator() {
-        configure.setEnabled(false);
-        new SwingWorker<Void, Void>() {
-            @Override
-            protected Void doInBackground() throws Exception {
-                MidiOutputCatalog.openVirtualMidiSynthConfigurator();
-                return null;
-            }
-
-            @Override
-            protected void done() {
-                configure.setEnabled(true);
-                try {
-                    get();
-                } catch (InterruptedException error) {
-                    Thread.currentThread().interrupt();
-                } catch (ExecutionException error) {
-                    JOptionPane.showMessageDialog(SoundSettingsDialog.this, error.getCause().getMessage(),
-                            "VirtualMIDISynth", JOptionPane.ERROR_MESSAGE);
-                }
-            }
-        }.execute();
-    }
 }

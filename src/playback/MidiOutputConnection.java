@@ -14,20 +14,15 @@ abstract class MidiOutputConnection implements AutoCloseable {
 
     static MidiOutputConnection open(MidiOutput requested, PlaybackContent content,
             BooleanSupplier stopRequested) throws MidiUnavailableException, InterruptedException {
-        MidiOutput output = requested == null ? MidiOutputCatalog.preferredAutomaticOutput() : requested;
-        if (output.backend == MidiOutput.Backend.FLUIDSYNTH) {
-            return FluidSynthBackend.openReceiver(output, content, stopRequested);
+        if (requested != null && requested.backend == MidiOutput.Backend.FLUIDSYNTH) {
+            return FluidSynthBackend.openReceiver(requested, content, stopRequested);
         }
-        if (output.backend == MidiOutput.Backend.MIDI_DEVICE) {
-            MidiDevice device = MidiOutputCatalog.findReceiverDevice(output.deviceNameFragment);
-            if (device != null) {
-                try {
-                    return openDevice(device);
-                } catch (MidiUnavailableException e) {
-                    if (requested != null) throw e;
-                }
-            } else if (requested != null) {
-                throw new MidiUnavailableException(output.displayName + " is unavailable.");
+        MidiDevice device = requested == null ? MidiOutputCatalog.configuredDevice() : null;
+        if (device != null) {
+            try {
+                return openDevice(device);
+            } catch (MidiUnavailableException ignored) {
+                // The preferred device is busy. Use the Java synthesizer.
             }
         }
         return openDevice(MidiSystem.getSynthesizer());

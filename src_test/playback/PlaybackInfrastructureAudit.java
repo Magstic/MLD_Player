@@ -39,6 +39,10 @@ public final class PlaybackInfrastructureAudit {
             runFakeFluidSynth(args);
             return;
         }
+        if (MidiOutputCatalog.matchesDeviceName("Studio", "Studio Port")
+                || !MidiOutputCatalog.matchesDeviceName("studio port", "Studio Port")) {
+            throw new AssertionError("MIDI output requires a complete device name, ignoring case");
+        }
         auditMasterVolumeScaling();
         auditPcmMasterVolumeScaling();
         auditFluidSynthProtocol();
@@ -188,7 +192,7 @@ public final class PlaybackInfrastructureAudit {
             }
             Files.write(soundFont, new byte[0]);
             MidiOutput output = new MidiOutput(
-                    "test", MidiOutput.Backend.FLUIDSYNTH, null, launcher.toString(), soundFont);
+                    "test", MidiOutput.Backend.FLUIDSYNTH, launcher.toString(), soundFont);
             playback = new FutureTask<Void>(() -> {
                 PlaybackContent content = score(1);
                 MasterVolume master = new MasterVolume(64);

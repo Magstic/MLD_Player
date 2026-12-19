@@ -7,25 +7,21 @@ import java.nio.file.Path;
 public final class MidiOutput {
     public enum Backend {
         JAVA_SYNTH,
-        MIDI_DEVICE,
         FLUIDSYNTH
     }
 
     final String displayName;
     final Backend backend;
-    final String deviceNameFragment;
     final String command;
     final Path soundFont;
 
     MidiOutput(
             String displayName,
             Backend backend,
-            String deviceNameFragment,
             String command,
             Path soundFont) {
         this.displayName = displayName;
         this.backend = backend;
-        this.deviceNameFragment = deviceNameFragment;
         this.command = command;
         this.soundFont = soundFont;
     }
@@ -52,7 +48,6 @@ public final class MidiOutput {
         return new MidiOutput(
                 "FluidSynth - " + normalized.getFileName(),
                 backend,
-                null,
                 command,
                 normalized);
     }

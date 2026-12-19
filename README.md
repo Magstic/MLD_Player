@@ -29,7 +29,7 @@ However, the wide range of available SF2 SoundFonts can still provide many diffe
 
 ## Play
 
-Java 8, and Double-click the JAR!
+Java 8, and Open GUI of Double-click the JAR!
 
 
 ### CLI
@@ -44,8 +44,7 @@ java -jar mld-player.jar <file.mld> --loop [n|infinite]  repeat the completed tr
 ### SoundFonts
 
 This software supports customizing SF2 using:
-- [VirtualMIDISynth](https://coolsoft.altervista.org/en/virtualmidisynth)（Win）
-- [FluidSynth](https://www.fluidsynth.org/)（Linux / Mac）
+- [FluidSynth](https://www.fluidsynth.org/)（Win / Linux / Mac）
 
 ---
 

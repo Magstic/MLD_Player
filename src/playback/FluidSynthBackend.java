@@ -34,7 +34,7 @@ final class FluidSynthBackend {
         String displayName = soundFont == null
                 ? "FluidSynth..."
                 : "FluidSynth - " + soundFont.getFileName();
-        return new MidiOutput(displayName, MidiOutput.Backend.FLUIDSYNTH, null, command, soundFont);
+        return new MidiOutput(displayName, MidiOutput.Backend.FLUIDSYNTH, command, soundFont);
     }
 
     static MidiOutputConnection openReceiver(MidiOutput output, PlaybackContent content, BooleanSupplier stopRequested)
