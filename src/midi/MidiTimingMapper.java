@@ -9,7 +9,7 @@ import mld.semantic.TimingModel;
 /**
  * Host PPQ projection of native raw-tick timing.
  */
-public final class MidiTimingMapper {
+final class MidiTimingMapper {
     private final TimingModel timing;
     private final List<MidiPlan.TempoPoint> points;
 
@@ -28,7 +28,7 @@ public final class MidiTimingMapper {
     }
 
     /** A mix step can fall between native ticks, or after a tempo change within the ramp. */
-    public static long controlMicros(TimingModel timing, List<MidiPlan.TempoPoint> points,
+    static long controlMicros(TimingModel timing, List<MidiPlan.TempoPoint> points,
             MidiPlan.MappedControlEvent control) {
         if (!MidiLiveMixChaser.isSmoothable(control)) return timing.rawTickToMicros(control.rawTick);
         int index = timing.pointIndexAt(control.rawTick);

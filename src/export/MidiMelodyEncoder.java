@@ -333,21 +333,13 @@ final class MidiMelodyEncoder {
         boolean fixedAllocation = target.sound == MelodyMldTarget.Sound.MA2;
         for (Note note : notes) {
             boolean pcm = isPcmDrum(note);
-            Note retrigger = null;
             int voices = 1;
             int partVoices = 1;
             active.removeIf(sounding -> sounding.end <= note.tick);
             for (Note sounding : active) {
-                if (sounding.channel == note.channel) {
-                    if (sounding.key == note.key) {
-                        retrigger = sounding;
-                        continue;
-                    }
-                    partVoices++;
-                }
+                if (sounding.channel == note.channel) partVoices++;
                 if (pcm == isPcmDrum(sounding)) voices++;
             }
-            if (retrigger != null && retrigger.tick == note.tick) continue;
             int lane = note.channel.lane;
             int extra = note.channel.drums ? (drumKeys.contains(note.key) ? 0 : 1)
                     : Math.max(0, partVoices - peaks[lane]);
@@ -366,10 +358,6 @@ final class MidiMelodyEncoder {
                 reservedVoices += extra;
                 if (note.channel.drums) drumKeys.add(note.key);
                 else peaks[lane] = Math.max(peaks[lane], partVoices);
-            }
-            if (retrigger != null) {
-                retrigger.end = note.tick;
-                active.remove(retrigger);
             }
             active.add(note);
             accepted.add(note);
@@ -508,52 +496,53 @@ final class MidiMelodyEncoder {
 
     private void startNote(Channel channel, int tick, int key, int velocity) {
         if (outsideHandsetRange(key, channel.drums)) return;
-        Note previous = channel.notes[key];
-        int pendingReleases = 1;
-        if (previous != null) {
-            // Keep matching the releases for earlier MIDI attacks after the MFi note retriggers.
-            pendingReleases += previous.pendingReleases;
-            if (previous.tick == tick) {
-                previous.pendingReleases = pendingReleases;
-                return;
-            }
-            finishNote(channel, key, tick);
+
+        Note previous = channel.lastNotes[key];
+        // One attack per key and MFi tick, even if a release rounded to the same tick.
+        if (previous != null && previous.tick == tick) {
+            previous.end = 0;
+            previous.pendingReleases++;
+            return;
         }
-        channel.notes[key] = new Note(channel, tick, order, key, velocity, pendingReleases);
+
+        Note note = new Note(channel, tick, order, key, velocity);
+        if (previous != null && previous.end == 0) {
+            // Earlier MIDI releases must not cut off the new attack.
+            note.pendingReleases += previous.pendingReleases;
+            previous.finish(tick);
+        }
+        channel.lastNotes[key] = note;
+        notes.add(note);
     }
 
     private boolean outsideHandsetRange(int key, boolean drums) {
         return (!target.legacy() || !drums) && (key < target.lowestKey(drums) || key > target.highestKey(drums));
     }
 
-    private void releaseKey(Channel channel, int tick, int key) {
-        Note note = channel.notes[key];
+    private static void releaseKey(Channel channel, int tick, int key) {
+        Note note = channel.lastNotes[key];
         if (note == null || note.pendingReleases == 0) {
             return;
         }
+
         note.pendingReleases--;
         if (note.pendingReleases == 0 && !channel.sustain) {
-            finishNote(channel, key, tick);
+            note.finish(tick);
         }
     }
 
-    private boolean releaseAll(Channel channel, int tick, boolean releasedOnly) {
+    private static boolean releaseAll(Channel channel, int tick, boolean releasedOnly) {
         boolean unfinished = false;
-        for (int key = 0; key < channel.notes.length; key++) {
-            Note note = channel.notes[key];
-            if (note != null && (!releasedOnly || note.pendingReleases == 0)) {
-                unfinished |= note.pendingReleases != 0;
-                finishNote(channel, key, tick);
-            }
+        for (Note note : channel.lastNotes) {
+            if (note == null || note.end != 0) continue;
+
+            boolean keyHeld = note.pendingReleases > 0;
+            if (releasedOnly && keyHeld) continue;
+
+            if (keyHeld) unfinished = true;
+            note.finish(tick);
         }
         return unfinished;
-    }
-
-    private void finishNote(Channel channel, int key, int end) {
-        Note note = channel.notes[key];
-        channel.notes[key] = null;
-        note.end = Math.max(note.tick + 1, end);
-        notes.add(note);
     }
 
     private Event emitNote(Note note, int lane, int key) {
@@ -629,7 +618,7 @@ final class MidiMelodyEncoder {
                 break;
             case 123:
                 if (channel.sustain) {
-                    for (Note note : channel.notes) {
+                    for (Note note : channel.lastNotes) {
                         if (note != null) {
                             note.pendingReleases = 0;
                         }
@@ -869,7 +858,7 @@ final class MidiMelodyEncoder {
     private static final class Channel {
         int lane;
         final boolean drums;
-        final Note[] notes = new Note[128];
+        final Note[] lastNotes = new Note[128];
         final List<Control> controls = new ArrayList<Control>();
         int program;
         int writtenProgram = -1;
@@ -906,17 +895,21 @@ final class MidiMelodyEncoder {
         final int key;
         final int velocity;
         final int program;
-        int end;
-        int pendingReleases;
+        int end; // Zero while sounding, including notes held by the pedal.
+        int pendingReleases = 1;
 
-        Note(Channel channel, int tick, int order, int key, int velocity, int pendingReleases) {
+        Note(Channel channel, int tick, int order, int key, int velocity) {
             this.channel = channel;
             this.tick = tick;
             this.order = order;
             this.key = key;
             this.velocity = velocity;
             this.program = channel.program;
-            this.pendingReleases = pendingReleases;
+        }
+
+        void finish(int tick) {
+            end = Math.max(this.tick + 1, tick);
+            pendingReleases = 0;
         }
     }
 

@@ -23,7 +23,9 @@ import audio.AudioRenderer;
 import audio.StereoPcm;
 import midi.MidiPlan;
 import midi.MidiProjector;
+import midi.MidiSequenceEncoder;
 import midi.StandardMidiFile;
+import midi.TimedMidiEvent;
 import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
 import mld.decode.NoteEvent;
@@ -62,6 +64,7 @@ public final class PlaybackTransportAudit {
         auditSessionResetTiming();
         auditLiveMixTiming();
         auditMixTempoChange();
+        auditMixPlaybackParity();
         auditLoopMixTiming();
         auditNativeInfiniteDirectRepeat();
         auditLateNativeLoopRebuildsCurrentState();
@@ -216,9 +219,8 @@ public final class PlaybackTransportAudit {
 
     private static void auditInfiniteNativeLoopTimeline() throws Exception {
         NativeProgram program = infiniteLoopProgram(false);
-        MidiPlan midi = new MidiProjector().project(program);
-        TransportTimeline timeline = TransportTimeline.from(
-                new PlaybackContent(midi, null, program), 0);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        TransportTimeline timeline = TransportTimeline.from(content, 0);
 
         eqBool("native infinite", true, timeline.infinite);
         List<Double> markers = timeline.loopMarkerFractions();
@@ -233,6 +235,19 @@ public final class PlaybackTransportAudit {
                 timeline.midiPositionMicros(timeline.loopStartMicros + halfLoop));
         eqLong("native infinite cycle pass 2", timeline.loopStartMicros + halfLoop,
                 timeline.midiPositionMicros(timeline.loopEndMicros + halfLoop));
+
+        RecordingReceiver receiver = new RecordingReceiver();
+        try (MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, receiver::sendBatch)) {
+            long now = program.nativeLoop.initialEndMicros();
+            participant.sync(now);
+            receiver.messages.clear();
+            for (int pass = 0; pass < 3; pass++) {
+                eqLong("silent loop advances once", timeline.loopBodyMicros, participant.microsUntilNextEvent(now));
+                now += timeline.loopBodyMicros;
+                participant.sync(now);
+            }
+            eq("silent cycles send no messages", 0, receiver.messages.size());
+        }
     }
 
     private static void auditNativeLoopProgressRewinds() throws Exception {
@@ -606,6 +621,56 @@ public final class PlaybackTransportAudit {
             eq("volume after tempo change", 80, receiver.lastControlValue(0, 7));
             participant.sync(5000L);
             eq("volume finishes at new tempo", 100, receiver.lastControlValue(0, 7));
+        }
+    }
+
+    private static void auditMixPlaybackParity() throws Exception {
+        // Move the next volume command and tempo change across the full 4 ms ramp.
+        for (int tempo : new int[] {50, 120, 125, 137, 250}) {
+            for (int tick = 4; tick <= 12; tick++) {
+                List<TrackEvent> events = new ArrayList<>();
+                events.add(new SystemEvent(0, 0, 0, 0, 0xCE, 125, "tempo", -1, 960));
+                events.add(system(1, 0, 0xE2, 10));
+                events.add(note(2, 0, 20, 5));
+                events.add(system(3, 4, 0xE2, 50));
+                events.add(system(4, 4, 0xE3, 16));
+                events.add(new SystemEvent(0, 5, 0, tick, 0xCE, tempo, "tempo", -1, 960));
+                events.add(system(6, tick, 0xE6, 8));
+                events.add(system(7, tick + 1, 0xE3, 48));
+                checkPlaybackParity("tempo=" + tempo + " tick=" + tick, compile(events, 20));
+            }
+        }
+    }
+
+    private static void checkPlaybackParity(String label, NativeProgram program) throws Exception {
+        MidiPlan plan = new MidiProjector().project(program);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        MidiSystem.write(new MidiSequenceEncoder().encode(plan), 1, bytes);
+        StandardMidiFile exported = StandardMidiFile.read(new ByteArrayInputStream(bytes.toByteArray()));
+        PlaybackContent content = new PlaybackContent(plan, null, program);
+        RecordingReceiver receiver = new RecordingReceiver();
+        try (MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(
+                content, TransportTimeline.from(content, 0), receiver::sendBatch)) {
+            long now = 0L;
+            int index = 0;
+            for (TimedMidiEvent event : exported.events) {
+                if (index == receiver.messages.size()) {
+                    long delay = participant.microsUntilNextEvent(now);
+                    if (delay == Long.MAX_VALUE) fail(label, "missing live event " + index);
+                    now += delay;
+                    participant.sync(now);
+                }
+                // The first segment is exact. The second is shorter than a quarter note:
+                // SMF uses integer microseconds per quarter and rounds the timestamp.
+                if (Math.abs(now - event.micros) > 2L) {
+                    fail(label, "event " + index + " at " + now + " us, exported at " + event.micros);
+                }
+                eqBytes(label + " event " + index, event.copyMessage().getMessage(),
+                        receiver.messages.get(index).getMessage());
+                index++;
+            }
+            eq(label + " live event count", index, receiver.messages.size());
+            eqLong(label + " next deadline", Long.MAX_VALUE, participant.microsUntilNextEvent(now));
         }
     }
 

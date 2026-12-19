@@ -34,7 +34,7 @@ public final class StandardMidiFile {
     public final String copyright;
     public final boolean ppq;
     public final long durationMicros;
-    public final List<Event> events;
+    public final List<TimedMidiEvent> events;
 
     private StandardMidiFile(int type, Sequence sequence) throws FormatException {
         Track[] tracks = sequence.getTracks();
@@ -54,7 +54,7 @@ public final class StandardMidiFile {
         ppq = division == Sequence.PPQ;
         double microsPerTick = ppq ? 500000.0 / resolution : smpteMicrosPerTick(division, resolution);
 
-        List<Event> timed = new ArrayList<Event>();
+        List<TimedMidiEvent> timed = new ArrayList<>();
         double micros = 0.0;
         long previousTick = 0;
         for (MidiEvent event : orderedEvents(sequence)) {
@@ -64,9 +64,12 @@ public final class StandardMidiFile {
             if (message instanceof MetaMessage) {
                 int tempo = tempo((MetaMessage) message);
                 if (ppq && tempo > 0) microsPerTick = (double) tempo / resolution;
-            } else if (message instanceof SysexMessage
-                    || (message instanceof ShortMessage && message.getStatus() < 0xF0)) {
-                timed.add(new Event(Math.round(micros), message));
+            } else if (message instanceof SysexMessage) {
+                timed.add(new TimedMidiEvent(Math.round(micros), (SysexMessage) message));
+            } else if (message instanceof ShortMessage && message.getStatus() < 0xF0) {
+                ShortMessage channel = (ShortMessage) message;
+                timed.add(new TimedMidiEvent(Math.round(micros), channel.getChannel(), channel.getCommand(),
+                        channel.getData1(), channel.getData2(), 0));
             }
         }
         durationMicros = Math.round(micros);
@@ -176,20 +179,6 @@ public final class StandardMidiFile {
             return charset.newDecoder().decode(ByteBuffer.wrap(data)).toString();
         } catch (CharacterCodingException invalidText) {
             return null;
-        }
-    }
-
-    public static final class Event {
-        public final long micros;
-        private final MidiMessage message;
-
-        private Event(long micros, MidiMessage message) {
-            this.micros = micros;
-            this.message = (MidiMessage) message.clone();
-        }
-
-        public MidiMessage copyMessage() {
-            return (MidiMessage) message.clone();
         }
     }
 

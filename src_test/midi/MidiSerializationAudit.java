@@ -143,7 +143,7 @@ public final class MidiSerializationAudit {
                         int active = 0;
                         int noteOnsInCycle = 0;
                         int programEvents = 0;
-                        for (MidiLiveProjector.Event event : live.project(runtime.nextCycle())) {
+                        for (TimedMidiEvent event : live.project(runtime.nextCycle())) {
                             if (event.channel != 0) continue;
                             if (event.command == ShortMessage.PROGRAM_CHANGE) {
                                 program = event.data1;

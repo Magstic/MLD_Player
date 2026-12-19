@@ -3,7 +3,6 @@ package playback;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -15,26 +14,18 @@ import javax.sound.midi.ShortMessage;
 import javax.sound.midi.Track;
 
 import midi.MidiLiveProjector;
-import midi.MidiPlan;
-import midi.MidiTimingMapper;
-import midi.StandardMidiFile;
+import midi.TimedMidiEvent;
 import mld.semantic.NativeLoopRuntime;
-import mld.semantic.NativeProgram;
-import mld.semantic.TimingModel;
 
 /** Direct host-MIDI scheduler driven by the shared monotonic transport clock. */
 final class MidiPlaybackParticipant implements AutoCloseable {
-    private static final int MODE_LINEAR = 0;
-    private static final int MODE_NATIVE_LOOP = 1;
     private static final long LATE_RECOVERY_MICROS = 250000L;
     private static final int MAX_IMMEDIATE_MESSAGES = 256;
     private static final int[] PITCH_RANGE_CONTROLS = {101, 100, 6, 38};
 
     private final Consumer<List<MidiMessage>> sendBatch;
     private final TransportTimeline timeline;
-    private final int mode;
-    private final List<Event> linearEvents;
-    private final List<Event> nativeInitialEvents;
+    private final List<TimedMidiEvent> initialEvents;
     private final PlaybackContent content;
     private NativeLoopRuntime nativeRuntime;
     private MidiLiveProjector liveProjector;
@@ -45,27 +36,19 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     private final int[] channelPressure = filled(16, -1);
     private final int[] pitchBend = filled(16, -1);
 
-    private int linearIndex;
+    private List<TimedMidiEvent> events;
+    private int eventIndex;
     private long linearPass;
-    private int nativeInitialIndex;
-    private int nativeCycleIndex;
-    private List<Event> nativeCycleEvents = Collections.emptyList();
     private boolean closed;
 
-    private MidiPlaybackParticipant(
-            Consumer<List<MidiMessage>> sendBatch,
-            TransportTimeline timeline,
-            int mode,
-            List<Event> linearEvents,
-            List<Event> nativeInitialEvents,
-            PlaybackContent content) {
+    private MidiPlaybackParticipant(PlaybackContent content, TransportTimeline timeline,
+            Consumer<List<MidiMessage>> sendBatch) {
         this.sendBatch = sendBatch;
         this.timeline = timeline;
-        this.mode = mode;
-        this.linearEvents = linearEvents;
-        this.nativeInitialEvents = nativeInitialEvents;
         this.content = content;
-        if (mode == MODE_NATIVE_LOOP) resetNativeRuntime();
+        initialEvents = initialEvents(content);
+        events = initialEvents;
+        if (timeline.nativeLoop) resetNativeRuntime();
     }
 
     static MidiPlaybackParticipant open(
@@ -76,28 +59,10 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             throw new IllegalArgumentException(
                     "MIDI playback requires events, transport, and output.");
         }
-        NativeProgram program = content.program;
-        if (timeline.nativeLoop) {
-            if (program.loop == null || program.loop.infiniteRegion == null
-                    || program.nativeLoop == null) {
-                throw new IllegalArgumentException(
-                        "Native infinite transport requires a continuing semantic loop plan.");
-            }
-            return new MidiPlaybackParticipant(
-                    sendBatch,
-                    timeline,
-                    MODE_NATIVE_LOOP,
-                    Collections.<Event>emptyList(),
-                    buildEvents(content, program.nativeLoop.initialEndRawTick()),
-                    content);
+        if (timeline.nativeLoop && content.program.nativeLoop == null) {
+            throw new IllegalArgumentException("Native infinite transport requires a continuing semantic loop plan.");
         }
-        return new MidiPlaybackParticipant(
-                sendBatch,
-                timeline,
-                MODE_LINEAR,
-                content.standardMidi != null ? standardEvents(content.standardMidi) : buildEvents(content, Long.MAX_VALUE),
-                Collections.<Event>emptyList(),
-                content);
+        return new MidiPlaybackParticipant(content, timeline, sendBatch);
     }
 
     void sync(long transportMicros) {
@@ -115,12 +80,12 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             Scheduled scheduled = nextScheduled();
             if (scheduled == null || scheduled.transportMicros > now) break;
             if (scheduled.event.hasMessage()) {
-                MidiMessage message = message(scheduled.event);
+                MidiMessage message = scheduled.event.copyMessage();
                 due.add(message);
                 trackState(message);
                 messageCount++;
             }
-            advance();
+            eventIndex++;
             if (messageCount > MAX_IMMEDIATE_MESSAGES) {
                 if (content.standardMidi == null) {
                     sendOutputReset();
@@ -132,8 +97,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                 due.clear();
                 messageCount = 0;
             }
-            if (mode == MODE_NATIVE_LOOP && nativeInitialIndex == nativeInitialEvents.size()
-                    && nativeCycleIndex == nativeCycleEvents.size() && !due.isEmpty()) {
+            if (timeline.nativeLoop && eventIndex == events.size() && !due.isEmpty()) {
                 // Projecting the next cycle can take longer than the current MIDI deadline.
                 dispatch(due);
                 due.clear();
@@ -167,91 +131,55 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         Arrays.fill(channelPressure, -1);
         Arrays.fill(pitchBend, -1);
 
-        if (mode == MODE_NATIVE_LOOP) {
+        events = initialEvents;
+        eventIndex = 0;
+        linearPass = 0L;
+        if (timeline.nativeLoop) {
             resetNativeRuntime();
             timeline.resetNativeCycle();
-        } else {
-            linearIndex = 0;
-            linearPass = 0L;
         }
         while (true) {
             Scheduled scheduled = nextScheduled();
             if (scheduled == null || scheduled.transportMicros >= targetMicros) return;
-            Event event = scheduled.event;
+            TimedMidiEvent event = scheduled.event;
             if (event.command >= 0 && event.command != ShortMessage.NOTE_ON
                     && event.command != ShortMessage.NOTE_OFF) {
-                trackState(message(event));
+                trackState(event.copyMessage());
             }
-            advance();
+            eventIndex++;
         }
     }
 
     private void resetNativeRuntime() {
-        nativeInitialIndex = 0;
-        nativeCycleIndex = 0;
-        nativeCycleEvents = Collections.emptyList();
         nativeRuntime = content.program.nativeLoop.openRuntime();
         liveProjector = new MidiLiveProjector(content.midi, content.program, content::isRenderedByPcm,
                 content.audio == null ? cycle -> order -> false : content.audio.liveSynthNotes());
     }
 
     private Scheduled nextScheduled() {
-        return mode == MODE_NATIVE_LOOP ? nextNativeScheduled() : nextLinearScheduled();
-    }
-
-    private Scheduled nextLinearScheduled() {
-        if (linearEvents.isEmpty()) return null;
-        if (!timeline.infinite && linearPass >= Math.max(1, timeline.totalPasses)) return null;
-        if (linearIndex >= linearEvents.size()) {
-            long nextPass = linearPass + 1L;
-            if (!timeline.infinite && nextPass >= Math.max(1, timeline.totalPasses)) return null;
-            linearPass = nextPass;
-            linearIndex = 0;
+        if (eventIndex == events.size()) {
+            if (timeline.nativeLoop) {
+                loadNextNativeCycle();
+            } else {
+                if (events.isEmpty()) return null;
+                if (!timeline.infinite && linearPass + 1 >= timeline.totalPasses) return null;
+                linearPass++;
+            }
+            eventIndex = 0;
         }
-        Event event = linearEvents.get(linearIndex);
+
+        TimedMidiEvent event = events.get(eventIndex);
         long base = safeMultiply(linearPass, timeline.baseDurationMicros);
         return new Scheduled(safeAdd(base, event.micros), event);
     }
 
-    private Scheduled nextNativeScheduled() {
-        while (true) {
-            if (nativeInitialIndex < nativeInitialEvents.size()) {
-                Event event = nativeInitialEvents.get(nativeInitialIndex);
-                return new Scheduled(event.micros, event);
-            }
-            if (nativeCycleIndex < nativeCycleEvents.size()) {
-                Event event = nativeCycleEvents.get(nativeCycleIndex);
-                return new Scheduled(event.micros, event);
-            }
-
-            NativeLoopRuntime.Cycle cycle = nativeRuntime.nextCycle();
-            timeline.observeNativeCycle(cycle);
-            List<MidiLiveProjector.Event> projected = liveProjector.project(cycle);
-            List<Event> events = new ArrayList<Event>(Math.max(1, projected.size()));
-            for (MidiLiveProjector.Event event : projected) {
-                events.add(new Event(
-                        event.transportMicros,
-                        event.phase,
-                        event.channel,
-                        event.command,
-                        event.data1,
-                        event.data2,
-                        event.order));
-            }
-            if (events.isEmpty()) {
-                events.add(new Event(cycle.transportEndMicros, 3, 0, -1, 0, 0, 0));
-            }
-            nativeCycleEvents = Collections.unmodifiableList(events);
-            nativeCycleIndex = 0;
-        }
-    }
-
-    private void advance() {
-        if (mode == MODE_NATIVE_LOOP) {
-            if (nativeInitialIndex < nativeInitialEvents.size()) nativeInitialIndex++;
-            else nativeCycleIndex++;
-        } else {
-            linearIndex++;
+    private void loadNextNativeCycle() {
+        NativeLoopRuntime.Cycle cycle = nativeRuntime.nextCycle();
+        timeline.observeNativeCycle(cycle);
+        events = liveProjector.project(cycle);
+        if (events.isEmpty()) {
+            // Wait for the silent cycle to end before projecting another.
+            events = Collections.singletonList(TimedMidiEvent.silenceUntil(cycle.transportEndMicros));
         }
     }
 
@@ -265,13 +193,9 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         while (true) {
             Scheduled scheduled = nextScheduled();
             if (scheduled == null || scheduled.transportMicros > now) return;
-            if (scheduled.event.hasMessage()) trackState(message(scheduled.event));
-            advance();
+            if (scheduled.event.hasMessage()) trackState(scheduled.event.copyMessage());
+            eventIndex++;
         }
-    }
-
-    private static MidiMessage message(Event event) {
-        return event.original != null ? event.original : shortMessage(event.command, event.channel, event.data1, event.data2);
     }
 
     private void trackState(MidiMessage event) {
@@ -398,10 +322,8 @@ final class MidiPlaybackParticipant implements AutoCloseable {
     static Sequence levelPreview(PlaybackContent content) throws InvalidMidiDataException {
         Sequence preview = new Sequence(Sequence.PPQ, 5000);
         Track track = preview.createTrack();
-        List<Event> events = content.standardMidi != null ? standardEvents(content.standardMidi)
-                : buildEvents(content, content.program.nativeLoop == null
-                        ? Long.MAX_VALUE : content.program.nativeLoop.initialEndRawTick());
-        long[] attacks = events.stream().filter(Event::isAttack).mapToLong(e -> e.micros).toArray();
+        List<TimedMidiEvent> events = initialEvents(content);
+        long[] attacks = events.stream().filter(TimedMidiEvent::isAttack).mapToLong(e -> e.micros).toArray();
         if (attacks.length == 0) return preview;
         final int slices = 6;
         final long length = 1200000L;
@@ -409,7 +331,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         int slice = 0;
         long end = shortScore ? slices * length : 0L;
         long skipped = 0L;
-        for (Event event : events) {
+        for (TimedMidiEvent event : events) {
             while (!shortScore && slice < slices) {
                 long start = attacks[(2 * slice + 1) * attacks.length / (2 * slices)];
                 if (start > event.micros) break;
@@ -418,7 +340,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
                 slice++;
             }
             if (event.micros >= end && event.isAttack()) continue;
-            MidiMessage message = message(event);
+            MidiMessage message = event.copyMessage();
             if (message instanceof ShortMessage) {
                 // At 5000 PPQ and the SMF default tempo, each tick is 100 us.
                 track.add(new MidiEvent(message, (Math.min(event.micros, end) - skipped) / 100L));
@@ -427,84 +349,10 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         return preview;
     }
 
-    private static List<Event> standardEvents(StandardMidiFile midi) {
-        List<Event> events = new ArrayList<Event>(midi.events.size());
-        for (StandardMidiFile.Event event : midi.events) events.add(new Event(event.micros, event.copyMessage()));
-        return events;
+    private static List<TimedMidiEvent> initialEvents(PlaybackContent content) {
+        if (content.standardMidi != null) return content.standardMidi.events;
+        return MidiLiveProjector.initialEvents(content.midi, content.program, content::isRenderedByPcm);
     }
-
-    private static List<Event> buildEvents(PlaybackContent content, long endRawTick) {
-        MidiPlan plan = content.midi;
-        TimingModel timing = content.program.timing;
-        List<Event> events = new ArrayList<Event>();
-        for (MidiPlan.MappedControlEvent control : plan.mappedControls) {
-            if (control.rawTick < endRawTick) {
-                long micros = MidiTimingMapper.controlMicros(timing, plan.tempoPoints, control);
-                events.add(controlEvent(micros, control));
-            }
-        }
-        for (MidiPlan.CompiledNote note : plan.notes) {
-            if (content.isRenderedByPcm(note.startOrder)) continue;
-            if (note.rawStartTick < endRawTick) {
-                events.add(noteOnEvent(timing.rawTickToMicros(note.rawStartTick), note));
-            }
-            if (note.rawEndTick <= endRawTick) {
-                events.add(noteOffEvent(timing.rawTickToMicros(note.rawEndTick), note));
-            }
-        }
-        sort(events);
-        return Collections.unmodifiableList(events);
-    }
-
-    private static Event controlEvent(long micros, MidiPlan.MappedControlEvent control) {
-        return new Event(
-                micros,
-                1,
-                control.midiChannel,
-                control.status,
-                control.data1,
-                control.data2,
-                control.executionOrder());
-    }
-
-    private static Event noteOnEvent(long micros, MidiPlan.CompiledNote note) {
-        return new Event(
-                micros,
-                2,
-                note.midiChannel,
-                ShortMessage.NOTE_ON,
-                note.midiNote,
-                note.velocity,
-                note.startOrder);
-    }
-
-    private static Event noteOffEvent(long micros, MidiPlan.CompiledNote note) {
-        return new Event(
-                micros,
-                0,
-                note.midiChannel,
-                ShortMessage.NOTE_OFF,
-                note.midiNote,
-                0,
-                note.endOrder);
-    }
-
-    private static void sort(List<Event> events) {
-        Collections.sort(events, EVENT_ORDER);
-    }
-
-    private static final Comparator<Event> EVENT_ORDER = new Comparator<Event>() {
-        @Override
-        public int compare(Event left, Event right) {
-            int byTime = Long.compare(left.micros, right.micros);
-            if (byTime != 0) return byTime;
-            int byChannel = Integer.compare(left.channel, right.channel);
-            if (byChannel != 0) return byChannel;
-            int byOrder = Integer.compare(left.order, right.order);
-            if (byOrder != 0) return byOrder;
-            return Integer.compare(left.phase, right.phase);
-        }
-    };
 
     private static int[] filled(int count, int value) {
         int[] values = new int[count];
@@ -529,52 +377,11 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         return left + right;
     }
 
-    private static final class Event {
-        final long micros;
-        final int phase;
-        final int channel;
-        final int command;
-        final int data1;
-        final int data2;
-        final int order;
-        final MidiMessage original;
-
-        Event(long micros, int phase, int channel, int command, int data1, int data2, int order) {
-            this(micros, phase, channel, command, data1, data2, order, null);
-        }
-
-        Event(long micros, MidiMessage original) {
-            this(micros, 0, 0, original instanceof ShortMessage ? ((ShortMessage) original).getCommand() : -1,
-                    0, 0, 0, original);
-        }
-
-        private Event(long micros, int phase, int channel, int command, int data1, int data2, int order,
-                MidiMessage original) {
-            this.micros = Math.max(0L, micros);
-            this.phase = phase;
-            this.channel = channel;
-            this.command = command;
-            this.data1 = data1;
-            this.data2 = data2;
-            this.order = order;
-            this.original = original;
-        }
-
-        boolean isAttack() {
-            return command == ShortMessage.NOTE_ON
-                    && (original == null ? data2 : ((ShortMessage) original).getData2()) > 0;
-        }
-
-        boolean hasMessage() {
-            return command >= 0 || original != null;
-        }
-    }
-
     private static final class Scheduled {
         final long transportMicros;
-        final Event event;
+        final TimedMidiEvent event;
 
-        Scheduled(long transportMicros, Event event) {
+        Scheduled(long transportMicros, TimedMidiEvent event) {
             this.transportMicros = transportMicros;
             this.event = event;
         }

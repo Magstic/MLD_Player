@@ -2,7 +2,6 @@ package midi;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -15,7 +14,7 @@ import mld.semantic.MelodyProgram;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
-/** Projects one continuing native semantic cycle into direct-playback MIDI events. */
+/** Projects the initial MLD performance and continuing loop cycles onto the playback clock. */
 public final class MidiLiveProjector {
     private final int[] outputChannels;
     private final MidiProjectionState state;
@@ -39,9 +38,47 @@ public final class MidiLiveProjector {
         state.discardProjectedOutput();
     }
 
-    public List<Event> project(NativeLoopRuntime.Cycle cycle) {
+    public static List<TimedMidiEvent> initialEvents(
+            MidiPlan plan,
+            NativeProgram program,
+            IntPredicate renderedByPcm) {
+        long endRawTick = program.nativeLoop == null ? Long.MAX_VALUE : program.nativeLoop.initialEndRawTick();
+        List<TimedMidiEvent> events = new ArrayList<>();
+        for (MidiPlan.MappedControlEvent control : plan.mappedControls) {
+            if (control.rawTick >= endRawTick) continue;
+            long micros = MidiTimingMapper.controlMicros(program.timing, plan.tempoPoints, control);
+            events.add(new TimedMidiEvent(micros, control.midiChannel, control));
+        }
+
+        // Releases at the boundary finish this pass. New attacks belong to the next cycle.
+        for (MidiPlan.CompiledNote note : plan.notes) {
+            if (renderedByPcm.test(note.startOrder)) continue;
+            if (note.rawStartTick < endRawTick) {
+                events.add(new TimedMidiEvent(
+                        program.timing.rawTickToMicros(note.rawStartTick),
+                        note.midiChannel,
+                        ShortMessage.NOTE_ON,
+                        note.midiNote,
+                        note.velocity,
+                        note.startOrder));
+            }
+            if (note.rawEndTick <= endRawTick) {
+                events.add(new TimedMidiEvent(
+                        program.timing.rawTickToMicros(note.rawEndTick),
+                        note.midiChannel,
+                        ShortMessage.NOTE_OFF,
+                        note.midiNote,
+                        0,
+                        note.endOrder));
+            }
+        }
+        events.sort(TimedMidiEvent.PROJECTION_ORDER);
+        return Collections.unmodifiableList(events);
+    }
+
+    public List<TimedMidiEvent> project(NativeLoopRuntime.Cycle cycle) {
         if (cycle == null) throw new IllegalArgumentException("Native semantic cycle is required.");
-        List<Event> result = new ArrayList<Event>();
+        List<TimedMidiEvent> result = new ArrayList<>();
         MidiTimingMapper timing = new MidiTimingMapper(cycle.localTiming);
         state.setTiming(timing);
         MidiProjectionState.Result projection = state.project(cycle.program);
@@ -50,14 +87,7 @@ public final class MidiLiveProjector {
         for (MidiPlan.MappedControlEvent control : controls) {
             int channel = outputChannel(control.logicalChannel, control.midiChannel);
             long micros = MidiTimingMapper.controlMicros(cycle.localTiming, timing.tempoPoints(), control);
-            result.add(new Event(
-                    cycle.transportStartMicros + micros,
-                    1,
-                    channel,
-                    control.status,
-                    control.data1,
-                    control.data2,
-                    control.executionOrder()));
+            result.add(new TimedMidiEvent(cycle.transportStartMicros + micros, channel, control));
         }
         IntPredicate pcmNotes = livePcmNotes.apply(cycle);
         for (MelodyProgram.NoteAction action
@@ -72,16 +102,15 @@ public final class MidiLiveProjector {
             }
             if (!action.noteOn && (nativeStarts.remove(action.startOrder)
                     || initialPcmNotes.test(action.startOrder))) continue;
-            result.add(new Event(
+            result.add(new TimedMidiEvent(
                     cycle.transportMicrosAtRawTick(cycle.rawStartTick + action.rawTick),
-                    action.noteOn ? 2 : 0,
                     outputChannel(logical, logical),
                     action.noteOn ? ShortMessage.NOTE_ON : ShortMessage.NOTE_OFF,
                     note,
                     action.noteOn ? clamp(1, 127, action.velocity) : 0,
                     action.order));
         }
-        Collections.sort(result, EVENT_ORDER);
+        result.sort(TimedMidiEvent.PROJECTION_ORDER);
         return Collections.unmodifiableList(result);
     }
 
@@ -92,45 +121,5 @@ public final class MidiLiveProjector {
 
     private static int clamp(int min, int max, int value) {
         return Math.max(min, Math.min(max, value));
-    }
-
-    private static final Comparator<Event> EVENT_ORDER = new Comparator<Event>() {
-        @Override
-        public int compare(Event left, Event right) {
-            int byTime = Long.compare(left.transportMicros, right.transportMicros);
-            if (byTime != 0) return byTime;
-            int byChannel = Integer.compare(left.channel, right.channel);
-            if (byChannel != 0) return byChannel;
-            int byOrder = Integer.compare(left.order, right.order);
-            if (byOrder != 0) return byOrder;
-            return Integer.compare(left.phase, right.phase);
-        }
-    };
-
-    public static final class Event {
-        public final long transportMicros;
-        public final int phase;
-        public final int channel;
-        public final int command;
-        public final int data1;
-        public final int data2;
-        public final int order;
-
-        Event(
-                long transportMicros,
-                int phase,
-                int channel,
-                int command,
-                int data1,
-                int data2,
-                int order) {
-            this.transportMicros = transportMicros;
-            this.phase = phase;
-            this.channel = channel;
-            this.command = command;
-            this.data1 = data1;
-            this.data2 = data2;
-            this.order = order;
-        }
     }
 }

@@ -50,6 +50,7 @@ public final class ExportSystemAudit {
         auditInfiniteLoopMidiSegmentExport();
         auditWavUsesSemanticFiniteLoopTimeline();
         auditMelodyConversions();
+        auditRetriggers();
         auditHandsetProfiles();
         auditSampleConversions();
         auditWavImport();
@@ -146,6 +147,64 @@ public final class ExportSystemAudit {
             }
         } finally {
             deleteTree(parent);
+        }
+    }
+
+    private static void auditRetriggers() throws Exception {
+        // The gate lasts at most 255 ticks and is refreshed every 254 ticks.
+        int[] spans = {2, 3, 253, 254, 255, 256, 508, 509, 510};
+        for (MelodyMldTarget target : MelodyMldTarget.values()) {
+            int grid = 480 / target.timebase();
+            for (int tail : spans) {
+                for (int first : spans) {
+                    int attack = first * grid;
+                    checkRetrigger(target, attack, attack + 1, false, tail);
+                    checkRetrigger(target, attack, 1, true, tail);
+                }
+                // A release followed by a new attack on either side of the rounding boundary.
+                checkRetrigger(target, grid / 2 - 1, grid / 2 - 1, false, tail);
+                checkRetrigger(target, grid / 2, grid / 2, false, tail);
+            }
+        }
+    }
+
+    private static void checkRetrigger(MelodyMldTarget target, int attack, int release, boolean pedal, int tail)
+            throws Exception {
+        Sequence source = new Sequence(Sequence.PPQ, 480);
+        Track track = source.createTrack();
+        int midiTicksPerMfiTick = source.getResolution() / target.timebase();
+        int split = Math.round((float) attack / midiTicksPerMfiTick);
+        int end = split + tail;
+        int endMidiTick = end * midiTicksPerMfiTick;
+
+        if (pedal) {
+            addMidi(track, 0, ShortMessage.CONTROL_CHANGE, 64, 127);
+        }
+        addMidi(track, 0, ShortMessage.NOTE_ON, 60, 126);
+        addMidi(track, release, ShortMessage.NOTE_OFF, 60, 0);
+        addMidi(track, attack, ShortMessage.NOTE_ON, 60, 126);
+        if (pedal) {
+            addMidi(track, attack + 1, ShortMessage.NOTE_ON, 60, 0);
+            addMidi(track, endMidiTick, ShortMessage.CONTROL_CHANGE, 64, 0);
+        } else {
+            addMidi(track, endMidiTick, ShortMessage.NOTE_ON, 60, 0);
+        }
+
+        byte[] mld = new MidiMelodyEncoder(target).encode(source, "Retrigger");
+        List<MidiPlan.CompiledNote> notes = new MldCompiler().compile(mld).getMidiPlan().notes;
+        String label = target.name() + " attack=" + attack + " release=" + release
+                + " pedal=" + pedal + " tail=" + tail;
+        eq(label + " attacks", split == 0 ? 1 : 2, notes.size());
+        eq(label + " start", 0, notes.get(0).rawStartTick);
+        if (split > 0) {
+            eq(label + " first release", split, notes.get(0).rawEndTick);
+        }
+
+        MidiPlan.CompiledNote last = notes.get(notes.size() - 1);
+        eq(label + " retrigger", split, last.rawStartTick);
+        eq(label + " final release", end, last.rawEndTick);
+        for (MidiPlan.CompiledNote note : notes) {
+            eq(label + " pitch", 60, note.midiNote);
         }
     }
 
