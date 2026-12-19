@@ -18,7 +18,6 @@ import java.util.function.BooleanSupplier;
 
 import javax.sound.midi.MidiMessage;
 import javax.sound.midi.MidiUnavailableException;
-import javax.sound.midi.Receiver;
 import javax.sound.midi.ShortMessage;
 
 /** FluidSynth command discovery and process-backed MIDI receiver integration. */
@@ -38,7 +37,7 @@ final class FluidSynthBackend {
         return new MidiOutput(displayName, MidiOutput.Backend.FLUIDSYNTH, null, command, soundFont);
     }
 
-    static Receiver openReceiver(MidiOutput output, BooleanSupplier stopRequested)
+    static MidiOutputConnection openReceiver(MidiOutput output, PlaybackContent content, BooleanSupplier stopRequested)
             throws MidiUnavailableException, InterruptedException {
         if (output.soundFont == null || !Files.isRegularFile(output.soundFont)) {
             throw new MidiUnavailableException("Choose an SF2 or SF3 SoundFont for FluidSynth.");
@@ -46,7 +45,10 @@ final class FluidSynthBackend {
         FluidSynthReceiver receiver = null;
         boolean opened = false;
         try {
-            receiver = new FluidSynthReceiver(output.command, output.soundFont);
+            if (stopRequested.getAsBoolean()) return null;
+            receiver = new FluidSynthReceiver(output);
+            // Measure while the live process loads its SoundFont.
+            receiver.fullGain = FluidSynthLevel.measure(output, content, stopRequested);
             opened = receiver.awaitReady(stopRequested);
             return opened ? receiver : null;
         } catch (IOException e) {
@@ -90,9 +92,11 @@ final class FluidSynthBackend {
         }
     }
 
-    static String gainCommand(int masterVolume) {
-        double gain = MasterVolume.clamp(masterVolume) * 0.2 / 127.0;
-        return String.format(Locale.ROOT, "gain %.4f", Double.valueOf(gain));
+    static String gainCommand(int masterVolume, double fullGain) {
+        double gain = MasterVolume.clamp(masterVolume) * fullGain / 127.0;
+        // FluidSynth 2.3 can retire sustained voices at zero or near-zero gain.
+        // A -100 dB floor lets a held note survive the trip through mute.
+        return String.format(Locale.ROOT, "gain %.6f", Math.max(0.000010, gain));
     }
 
     private static String discoverCommand() {
@@ -178,10 +182,11 @@ final class FluidSynthBackend {
         return null;
     }
 
-    static final class FluidSynthReceiver
-            implements Receiver, MasterVolumeTarget, PlaybackReceiverHealth {
+    private static final class FluidSynthReceiver extends MidiOutputConnection {
         private static final String READY_REPLY = "mld-player-ready";
         private final Process process;
+        private final String name;
+        private double fullGain;
         private final BufferedWriter writer;
         private final Path readlineConfig;
         private final CountDownLatch startupReply = new CountDownLatch(1);
@@ -190,16 +195,17 @@ final class FluidSynthBackend {
         private volatile boolean ready;
         private volatile boolean closed;
 
-        private FluidSynthReceiver(String command, Path soundFont) throws IOException {
+        private FluidSynthReceiver(MidiOutput output) throws IOException {
+            name = output.displayName;
             ProcessBuilder builder = new ProcessBuilder(
-                    command,
+                    output.command,
                     "-n",
                     "-q",
                     // Desktop playback needs scheduling margin; Linux's 64-frame
                     // default can force PipeWire to a ~1 ms quantum and underrun.
                     "-z", "512",
                     "-c", "8",
-                    soundFont.toAbsolutePath().normalize().toString());
+                    output.soundFont.toAbsolutePath().normalize().toString());
             builder.redirectErrorStream(true);
             // Readline saves each stdin command and scans the growing history when reading the next one.
             readlineConfig = Files.createTempFile("mld-fluidsynth-", ".inputrc");
@@ -262,17 +268,10 @@ final class FluidSynthBackend {
         }
 
         @Override
-        public synchronized void send(MidiMessage message, long timeStamp) {
-            if (closed || failure != null) {
-                return;
-            }
-            String command = commandFor(message);
-            if (command != null) {
-                writeCommand(command);
-            }
-        }
+        String description() { return name; }
 
-        synchronized void sendBatch(List<? extends MidiMessage> messages) {
+        @Override
+        void sendBatch(List<? extends MidiMessage> messages) {
             if (closed || failure != null) return;
             try {
                 for (MidiMessage message : messages) {
@@ -286,9 +285,12 @@ final class FluidSynthBackend {
         }
 
         @Override
-        public synchronized void setMasterVolume(int masterVolume) {
-            if (!closed && failure == null) {
-                writeCommand(gainCommand(masterVolume));
+        void applyVolume(int masterVolume) {
+            try {
+                writeLine(gainCommand(masterVolume, fullGain));
+                writer.flush();
+            } catch (IOException e) {
+                fail(e);
             }
         }
 
@@ -308,15 +310,6 @@ final class FluidSynthBackend {
             }
         }
 
-        private void writeCommand(String command) {
-            try {
-                writeLine(command);
-                writer.flush();
-            } catch (IOException e) {
-                fail(e);
-            }
-        }
-
         private void writeLine(String command) throws IOException {
             writer.write(command);
             writer.newLine();
@@ -328,7 +321,7 @@ final class FluidSynthBackend {
         }
 
         @Override
-        public synchronized void close() {
+        public void close() {
             if (closed) {
                 return;
             }

@@ -30,8 +30,9 @@ public final class PlaybackSession {
         try {
             if (safeMonitor.isStopRequested()) return false;
             if (content.hasMidi()) {
-                midiConnection = MidiOutputConnection.open(midiOutput, masterVolume, safeMonitor::isStopRequested);
+                midiConnection = MidiOutputConnection.open(midiOutput, content, safeMonitor::isStopRequested);
                 if (midiConnection == null) return false;
+                midiConnection.syncVolume(masterVolume);
                 midiConnection.checkHealth();
                 midi = MidiPlaybackParticipant.open(
                         content,
@@ -60,7 +61,10 @@ public final class PlaybackSession {
             if (midi != null) midi.sync(0L);
 
             while (true) {
-                if (midiConnection != null) midiConnection.checkHealth();
+                if (midiConnection != null) {
+                    midiConnection.syncVolume(masterVolume);
+                    midiConnection.checkHealth();
+                }
                 if (safeMonitor.isStopRequested()) {
                     completedNaturally = false;
                     break;

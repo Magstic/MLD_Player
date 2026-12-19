@@ -1,8 +1,12 @@
 package playback;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,10 +19,15 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import javax.sound.midi.MidiEvent;
 import javax.sound.midi.MidiMessage;
+import javax.sound.midi.MidiSystem;
 import javax.sound.midi.Receiver;
+import javax.sound.midi.Sequence;
 import javax.sound.midi.ShortMessage;
+import javax.sound.midi.Track;
 
+import midi.StandardMidiFile;
 
 /** Regression audit for pure MIDI playback infrastructure behavior. */
 public final class PlaybackInfrastructureAudit {
@@ -33,6 +42,8 @@ public final class PlaybackInfrastructureAudit {
         auditMasterVolumeScaling();
         auditPcmMasterVolumeScaling();
         auditFluidSynthProtocol();
+        auditFluidSynthLevel();
+        auditPreviewDuration();
         auditFluidSynthProcessBuffers();
         System.out.println("PlaybackInfrastructureAudit: PASS");
     }
@@ -40,8 +51,8 @@ public final class PlaybackInfrastructureAudit {
     private static void auditMasterVolumeScaling() throws Exception {
         RecordingReceiver raw = new RecordingReceiver();
         MasterVolume master = new MasterVolume(64);
-        MasterVolumeReceiver receiver = new MasterVolumeReceiver(raw, master.getValue());
-        master.attach(receiver);
+        MasterVolumeReceiver receiver = new MasterVolumeReceiver(raw);
+        receiver.setMasterVolume(master.getValue());
         raw.clear();
 
         receiver.send(shortMessage(ShortMessage.CONTROL_CHANGE, 2, 7, 100), 77L);
@@ -54,20 +65,17 @@ public final class PlaybackInfrastructureAudit {
 
         raw.clear();
         master.setValue(127);
+        receiver.setMasterVolume(master.getValue());
         eq("master refresh channel count", 16, raw.messages.size());
         ShortMessage channelTwo = raw.shortMessageAt(2);
         eq("master refresh channel", 2, channelTwo.getChannel());
         eq("master refresh value", 100, channelTwo.getData2());
 
-        master.detach(receiver);
         receiver.close();
     }
 
 
     private static void auditPcmMasterVolumeScaling() {
-        if (!MasterVolumeTarget.class.isAssignableFrom(PcmPlaybackParticipant.class)) {
-            throw new AssertionError("PCM participant is not attached to shared master-volume contract");
-        }
         eq("PCM full positive", 12000, PcmPlaybackParticipant.scalePcmSample(12000, 127));
         eq("PCM full negative", -12000, PcmPlaybackParticipant.scalePcmSample(-12000, 127));
         eq("PCM mute positive", 0, PcmPlaybackParticipant.scalePcmSample(12000, 0));
@@ -84,14 +92,6 @@ public final class PlaybackInfrastructureAudit {
         for (int offset = 0; offset < stereo.length; offset += 2) {
             eq("PCM mute byte pair " + offset, 0, pcm16leAt(stereo, offset));
         }
-
-        RecordingVolumeTarget target = new RecordingVolumeTarget();
-        MasterVolume master = new MasterVolume(96);
-        master.attach(target);
-        eq("shared target initial volume", 96, target.value);
-        master.setValue(31);
-        eq("shared target live volume", 31, target.value);
-        master.detach(target);
     }
 
     private static byte[] pcm16le(int... samples) {
@@ -108,15 +108,6 @@ public final class PlaybackInfrastructureAudit {
         return (short) ((bytes[offset] & 0xFF) | (bytes[offset + 1] << 8));
     }
 
-    private static final class RecordingVolumeTarget implements MasterVolumeTarget {
-        int value = -1;
-
-        @Override
-        public void setMasterVolume(int value) {
-            this.value = value;
-        }
-    }
-
     private static void auditFluidSynthProtocol() throws Exception {
         eqText("note on", "noteon 3 60 90",
                 FluidSynthBackend.commandFor(shortMessage(ShortMessage.NOTE_ON, 3, 60, 90)));
@@ -130,14 +121,50 @@ public final class PlaybackInfrastructureAudit {
                 FluidSynthBackend.commandFor(shortMessage(ShortMessage.PROGRAM_CHANGE, 6, 12, 0)));
         eqText("bend", "pitch_bend 7 8193",
                 FluidSynthBackend.commandFor(shortMessage(ShortMessage.PITCH_BEND, 7, 1, 64)));
-        eqText("gain zero", "gain 0.0000", FluidSynthBackend.gainCommand(0));
-        eqText("gain full", "gain 0.2000", FluidSynthBackend.gainCommand(127));
+        eqText("mute keeps voices alive", "gain 0.000010", FluidSynthBackend.gainCommand(0, 1.5));
+        eqText("gain full", "gain 1.500000", FluidSynthBackend.gainCommand(127, 1.5));
+        eqText("gain half", "gain 0.640000", FluidSynthBackend.gainCommand(64, 1.27));
     }
 
     private static ShortMessage shortMessage(int command, int channel, int data1, int data2) throws Exception {
         ShortMessage message = new ShortMessage();
         message.setMessage(command, channel, data1, data2);
         return message;
+    }
+
+    private static void auditFluidSynthLevel() throws Exception {
+        ByteBuffer samples = ByteBuffer.allocate(44100 * 2 * Float.BYTES);
+        eqText("silence", "0.2", Double.toString(FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()))));
+        samples.putFloat(0.0f).putFloat(0.5f);
+        eqText("quiet bank, right peak", "1.26",
+                Double.toString(FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()))));
+        samples.putFloat(samples.capacity() - 4, 2.0f);
+        eqText("late overload", "0.315",
+                Double.toString(FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()))));
+        samples.rewind();
+        while (samples.hasRemaining()) samples.putFloat(0.25f);
+        eqText("sustained chord", "0.4",
+                Double.toString(FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()))));
+    }
+
+    private static PlaybackContent score(int notes) throws Exception {
+        Sequence sequence = new Sequence(Sequence.PPQ, 96);
+        Track track = sequence.createTrack();
+        for (int i = 0; i < notes; i++) {
+            long tick = i * 1920L;
+            track.add(new MidiEvent(shortMessage(ShortMessage.NOTE_ON, 0, 60, 90), tick));
+            track.add(new MidiEvent(shortMessage(ShortMessage.NOTE_OFF, 0, 60, 0), tick + 96));
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        MidiSystem.write(sequence, 0, bytes);
+        return new PlaybackContent(StandardMidiFile.read(new ByteArrayInputStream(bytes.toByteArray())));
+    }
+
+    private static void auditPreviewDuration() throws Exception {
+        PlaybackContent content = score(24);
+        Sequence preview = MidiPlaybackParticipant.levelPreview(content);
+        eqLong("preview skips gaps", 7200000L, preview.getMicrosecondLength());
+        eqLong("original timing untouched", 230500000L, content.standardMidi.durationMicros);
     }
 
     private static void auditFluidSynthProcessBuffers() throws Exception {
@@ -163,12 +190,20 @@ public final class PlaybackInfrastructureAudit {
             MidiOutput output = new MidiOutput(
                     "test", MidiOutput.Backend.FLUIDSYNTH, null, launcher.toString(), soundFont);
             playback = new FutureTask<Void>(() -> {
-                try (MidiOutputConnection connection = MidiOutputConnection.open(output, new MasterVolume(64), () -> false)) {
+                PlaybackContent content = score(1);
+                MasterVolume master = new MasterVolume(64);
+                try (MidiOutputConnection connection = MidiOutputConnection.open(output, content, () -> false)) {
+                    connection.syncVolume(master);
+                    connection.syncVolume(master);
                     connection.sendBatch(Arrays.asList(
                             shortMessage(ShortMessage.CONTROL_CHANGE, 0, 7, 100),
                             shortMessage(ShortMessage.NOTE_ON, 0, 60, 90),
                             shortMessage(ShortMessage.NOTE_ON, 1, 64, 87),
                             shortMessage(ShortMessage.NOTE_OFF, 0, 60, 0)));
+                    master.setValue(0);
+                    connection.syncVolume(master);
+                    master.setValue(127);
+                    connection.syncVolume(master);
                 }
                 return null;
             });
@@ -205,9 +240,10 @@ public final class PlaybackInfrastructureAudit {
                 throw new AssertionError("FluidSynth output lacks scheduling margin: period="
                         + periodMicros + "us, buffer=" + bufferMicros + "us");
             }
-            int firstCommand = lines.indexOf(FluidSynthBackend.gainCommand(64));
-            List<String> commands = Arrays.asList(FluidSynthBackend.gainCommand(64), "cc 0 7 100",
-                    "noteon 0 60 90", "noteon 1 64 87", "noteoff 0 60", "reset", "quit");
+            int firstCommand = lines.indexOf(FluidSynthBackend.gainCommand(64, 1.26));
+            List<String> commands = Arrays.asList(FluidSynthBackend.gainCommand(64, 1.26), "cc 0 7 100",
+                    "noteon 0 60 90", "noteon 1 64 87", "noteoff 0 60", "gain 0.000010",
+                    "gain 1.260000", "reset", "quit");
             if (!lines.contains(soundFont.toString()) || firstCommand < 0
                     || !commands.equals(lines.subList(firstCommand, lines.size()))) {
                 throw new AssertionError("FluidSynth launch/send/close lifecycle lost or reordered commands");
@@ -232,6 +268,16 @@ public final class PlaybackInfrastructureAudit {
     }
 
     private static void runFakeFluidSynth(String[] args) throws Exception {
+        if (Arrays.asList(args).contains("-F")) {
+            StandardMidiFile score = StandardMidiFile.read(new ByteArrayInputStream(
+                    Files.readAllBytes(Paths.get(args[args.length - 1]))));
+            eqLong("preview timing", 500000L, score.durationMicros);
+            DataOutputStream output = new DataOutputStream(System.out);
+            output.writeFloat(0.5f);
+            output.writeFloat(-0.25f);
+            output.flush();
+            return;
+        }
         Path logPath = Paths.get(args[1]);
         try (PrintWriter record = new PrintWriter(Files.newBufferedWriter(logPath, StandardCharsets.UTF_8));
                 BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {

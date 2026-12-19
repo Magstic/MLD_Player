@@ -3,7 +3,7 @@ package playback;
 import audio.AudioPcmTimeline;
 
 /** Buffered PCM participant that follows absolute shared-transport time. */
-final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget {
+final class PcmPlaybackParticipant implements AutoCloseable {
     static final int PUMP_CHUNK_FRAMES = 512;
     static final int DRIFT_RESYNC_MILLIS = 120;
     private static final int WARMUP_MILLIS = 250;
@@ -19,7 +19,6 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
     private long transportFrameOrigin;
     private long nextWriteTransportFrame;
     private long firstVoiceStartMicros;
-    private volatile int masterVolumeValue = 127;
     private boolean started;
     private boolean paused;
 
@@ -41,19 +40,10 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
         if (source == null) {
             throw new IllegalArgumentException("PCM timeline is required.");
         }
-        PcmPlaybackParticipant participant = new PcmPlaybackParticipant(
+        return new PcmPlaybackParticipant(
                 source,
                 PcmOutputConnection.open(source.getSampleRate()),
                 masterVolume);
-        if (masterVolume != null) {
-            masterVolume.attach(participant);
-        }
-        return participant;
-    }
-
-    @Override
-    public void setMasterVolume(int value) {
-        masterVolumeValue = MasterVolume.clamp(value);
     }
 
     void prime() {
@@ -140,7 +130,7 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
             if (frameCount <= 0) break;
             byte[] bytes = source.renderFrames(
                     nextWriteTransportFrame, frameCount, firstVoiceStartMicros);
-            applyMasterVolume(bytes, masterVolumeValue);
+            if (masterVolume != null) applyMasterVolume(bytes, masterVolume.getValue());
             if (bytes.length == 0) {
                 nextWriteTransportFrame = desiredEnd;
                 break;
@@ -181,9 +171,6 @@ final class PcmPlaybackParticipant implements AutoCloseable, MasterVolumeTarget 
 
     @Override
     public void close() {
-        if (masterVolume != null) {
-            masterVolume.detach(this);
-        }
         output.close();
     }
 }

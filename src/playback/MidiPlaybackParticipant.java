@@ -8,8 +8,11 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import javax.sound.midi.InvalidMidiDataException;
+import javax.sound.midi.MidiEvent;
 import javax.sound.midi.MidiMessage;
+import javax.sound.midi.Sequence;
 import javax.sound.midi.ShortMessage;
+import javax.sound.midi.Track;
 
 import midi.MidiLiveProjector;
 import midi.MidiPlan;
@@ -267,7 +270,7 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         }
     }
 
-    private MidiMessage message(Event event) {
+    private static MidiMessage message(Event event) {
         return event.original != null ? event.original : shortMessage(event.command, event.channel, event.data1, event.data2);
     }
 
@@ -388,6 +391,40 @@ final class MidiPlaybackParticipant implements AutoCloseable {
         if (closed) return;
         releaseActiveNotes();
         closed = true;
+    }
+
+    // Sample by note count so rests and long intros do not dominate. Keep
+    // controls and releases across gaps, but skip their time and new attacks.
+    static Sequence levelPreview(PlaybackContent content) throws InvalidMidiDataException {
+        Sequence preview = new Sequence(Sequence.PPQ, 5000);
+        Track track = preview.createTrack();
+        List<Event> events = content.standardMidi != null ? standardEvents(content.standardMidi)
+                : buildEvents(content, content.program.nativeLoop == null
+                        ? Long.MAX_VALUE : content.program.nativeLoop.initialEndRawTick());
+        long[] attacks = events.stream().filter(Event::isAttack).mapToLong(e -> e.micros).toArray();
+        if (attacks.length == 0) return preview;
+        final int slices = 6;
+        final long length = 1200000L;
+        boolean shortScore = attacks[attacks.length - 1] < slices * length;
+        int slice = 0;
+        long end = shortScore ? slices * length : 0L;
+        long skipped = 0L;
+        for (Event event : events) {
+            while (!shortScore && slice < slices) {
+                long start = attacks[(2 * slice + 1) * attacks.length / (2 * slices)];
+                if (start > event.micros) break;
+                skipped += Math.max(0L, start - end);
+                end = start + length;
+                slice++;
+            }
+            if (event.micros >= end && event.isAttack()) continue;
+            MidiMessage message = message(event);
+            if (message instanceof ShortMessage) {
+                // At 5000 PPQ and the SMF default tempo, each tick is 100 us.
+                track.add(new MidiEvent(message, (Math.min(event.micros, end) - skipped) / 100L));
+            }
+        }
+        return preview;
     }
 
     private static List<Event> standardEvents(StandardMidiFile midi) {
@@ -521,6 +558,11 @@ final class MidiPlaybackParticipant implements AutoCloseable {
             this.data2 = data2;
             this.order = order;
             this.original = original;
+        }
+
+        boolean isAttack() {
+            return command == ShortMessage.NOTE_ON
+                    && (original == null ? data2 : ((ShortMessage) original).getData2()) > 0;
         }
 
         boolean hasMessage() {
