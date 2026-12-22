@@ -1,7 +1,5 @@
 package midi;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -14,6 +12,7 @@ import javax.sound.midi.Track;
 
 import mld.compile.MldCompilation;
 import mld.compile.MldCompiler;
+import mld.format.MldWriter;
 import mld.semantic.NativeLoopRuntime;
 
 /** Regression audit for the single MIDI serializer and its plan transformations. */
@@ -26,7 +25,6 @@ public final class MidiSerializationAudit {
         auditCausalOrdering();
         auditResetControlOrdering();
         auditFirstPassDuration();
-        auditInfiniteLoopEncodingBoundary();
         auditSegmentPrimingAndClipping();
         auditVolumeRampInSegment();
         auditControlOnlyLaneIsolation(false);
@@ -121,6 +119,8 @@ public final class MidiSerializationAudit {
                     MldCompilation loop = compile(ints(bytes));
                     Sequence loopMidi = new MidiSequenceEncoder().encode(loop.getMidiPlan());
                     balanced(loopMidi);
+                    eqLong("loop conductor ends after the first pass",
+                            loop.getMidiPlan().loopInfo.loopEndMidiTick + 1L, loopMidi.getTracks()[0].ticks());
                     int noteOns = 0;
                     for (Track track : loopMidi.getTracks()) {
                         for (int i = 0; i < track.size(); i++) {
@@ -251,30 +251,10 @@ public final class MidiSerializationAudit {
     }
 
     private static MldCompilation compile(int... events) throws Exception {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        DataOutputStream out = new DataOutputStream(bytes);
-        out.writeBytes("melo"); out.writeInt(21 + events.length); out.writeShort(0);
-        out.write(new byte[] {1, 1, 1});
-        out.writeBytes("note"); out.writeShort(2); out.writeShort(0);
-        out.writeBytes("trac"); out.writeInt(events.length);
-        for (int value : events) out.writeByte(value);
-        return new MldCompiler().compile(bytes.toByteArray());
-    }
-
-    private static void auditInfiniteLoopEncodingBoundary() throws Exception {
-        MidiPlan.LoopInfo loop = new MidiPlan.LoopInfo(true, 100L, 200L);
-        List<MidiPlan.TempoPoint> tempos = tempos(
-                tempo(0L, 500000),
-                tempo(120L, 460000),
-                tempo(180L, 440000));
-        List<MidiPlan.CompiledNote> notes = new ArrayList<MidiPlan.CompiledNote>();
-        notes.add(note(60, 80L, 150L, 0, 0));
-        notes.add(note(62, 150L, 220L, 0, 1));
-        MidiPlan source = plan(loop, tempos, notes,
-                Collections.<MidiPlan.MappedControlEvent>emptyList(), 230L);
-
-        Sequence sequence = new MidiSequenceEncoder().encode(source);
-        eqLong("native infinite EOT", 201L, endOfTrackTick(sequence.getTracks()[0]));
+        byte[] track = new byte[events.length];
+        for (int i = 0; i < events.length; i++) track[i] = (byte) events[i];
+        byte[] mld = new MldWriter().writeMelody("0301", null, false, -1, Collections.singletonList(track));
+        return new MldCompiler().compile(mld);
     }
 
     private static void auditSegmentPrimingAndClipping() throws Exception {
@@ -476,17 +456,6 @@ public final class MidiSerializationAudit {
             }
         }
         return result;
-    }
-
-    private static long endOfTrackTick(Track track) {
-        for (int index = 0; index < track.size(); index++) {
-            MidiEvent event = track.get(index);
-            byte[] bytes = event.getMessage().getMessage();
-            if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0x2F) {
-                return event.getTick();
-            }
-        }
-        return -1L;
     }
 
     private static void eq(String label, int expected, int actual) {

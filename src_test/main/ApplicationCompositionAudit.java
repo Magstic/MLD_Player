@@ -287,9 +287,7 @@ public final class ApplicationCompositionAudit {
     }
 
     private static byte[] audioFixture() throws Exception {
-        ByteArrayOutputStream chunks = new ByteArrayOutputStream();
-        DataOutputStream out = new DataOutputStream(chunks);
-        writeBe32Chunk(out, "trac", new byte[] {
+        return fixture(new byte[] {
                 0x00, (byte) 0xFF, (byte) 0xFF, 0x00, 0x0B,
                 0x71, (byte) 0x84,
                 0x00, 0x45, 0x00,
@@ -297,20 +295,6 @@ public final class ApplicationCompositionAudit {
                 0x12, 0x34,
                 0x00, (byte) 0xFF, (byte) 0xDF, 0x00
         });
-        out.flush();
-
-        byte[] body = chunks.toByteArray();
-        ByteArrayOutputStream fileBytes = new ByteArrayOutputStream();
-        DataOutputStream file = new DataOutputStream(fileBytes);
-        file.writeBytes("melo");
-        file.writeInt(5 + body.length);
-        file.writeShort(0);
-        file.writeByte(1);
-        file.writeByte(1);
-        file.writeByte(1);
-        file.write(body);
-        file.flush();
-        return fileBytes.toByteArray();
     }
 
     private static void writeBe16Chunk(DataOutputStream out, String id, byte[] payload) throws Exception {

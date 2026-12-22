@@ -1,5 +1,7 @@
 package audio;
 
+import static mld.semantic.SemanticTestSupport.compile;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -26,6 +28,7 @@ import mld.semantic.MelodyProgram;
 import mld.semantic.NativeCompiler;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
+import mld.semantic.SemanticTestSupport;
 
 /** Deterministic codec, mixer, and sampled playback regressions. */
 public final class AudioRendererAudit {
@@ -1981,25 +1984,15 @@ public final class AudioRendererAudit {
         events.add(system(4, 9, 0xDD, 0x01));
         NativeProgram evolving = compile(events, 9);
         events.set(4, system(4, 9, 0xDD, 0x15)); // Five finite rewinds.
-        AudioRenderer renderer = new AudioRenderer();
-        StereoPcm linear = renderer.render(compile(events, 9));
-        short[] expected = linear.copyInterleavedPcm16();
-        AudioPlaybackSource source = renderer.preparePlayback(evolving);
-        AudioPcmTimeline timeline = source.forTransport(0, source.getLinearDurationMicros());
+        short[] expected = new AudioRenderer().render(compile(events, 9)).copyInterleavedPcm16();
         int continuedFrame = (int)((evolving.nativeLoop.initialEndMicros() + 10000L) * 32 / 1000);
-        int end = continuedFrame + 2 * 2240;
-        byte[] stepped = new byte[end * 4];
-        for (int start = 0; start < end; start += 509) {
-            byte[] window = timeline.renderFrames(start, Math.min(509, end - start));
-            System.arraycopy(window, 0, stepped, start * 4, window.length);
-        }
-        ByteBuffer actual = ByteBuffer.wrap(stepped).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < end * 2; i++) eq("evolving loop sample " + i, expected[i], actual.getShort());
-        byte[] firstRead = Arrays.copyOfRange(stepped, continuedFrame * 4, (continuedFrame + 128) * 4);
-        if (Arrays.equals(firstRead, new byte[512])
-                || !Arrays.equals(firstRead, timeline.renderFrames(continuedFrame, 128))) {
+        AudioPcmTimeline timeline = checkLoopFrames("sampled loop", evolving, expected, continuedFrame + 2 * 2240);
+        byte[] restored = timeline.renderFrames(continuedFrame, 128);
+        eq("backward read bytes", 512, restored.length);
+        if (Arrays.equals(restored, new byte[512])) {
             fail("evolving native PCM", "backward read did not restore the pre-loop voice tail");
         }
+        checkWindow("backward read", expected, continuedFrame, restored);
         byte[] seek = timeline.renderFrames(continuedFrame, 128, 20000L);
         if (!Arrays.equals(seek, new byte[512])) {
             fail("evolving native PCM seek", "a voice started before the seek was replayed");
@@ -2021,20 +2014,28 @@ public final class AudioRendererAudit {
         NativeProgram evolving = compiler.compile(trackFile(track)).getNativeProgram();
         track[track.length - 1] = 0x15;
         NativeProgram finite = compiler.compile(trackFile(track)).getNativeProgram();
-        AudioRenderer renderer = new AudioRenderer();
-        AudioPlaybackSource source = renderer.preparePlayback(evolving);
-        AudioPcmTimeline timeline = source.forTransport(0, source.getLinearDurationMicros());
-        if (!timeline.isInfinite()) {
-            fail("synth loop", "continuation did not use native PCM");
-        }
-        short[] expected = renderer.render(finite).copyInterleavedPcm16();
         int end = (int)(evolving.nativeLoop.initialEndMicros() * 32 / 1000) + 4000;
+        checkLoopFrames("FT synth loop", evolving, new AudioRenderer().render(finite).copyInterleavedPcm16(), end);
+    }
+
+    private static AudioPcmTimeline checkLoopFrames(
+            String name, NativeProgram evolving, short[] expected, int end) {
+        AudioPlaybackSource source = new AudioRenderer().preparePlayback(evolving);
+        AudioPcmTimeline timeline = source.forTransport(0, source.getLinearDurationMicros());
+        if (!timeline.isInfinite()) fail(name, "continuation did not use native PCM");
         for (int start = 0; start < end; start += 509) {
-            ByteBuffer actual = ByteBuffer.wrap(timeline.renderFrames(start, Math.min(509, end - start)))
-                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            for (int i = start * 2; actual.hasRemaining(); i++) {
-                if (expected[i] != actual.getShort()) fail("FT synth loop sample", Integer.toString(i));
-            }
+            int count = Math.min(509, end - start);
+            byte[] window = timeline.renderFrames(start, count);
+            eq(name + " bytes", count * 4, window.length);
+            checkWindow(name, expected, start, window);
+        }
+        return timeline;
+    }
+
+    private static void checkWindow(String name, short[] expected, int start, byte[] window) {
+        ByteBuffer actual = ByteBuffer.wrap(window).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int i = start * 2; actual.hasRemaining(); i++) {
+            if (expected[i] != actual.getShort()) fail(name + " sample", Integer.toString(i));
         }
     }
 
@@ -2351,38 +2352,15 @@ public final class AudioRendererAudit {
     }
 
     private static void assertSilent(String name, StereoPcm pcm) {
-        short[] samples = pcm.copyInterleavedPcm16();
-        for (int i = 0; i < samples.length; i++) {
-            if (samples[i] != 0) fail(name, "nonzero sample at index " + i);
-        }
+        if (pcm.getFrameCount() > 0) assertSilentRange(name, pcm, 0, pcm.getFrameCount());
     }
 
     private static void assertSilentAfter(
             String name, StereoPcm baseline, StereoPcm actual, int firstFrame) {
-        short[] baselinePcm = baseline.copyInterleavedPcm16();
-        short[] actualPcm = actual.copyInterleavedPcm16();
-        boolean baselineSignal = false;
-        int endFrame = baseline.getFrameCount();
-        for (int frame = firstFrame; frame < endFrame; frame++) {
-            int sample = frame * 2;
-            if (baselinePcm[sample] != 0 || baselinePcm[sample + 1] != 0) {
-                baselineSignal = true;
-            }
-            if (frame < actual.getFrameCount()) {
-                int actualSample = frame * 2;
-                if (actualPcm[actualSample] != 0 || actualPcm[actualSample + 1] != 0) {
-                    fail(name, "nonzero sample at frame " + frame);
-                }
-            }
+        assertSignalInRange(name + " baseline", baseline, firstFrame, baseline.getFrameCount());
+        if (firstFrame < actual.getFrameCount()) {
+            assertSilentRange(name, actual, firstFrame, actual.getFrameCount());
         }
-        if (!baselineSignal) fail(name + " baseline", "fixture has no post-control signal");
-    }
-
-    private static NativeProgram compile(List<TrackEvent> events, int totalRawTicks) {
-        MldDocument document = new MldDocument(
-                "melo", 0, 0, 0, 0, 1, 0, 0,
-                Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
-        return compile(document, events, totalRawTicks);
     }
 
     private static NativeProgram compileTracks(
@@ -2392,18 +2370,7 @@ public final class AudioRendererAudit {
                 Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
         List<DecodedTrack> tracks = new ArrayList<DecodedTrack>();
         for (int trackIndex = 0; trackIndex < trackEvents.size(); trackIndex++) {
-            List<TrackEvent> events = trackEvents.get(trackIndex);
-            int resourceCount = 0;
-            int systemCount = 0;
-            int machineCount = 0;
-            for (TrackEvent event : events) {
-                if (event instanceof ResourceEvent) resourceCount++;
-                if (event instanceof SystemEvent) systemCount++;
-                if (event instanceof MachineDependentEvent) machineCount++;
-            }
-            tracks.add(new DecodedTrack(
-                    trackIndex, 0, totalRawTicks, 0, resourceCount, systemCount, machineCount,
-                    events, Collections.<String>emptyList()));
+            tracks.add(SemanticTestSupport.decodedTrack(trackIndex, trackEvents.get(trackIndex), totalRawTicks));
         }
         return new NativeCompiler().compile(document, tracks);
     }
@@ -2412,22 +2379,6 @@ public final class AudioRendererAudit {
         List<List<TrackEvent>> tracks = new ArrayList<List<TrackEvent>>();
         for (int i = 0; i < count; i++) tracks.add(new ArrayList<TrackEvent>());
         return tracks;
-    }
-
-    private static NativeProgram compile(
-            MldDocument document, List<TrackEvent> events, int totalRawTicks) {
-        int resourceCount = 0;
-        int systemCount = 0;
-        int machineCount = 0;
-        for (TrackEvent event : events) {
-            if (event instanceof ResourceEvent) resourceCount++;
-            if (event instanceof SystemEvent) systemCount++;
-            if (event instanceof MachineDependentEvent) machineCount++;
-        }
-        DecodedTrack track = new DecodedTrack(
-                0, 0, totalRawTicks, 0, resourceCount, systemCount, machineCount,
-                events, Collections.<String>emptyList());
-        return new NativeCompiler().compile(document, Collections.singletonList(track));
     }
 
     private static MldDocument activeAdatDocument(

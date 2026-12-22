@@ -7,6 +7,7 @@ import java.io.DataOutputStream;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,7 +46,6 @@ public final class PlaybackInfrastructureAudit {
         }
         auditMasterVolumeScaling();
         auditPcmMasterVolumeScaling();
-        auditFluidSynthProtocol();
         auditFluidSynthLevel();
         auditPreviewDuration();
         auditFluidSynthProcessBuffers();
@@ -57,98 +57,61 @@ public final class PlaybackInfrastructureAudit {
         MasterVolume master = new MasterVolume(64);
         MasterVolumeReceiver receiver = new MasterVolumeReceiver(raw);
         receiver.setMasterVolume(master.getValue());
-        raw.clear();
+        raw.messages.clear();
 
-        receiver.send(shortMessage(ShortMessage.CONTROL_CHANGE, 2, 7, 100), 77L);
-        ShortMessage scaled = raw.lastShortMessage();
+        receiver.send(new ShortMessage(ShortMessage.CONTROL_CHANGE, 2, 7, 100), 77L);
+        eq("scaled message count", 1, raw.messages.size());
+        ShortMessage scaled = raw.messages.get(0);
         eq("scaled command", ShortMessage.CONTROL_CHANGE, scaled.getCommand());
         eq("scaled channel", 2, scaled.getChannel());
         eq("scaled controller", 7, scaled.getData1());
-        eq("scaled value", MasterVolume.scaleChannelVolume(100, 64), scaled.getData2());
-        eqLong("scaled timestamp", 77L, raw.lastTimestamp);
+        eq("scaled value", 50, scaled.getData2());
+        eq("scaled timestamp", 77L, raw.lastTimestamp);
 
-        raw.clear();
+        raw.messages.clear();
         master.setValue(127);
         receiver.setMasterVolume(master.getValue());
         eq("master refresh channel count", 16, raw.messages.size());
-        ShortMessage channelTwo = raw.shortMessageAt(2);
+        ShortMessage channelTwo = raw.messages.get(2);
         eq("master refresh channel", 2, channelTwo.getChannel());
         eq("master refresh value", 100, channelTwo.getData2());
 
         receiver.close();
     }
 
-
     private static void auditPcmMasterVolumeScaling() {
-        eq("PCM full positive", 12000, PcmPlaybackParticipant.scalePcmSample(12000, 127));
-        eq("PCM full negative", -12000, PcmPlaybackParticipant.scalePcmSample(-12000, 127));
-        eq("PCM mute positive", 0, PcmPlaybackParticipant.scalePcmSample(12000, 0));
-        eq("PCM mute negative", 0, PcmPlaybackParticipant.scalePcmSample(-12000, 0));
-        eq("PCM half positive", 6047, PcmPlaybackParticipant.scalePcmSample(12000, 64));
-        eq("PCM half negative", -6047, PcmPlaybackParticipant.scalePcmSample(-12000, 64));
-        eq("PCM minimum full", Short.MIN_VALUE,
-                PcmPlaybackParticipant.scalePcmSample(Short.MIN_VALUE, 127));
-        eq("PCM maximum full", Short.MAX_VALUE,
-                PcmPlaybackParticipant.scalePcmSample(Short.MAX_VALUE, 127));
+        checkPcmVolume(127, 12000, -12000, Short.MAX_VALUE, Short.MIN_VALUE);
+        checkPcmVolume(64, 6047, -6047, 16513, -16513);
+        checkPcmVolume(0, 0, 0, 0, 0);
+    }
 
-        byte[] stereo = pcm16le(12000, -12000, Short.MAX_VALUE, Short.MIN_VALUE);
-        PcmPlaybackParticipant.applyMasterVolume(stereo, 0);
-        for (int offset = 0; offset < stereo.length; offset += 2) {
-            eq("PCM mute byte pair " + offset, 0, pcm16leAt(stereo, offset));
+    private static void checkPcmVolume(int volume, int... expected) {
+        short[] stereo = {12000, -12000, Short.MAX_VALUE, Short.MIN_VALUE};
+        ByteBuffer pcm = ByteBuffer.allocate(stereo.length * Short.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        pcm.asShortBuffer().put(stereo);
+        PcmPlaybackParticipant.applyMasterVolume(pcm.array(), volume);
+        for (int i = 0; i < stereo.length; i++) {
+            eq("PCM volume " + volume + ", sample " + i, expected[i], pcm.getShort());
         }
-    }
-
-    private static byte[] pcm16le(int... samples) {
-        byte[] bytes = new byte[samples.length * 2];
-        for (int i = 0; i < samples.length; i++) {
-            int sample = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, samples[i]));
-            bytes[i * 2] = (byte) (sample & 0xFF);
-            bytes[i * 2 + 1] = (byte) ((sample >>> 8) & 0xFF);
-        }
-        return bytes;
-    }
-
-    private static int pcm16leAt(byte[] bytes, int offset) {
-        return (short) ((bytes[offset] & 0xFF) | (bytes[offset + 1] << 8));
-    }
-
-    private static void auditFluidSynthProtocol() throws Exception {
-        eqText("note on", "noteon 3 60 90",
-                FluidSynthBackend.commandFor(shortMessage(ShortMessage.NOTE_ON, 3, 60, 90)));
-        eqText("zero velocity note on", "noteoff 3 60",
-                FluidSynthBackend.commandFor(shortMessage(ShortMessage.NOTE_ON, 3, 60, 0)));
-        eqText("note off", "noteoff 4 61",
-                FluidSynthBackend.commandFor(shortMessage(ShortMessage.NOTE_OFF, 4, 61, 12)));
-        eqText("control", "cc 5 10 64",
-                FluidSynthBackend.commandFor(shortMessage(ShortMessage.CONTROL_CHANGE, 5, 10, 64)));
-        eqText("program", "prog 6 12",
-                FluidSynthBackend.commandFor(shortMessage(ShortMessage.PROGRAM_CHANGE, 6, 12, 0)));
-        eqText("bend", "pitch_bend 7 8193",
-                FluidSynthBackend.commandFor(shortMessage(ShortMessage.PITCH_BEND, 7, 1, 64)));
-        eqText("mute keeps voices alive", "gain 0.000010", FluidSynthBackend.gainCommand(0, 1.5));
-        eqText("gain full", "gain 1.500000", FluidSynthBackend.gainCommand(127, 1.5));
-        eqText("gain half", "gain 0.640000", FluidSynthBackend.gainCommand(64, 1.27));
-    }
-
-    private static ShortMessage shortMessage(int command, int channel, int data1, int data2) throws Exception {
-        ShortMessage message = new ShortMessage();
-        message.setMessage(command, channel, data1, data2);
-        return message;
     }
 
     private static void auditFluidSynthLevel() throws Exception {
         ByteBuffer samples = ByteBuffer.allocate(44100 * 2 * Float.BYTES);
-        eqText("silence", "0.2", Double.toString(FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()))));
+        checkLevel("silence", 0.2, samples);
         samples.putFloat(0.0f).putFloat(0.5f);
-        eqText("quiet bank, right peak", "1.26",
-                Double.toString(FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()))));
-        samples.putFloat(samples.capacity() - 4, 2.0f);
-        eqText("late overload", "0.315",
-                Double.toString(FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()))));
+        checkLevel("quiet bank, right peak", 1.26, samples);
+        samples.putFloat(samples.capacity() - Float.BYTES, 2.0f);
+        checkLevel("late overload", 0.315, samples);
         samples.rewind();
         while (samples.hasRemaining()) samples.putFloat(0.25f);
-        eqText("sustained chord", "0.4",
-                Double.toString(FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()))));
+        checkLevel("sustained chord", 0.4, samples);
+    }
+
+    private static void checkLevel(String label, double expected, ByteBuffer samples) throws Exception {
+        double actual = FluidSynthLevel.analyze(new ByteArrayInputStream(samples.array()));
+        if (!(Math.abs(expected - actual) < 1e-9)) {
+            throw new AssertionError(label + ": expected " + expected + ", got " + actual);
+        }
     }
 
     private static PlaybackContent score(int notes) throws Exception {
@@ -156,8 +119,8 @@ public final class PlaybackInfrastructureAudit {
         Track track = sequence.createTrack();
         for (int i = 0; i < notes; i++) {
             long tick = i * 1920L;
-            track.add(new MidiEvent(shortMessage(ShortMessage.NOTE_ON, 0, 60, 90), tick));
-            track.add(new MidiEvent(shortMessage(ShortMessage.NOTE_OFF, 0, 60, 0), tick + 96));
+            track.add(new MidiEvent(new ShortMessage(ShortMessage.NOTE_ON, 0, 60, 90), tick));
+            track.add(new MidiEvent(new ShortMessage(ShortMessage.NOTE_OFF, 0, 60, 0), tick + 96));
         }
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         MidiSystem.write(sequence, 0, bytes);
@@ -167,8 +130,8 @@ public final class PlaybackInfrastructureAudit {
     private static void auditPreviewDuration() throws Exception {
         PlaybackContent content = score(24);
         Sequence preview = MidiPlaybackParticipant.levelPreview(content);
-        eqLong("preview skips gaps", 7200000L, preview.getMicrosecondLength());
-        eqLong("original timing untouched", 230500000L, content.standardMidi.durationMicros);
+        eq("preview skips gaps", 7200000L, preview.getMicrosecondLength());
+        eq("original timing untouched", 230500000L, content.standardMidi.durationMicros);
     }
 
     private static void auditFluidSynthProcessBuffers() throws Exception {
@@ -200,10 +163,13 @@ public final class PlaybackInfrastructureAudit {
                     connection.syncVolume(master);
                     connection.syncVolume(master);
                     connection.sendBatch(Arrays.asList(
-                            shortMessage(ShortMessage.CONTROL_CHANGE, 0, 7, 100),
-                            shortMessage(ShortMessage.NOTE_ON, 0, 60, 90),
-                            shortMessage(ShortMessage.NOTE_ON, 1, 64, 87),
-                            shortMessage(ShortMessage.NOTE_OFF, 0, 60, 0)));
+                            new ShortMessage(ShortMessage.PROGRAM_CHANGE, 6, 12, 0),
+                            new ShortMessage(ShortMessage.PITCH_BEND, 7, 1, 64),
+                            new ShortMessage(ShortMessage.CONTROL_CHANGE, 0, 7, 100),
+                            new ShortMessage(ShortMessage.NOTE_ON, 0, 60, 90),
+                            new ShortMessage(ShortMessage.NOTE_ON, 1, 64, 87),
+                            new ShortMessage(ShortMessage.NOTE_ON, 1, 64, 0),
+                            new ShortMessage(ShortMessage.NOTE_OFF, 0, 60, 12)));
                     master.setValue(0);
                     connection.syncVolume(master);
                     master.setValue(127);
@@ -244,10 +210,11 @@ public final class PlaybackInfrastructureAudit {
                 throw new AssertionError("FluidSynth output lacks scheduling margin: period="
                         + periodMicros + "us, buffer=" + bufferMicros + "us");
             }
-            int firstCommand = lines.indexOf(FluidSynthBackend.gainCommand(64, 1.26));
-            List<String> commands = Arrays.asList(FluidSynthBackend.gainCommand(64, 1.26), "cc 0 7 100",
-                    "noteon 0 60 90", "noteon 1 64 87", "noteoff 0 60", "gain 0.000010",
-                    "gain 1.260000", "reset", "quit");
+            List<String> commands = Arrays.asList(
+                    "gain 0.634961", "prog 6 12", "pitch_bend 7 8193", "cc 0 7 100",
+                    "noteon 0 60 90", "noteon 1 64 87", "noteoff 1 64", "noteoff 0 60",
+                    "gain 0.000010", "gain 1.260000", "reset", "quit");
+            int firstCommand = lines.indexOf(commands.get(0));
             if (!lines.contains(soundFont.toString()) || firstCommand < 0
                     || !commands.equals(lines.subList(firstCommand, lines.size()))) {
                 throw new AssertionError("FluidSynth launch/send/close lifecycle lost or reordered commands");
@@ -275,7 +242,7 @@ public final class PlaybackInfrastructureAudit {
         if (Arrays.asList(args).contains("-F")) {
             StandardMidiFile score = StandardMidiFile.read(new ByteArrayInputStream(
                     Files.readAllBytes(Paths.get(args[args.length - 1]))));
-            eqLong("preview timing", 500000L, score.durationMicros);
+            eq("preview timing", 500000L, score.durationMicros);
             DataOutputStream output = new DataOutputStream(System.out);
             output.writeFloat(0.5f);
             output.writeFloat(-0.25f);
@@ -310,49 +277,24 @@ public final class PlaybackInfrastructureAudit {
         }
     }
 
-    private static void eq(String label, int expected, int actual) {
+    private static void eq(String label, long expected, long actual) {
         if (expected != actual) {
-            throw new AssertionError(label + ": expected " + expected + ", got " + actual);
-        }
-    }
-
-    private static void eqLong(String label, long expected, long actual) {
-        if (expected != actual) {
-            throw new AssertionError(label + ": expected " + expected + ", got " + actual);
-        }
-    }
-
-    private static void eqText(String label, String expected, String actual) {
-        if (expected == null ? actual != null : !expected.equals(actual)) {
             throw new AssertionError(label + ": expected " + expected + ", got " + actual);
         }
     }
 
     private static final class RecordingReceiver implements Receiver {
-        final List<MidiMessage> messages = new ArrayList<MidiMessage>();
+        final List<ShortMessage> messages = new ArrayList<>();
         long lastTimestamp;
 
         @Override
         public void send(MidiMessage message, long timeStamp) {
-            messages.add((MidiMessage) message.clone());
+            messages.add((ShortMessage) message.clone());
             lastTimestamp = timeStamp;
         }
 
         @Override
         public void close() {
-        }
-
-        void clear() {
-            messages.clear();
-            lastTimestamp = 0L;
-        }
-
-        ShortMessage lastShortMessage() {
-            return shortMessageAt(messages.size() - 1);
-        }
-
-        ShortMessage shortMessageAt(int index) {
-            return (ShortMessage) messages.get(index);
         }
     }
 }

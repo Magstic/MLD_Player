@@ -1,5 +1,8 @@
 package mld.semantic;
 
+import static mld.semantic.SemanticTestSupport.decode;
+import static mld.semantic.SemanticTestSupport.file;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -10,13 +13,11 @@ import javax.sound.midi.ShortMessage;
 import javax.sound.midi.Track;
 
 import midi.MidiSequenceEncoder;
-import mld.format.MldDocument;
 import mld.decode.NoteEvent;
 import mld.decode.MachineDependentEvent;
 import mld.decode.ReservedEvent;
 import mld.decode.SystemEvent;
 import mld.decode.DecodedTrack;
-import mld.decode.TrackDecoder;
 import mld.decode.TrackEvent;
 
 /** Standalone regression audit for ordinary-note rules established across the supplied MFi5 DLL families. */
@@ -28,7 +29,6 @@ public final class OrdinaryNoteSemanticsAudit {
         auditGateRefresh();
         auditExpiryTie();
         auditZeroGateMidiBoundary();
-        auditPatchModeHelperBoundary();
         auditInitialPercussionMask();
         auditBaPercussionBitAndModeSeparation();
         auditBaCanReturnChannel9ToOrdinary();
@@ -255,15 +255,6 @@ public final class OrdinaryNoteSemanticsAudit {
         if (note.endOrder <= note.order) fail("zero gate order", "expiry must follow its note-on");
     }
 
-    private static void auditPatchModeHelperBoundary() {
-        List<TrackEvent> events = new ArrayList<TrackEvent>();
-        events.add(system(0, 0, 0, 0xBA, 0x02)); // BA mode 2 updates mode only.
-        events.add(note(1, 0, 0, 0, 10, 5, 20, 0, 1));
-        SemanticTestSupport result = compile(events, 5);
-        eq("BA mode2 alone keeps current suppression flag", 1, result.program.melody.notes.size());
-        eq("mode2 ordinary pitch base", 55, result.midi.notes.get(0).midiNote);
-    }
-
     private static void auditInitialPercussionMask() {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
         events.add(mapVoice(0, 0, 9));
@@ -291,8 +282,9 @@ public final class OrdinaryNoteSemanticsAudit {
 
         List<TrackEvent> mode2Events = new ArrayList<TrackEvent>();
         mode2Events.add(system(0, 0, 0, 0xBA, 0x02)); // mode 2, percussion bit clear.
-        mode2Events.add(note(1, 1, 1, 0, 10, 1, 20, 0, 1));
-        SemanticTestSupport mode2 = compile(mode2Events, 2);
+        mode2Events.add(note(1, 0, 0, 0, 10, 1, 20, 0, 1));
+        SemanticTestSupport mode2 = compile(mode2Events, 1);
+        eq("BA mode2 alone keeps current suppression flag", 1, mode2.program.melody.notes.size());
         MelodyProgram.NativeNote mode2Note = mode2.program.melody.notes.get(0);
         eq("BA mode2 remains mode2", 2, mode2Note.channel.mode);
         if (mode2Note.channel.percussion) fail("BA mode2 percussion", "mode 2 must remain ordinary");
@@ -393,28 +385,8 @@ public final class OrdinaryNoteSemanticsAudit {
         eq("sounding gate retains original velocity", 40, note.velocity);
     }
 
-    private static DecodedTrack decode(int noteExtraBytes, int exstSize, byte[] payload) throws Exception {
-        MldDocument file = file(noteExtraBytes, exstSize);
-        return new TrackDecoder().decode(file, SemanticTestSupport.track(payload));
-    }
-
     private static SemanticTestSupport compile(List<TrackEvent> events, int totalRawTicks) {
-        int noteCount = 0;
-        int systemCount = 0;
-        for (TrackEvent event : events) {
-            if (event instanceof NoteEvent) noteCount++;
-            if (event instanceof SystemEvent) systemCount++;
-        }
-        DecodedTrack decoded = new DecodedTrack(
-                0, 0, totalRawTicks, noteCount, 0, systemCount, 0,
-                events, Collections.<String>emptyList());
-        return SemanticTestSupport.compile(file(1, 0), decoded);
-    }
-
-    private static MldDocument file(int noteExtraBytes, int exstSize) {
-        return new MldDocument(
-                "melo", 0, 0, 0, 0, 1, noteExtraBytes, exstSize,
-                Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
+        return SemanticTestSupport.compile(file(1, 0), SemanticTestSupport.decodedTrack(0, events, totalRawTicks));
     }
 
     private static NoteEvent note(

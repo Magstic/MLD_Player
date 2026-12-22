@@ -1,11 +1,12 @@
 package mld.semantic;
 
+import static mld.semantic.SemanticTestSupport.compile;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
 import mld.decode.ResourceEvent;
 import mld.decode.SystemEvent;
@@ -557,28 +558,6 @@ public final class AudioSemanticAudit {
         same("71:84 channel 3 renderer verified",
                 AudioProgram.RendererSupport.VERIFIED_8001_4BIT,
                 channel3.rendererSupport);
-    }
-
-    private static NativeProgram compile(MldDocument document, List<TrackEvent> events, int totalRawTicks) {
-        int resourceCount = 0;
-        int systemCount = 0;
-        int machineCount = 0;
-        for (TrackEvent event : events) {
-            if (event instanceof ResourceEvent) resourceCount++;
-            if (event instanceof SystemEvent) systemCount++;
-            if (event instanceof MachineDependentEvent) machineCount++;
-        }
-        DecodedTrack track = new DecodedTrack(
-                0,
-                0,
-                totalRawTicks,
-                0,
-                resourceCount,
-                systemCount,
-                machineCount,
-                events,
-                Collections.<String>emptyList());
-        return new NativeCompiler().compile(document, Collections.singletonList(track));
     }
 
     private static MldDocument document() {

@@ -1,5 +1,7 @@
 package mld.semantic;
 
+import static mld.semantic.SemanticTestSupport.compile;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -220,19 +222,6 @@ public final class ResourceSemanticsAudit {
         eq("7F90 synth lane1 mapped channel", 1, synth31.logicalChannel);
         isTrue("7F90 synth lane1 channel gate", synth31.channelDispatchEligible);
         isTrue("7F90 synth raw31 conditional clear", synth31.clearWhenOutOfRange);
-    }
-
-    private static NativeProgram compile(MldDocument file, List<TrackEvent> events, int totalRawTicks) {
-        int resourceCount = 0;
-        int systemCount = 0;
-        for (TrackEvent event : events) {
-            if (event instanceof ResourceEvent) resourceCount++;
-            if (event instanceof SystemEvent) systemCount++;
-        }
-        DecodedTrack decoded = new DecodedTrack(
-                0, 0, totalRawTicks, 0, resourceCount, systemCount, 0,
-                events, Collections.<String>emptyList());
-        return new NativeCompiler().compile(file, Collections.singletonList(decoded));
     }
 
     private static MldDocument emptyFile(int noteExtraBytes, int exstSize) {

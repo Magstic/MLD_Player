@@ -45,9 +45,7 @@
     </target>
 
     <target name="test" depends="-test-compile" description="Run all project audits.">
-        <audit classname="mld.api.InstrumentMappingAudit">
-            <sysproperty key="mld.audit.instrumentMappingDir" file="${build.dir}/instrument-mapping"/>
-        </audit>
+        <audit classname="mld.api.InstrumentMappingAudit"/>
         <audit classname="mld.format.FormatDecodeFoundationAudit"/>
         <audit classname="mld.api.PublicApiAudit"/>
         <audit classname="architecture.ArchitectureClosureAudit">

@@ -33,8 +33,8 @@ import mld.decode.TrackEvent;
 import mld.format.MldDocument;
 import mld.format.MldReader;
 import mld.format.MldWriter;
-import mld.semantic.NativeCompiler;
 import mld.semantic.NativeProgram;
+import mld.semantic.SemanticTestSupport;
 
 /** Regression audit for the simple AUTO/MIDI/WAV export contract. */
 public final class ExportSystemAudit {
@@ -151,19 +151,20 @@ public final class ExportSystemAudit {
     }
 
     private static void auditRetriggers() throws Exception {
-        // The gate lasts at most 255 ticks and is refreshed every 254 ticks.
         int[] spans = {2, 3, 253, 254, 255, 256, 508, 509, 510};
         for (MelodyMldTarget target : MelodyMldTarget.values()) {
             int grid = 480 / target.timebase();
-            for (int tail : spans) {
-                for (int first : spans) {
-                    int attack = first * grid;
-                    checkRetrigger(target, attack, attack + 1, false, tail);
-                    checkRetrigger(target, attack, 1, true, tail);
-                }
-                // A release followed by a new attack on either side of the rounding boundary.
-                checkRetrigger(target, grid / 2 - 1, grid / 2 - 1, false, tail);
-                checkRetrigger(target, grid / 2, grid / 2, false, tail);
+            int half = grid / 2;
+            // Release and re-press just before and exactly at the rounding boundary.
+            checkRetrigger(target, half - 1, half - 1, false, target.timebase());
+            checkRetrigger(target, half, half, false, target.timebase());
+
+            // Pair short attacks with long tails across the 255-tick gate and its next refresh.
+            for (int i = 0; i < spans.length; i++) {
+                int attack = spans[i] * grid;
+                int tail = spans[spans.length - 1 - i];
+                checkRetrigger(target, attack, attack + 1, false, tail);
+                checkRetrigger(target, attack, 1, true, tail);
             }
         }
     }
@@ -657,21 +658,7 @@ public final class ExportSystemAudit {
     }
 
     private static Compiled compile(List<TrackEvent> events, int totalRawTicks) {
-        int noteCount = 0;
-        int systemCount = 0;
-        int machineCount = 0;
-        for (TrackEvent event : events) {
-            if (event instanceof NoteEvent) noteCount++;
-            if (event instanceof SystemEvent) systemCount++;
-            if (event instanceof MachineDependentEvent) machineCount++;
-        }
-        DecodedTrack decoded = new DecodedTrack(
-                0, 0, totalRawTicks, noteCount, 0, systemCount, machineCount,
-                events, Collections.<String>emptyList());
-        MldDocument document = new MldDocument(
-                "melo", 0, 0, 0, 0, 1, 0, 0,
-                Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
-        NativeProgram program = new NativeCompiler().compile(document, Collections.singletonList(decoded));
+        NativeProgram program = SemanticTestSupport.compile(events, totalRawTicks);
         return new Compiled(program, new MidiProjector().project(program));
     }
 

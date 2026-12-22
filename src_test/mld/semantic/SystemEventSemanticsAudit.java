@@ -1,18 +1,19 @@
 package mld.semantic;
 
+import static mld.semantic.SemanticTestSupport.decode;
+import static mld.semantic.SemanticTestSupport.file;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 import javax.sound.midi.ShortMessage;
 
-import mld.format.MldDocument;
 import mld.decode.MachineDependentEvent;
 import mld.decode.NoteEvent;
 import mld.decode.ReservedEvent;
 import mld.decode.SystemEvent;
 import mld.decode.DecodedTrack;
-import mld.decode.TrackDecoder;
 import mld.decode.TrackEvent;
 import midi.MidiPlan;
 
@@ -31,7 +32,6 @@ public final class SystemEventSemanticsAudit {
         auditPitchRangeDeferredApply();
         auditFinePitchCache();
         auditFiniteMiddleLoopContinuesSuffix();
-        auditDecodedFiniteMiddleLoop();
         auditLoopReplaysTimingState();
         auditLoopMetadataTrackGate();
         auditLoopStartOverwrite();
@@ -291,13 +291,14 @@ public final class SystemEventSemanticsAudit {
         eq("E9 fine cache feeds E4", 8256, bendValue);
     }
 
-    private static void auditFiniteMiddleLoopContinuesSuffix() {
-        List<TrackEvent> events = new ArrayList<TrackEvent>();
-        events.add(system(0, 0, 10, 10, 0xDD, 0x00)); // slot0 start
-        events.add(system(0, 1, 10, 20, 0xB3, 0x11)); // loop body
-        events.add(system(0, 2, 10, 30, 0xDD, 0x05)); // slot0 end, N=1
-        events.add(system(0, 3, 10, 40, 0xB3, 0x22)); // suffix
-        SemanticTestSupport result = compile(events, 40);
+    private static void auditFiniteMiddleLoopContinuesSuffix() throws Exception {
+        DecodedTrack decoded = decode(0, 0, new byte[] {
+                0x0A, (byte) 0xFF, (byte) 0xDD, 0x00, // slot0 start @10
+                0x0A, (byte) 0xFF, (byte) 0xB3, 0x11, // body @20
+                0x0A, (byte) 0xFF, (byte) 0xDD, 0x05, // end N=1 @30
+                0x0A, (byte) 0xFF, (byte) 0xB3, 0x22  // suffix @40
+        });
+        SemanticTestSupport result = SemanticTestSupport.compile(file(0, 0), decoded);
 
         isTrue("finite middle DD activation", result.program.loop.hasNativeLoops());
         isFalse("finite middle DD has no transport cycle", result.program.loop.hasInfiniteLoop());
@@ -312,22 +313,6 @@ public final class SystemEventSemanticsAudit {
         eq("finite middle suffix executions", 1, countUnmappedValue(result, 0xB3, 0x22));
         eqInts("finite middle execution ticks", new int[] {20, 40, 60}, unmappedTicks(result, 0xB3));
         eq("finite middle linear end includes suffix", 60, result.program.linearEndRawTick);
-    }
-
-    private static void auditDecodedFiniteMiddleLoop() throws Exception {
-        DecodedTrack decoded = decode(0, 0, new byte[] {
-                0x0A, (byte) 0xFF, (byte) 0xDD, 0x00, // slot0 start @10
-                0x0A, (byte) 0xFF, (byte) 0xB3, 0x11, // body @20
-                0x0A, (byte) 0xFF, (byte) 0xDD, 0x05, // end N=1 @30
-                0x0A, (byte) 0xFF, (byte) 0xB3, 0x22  // suffix @40
-        });
-        SemanticTestSupport result = SemanticTestSupport.compile(file(0, 0), decoded);
-
-        eq("decoded finite DD rewind count", 1, result.program.loop.finiteRewindCount);
-        eq("decoded finite DD body executions", 2, countUnmappedValue(result, 0xB3, 0x11));
-        eq("decoded finite DD suffix executions", 1, countUnmappedValue(result, 0xB3, 0x22));
-        eqInts("decoded finite DD execution ticks", new int[] {20, 40, 60}, unmappedTicks(result, 0xB3));
-        eq("decoded finite DD reaches suffix end", 60, result.program.linearEndRawTick);
     }
 
     private static void auditLoopReplaysTimingState() {
@@ -606,22 +591,8 @@ public final class SystemEventSemanticsAudit {
         eq("zero-duration DD native end", 10, result.program.linearEndRawTick);
     }
 
-    private static DecodedTrack decode(int noteExtraBytes, int exstSize, byte[] payload) throws Exception {
-        MldDocument file = file(noteExtraBytes, exstSize);
-        return new TrackDecoder().decode(file, SemanticTestSupport.track(payload));
-    }
-
     private static SemanticTestSupport compile(List<TrackEvent> events, int totalRawTicks) {
-        int noteCount = 0;
-        int systemCount = 0;
-        for (TrackEvent event : events) {
-            if (event instanceof NoteEvent) noteCount++;
-            if (event instanceof SystemEvent) systemCount++;
-        }
-        DecodedTrack decoded = new DecodedTrack(
-                0, 0, totalRawTicks, noteCount, 0, systemCount, 0,
-                events, Collections.<String>emptyList());
-        return SemanticTestSupport.compile(file(0, 0), decoded);
+        return SemanticTestSupport.compile(file(0, 0), SemanticTestSupport.decodedTrack(0, events, totalRawTicks));
     }
 
     private static SemanticTestSupport compileTracks(List<TrackEvent> events) {
@@ -630,27 +601,15 @@ public final class SystemEventSemanticsAudit {
         List<DecodedTrack> tracks = new ArrayList<DecodedTrack>();
         for (int trackIndex = 0; trackIndex <= maxTrack; trackIndex++) {
             List<TrackEvent> trackEvents = new ArrayList<TrackEvent>();
-            int noteCount = 0;
-            int systemCount = 0;
             int totalRawTicks = 0;
             for (TrackEvent event : events) {
                 if (event.trackIndex != trackIndex) continue;
                 trackEvents.add(event);
                 totalRawTicks = Math.max(totalRawTicks, event.rawTick);
-                if (event instanceof NoteEvent) noteCount++;
-                if (event instanceof SystemEvent) systemCount++;
             }
-            tracks.add(new DecodedTrack(
-                    trackIndex, 0, totalRawTicks, noteCount, 0, systemCount, 0,
-                    trackEvents, Collections.<String>emptyList()));
+            tracks.add(SemanticTestSupport.decodedTrack(trackIndex, trackEvents, totalRawTicks));
         }
         return SemanticTestSupport.compile(file(0, 0), tracks);
-    }
-
-    private static MldDocument file(int noteExtraBytes, int exstSize) {
-        return new MldDocument(
-                "melo", 0, 0, 0, 0, 1, noteExtraBytes, exstSize,
-                Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
     }
 
     private static NoteEvent note(int trackIndex, int eventIndex, int rawTick, int gate) {

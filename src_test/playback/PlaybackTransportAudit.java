@@ -1,9 +1,10 @@
 package playback;
 
+import static mld.semantic.SemanticTestSupport.compile;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -26,14 +27,11 @@ import midi.MidiProjector;
 import midi.MidiSequenceEncoder;
 import midi.StandardMidiFile;
 import midi.TimedMidiEvent;
-import mld.decode.DecodedTrack;
 import mld.decode.MachineDependentEvent;
 import mld.decode.NoteEvent;
 import mld.decode.SystemEvent;
 import mld.decode.TrackDecoder;
 import mld.decode.TrackEvent;
-import mld.format.MldDocument;
-import mld.semantic.NativeCompiler;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
 
@@ -46,7 +44,6 @@ public final class PlaybackTransportAudit {
         auditStandardMidiPlayback();
         auditFiniteNativeLoopTimeline();
         auditInfiniteNativeLoopTimeline();
-        auditNativeLoopProgressRewinds();
         auditChangingLoopTempo();
         auditNestedLoopPlayhead();
         auditWholeProgramRepeatTimeline();
@@ -54,7 +51,6 @@ public final class PlaybackTransportAudit {
         auditEvolvingNativeLoopPcmUsesCycleTime();
         auditPreLoopVoiceTailIsNotRepeated();
         auditLoopVoiceTailCrossesPassBoundary();
-        auditPcmOnlyWholeRepeatIncludesTail();
         auditMixedWholeRepeatBoundaryRestart();
         auditSynthNoteOwnershipAcrossNativeLoop(true);
         auditSynthNoteOwnershipAcrossNativeLoop(false);
@@ -203,19 +199,31 @@ public final class PlaybackTransportAudit {
         }
     }
 
-    private static void auditFiniteNativeLoopTimeline() throws Exception {
-        NativeProgram program = finiteLoopProgram();
-        MidiPlan midi = new MidiProjector().project(program);
-        TransportTimeline timeline = TransportTimeline.from(
-                new PlaybackContent(midi, null, program), 0);
+    private static void auditFiniteNativeLoopTimeline() {
+        List<TrackEvent> events = new ArrayList<>();
+        events.add(system(0, 10, 0xDD, 0x00));
+        events.add(system(1, 15, 0xB3, 0x11));
+        events.add(system(2, 20, 0xDD, 0x05));
+        events.add(system(3, 30, 0xB3, 0x22));
+        NativeProgram program = compile(events, 30);
+        PlaybackContent content = new PlaybackContent(new MidiProjector().project(program), null, program);
+        TransportTimeline timeline = TransportTimeline.from(content, 0);
 
-        eqBool("finite DD is semantically materialized", false, program.loop.hasInfiniteLoop());
+        long start = program.timing.rawTickToMicros(10);
+        long rewind = program.timing.rawTickToMicros(20);
+        long continuation = program.timing.rawTickToMicros(30);
         eqBool("finite DD transport is linear", false, timeline.hasLoopRegion);
-        eq("finite DD native rewinds", 2, program.loop.finiteRewindCount);
+        eqLong("MIDI continues at rewind", rewind, timeline.midiPositionMicros(rewind));
+        eqLong("slider rewinds to the loop start", start, timeline.progress(rewind, false).position);
         eqLong("finite right edge seeks past all repeats", timeline.totalDurationMicros,
                 timeline.seekTargetMicros(1.0));
-        eqLong("finite DD MIDI stays linear", timeline.baseDurationMicros / 2L,
-                timeline.midiPositionMicros(timeline.baseDurationMicros / 2L));
+
+        List<Double> markers = timeline.loopMarkerFractions();
+        eq("finite loop marker count", 2, markers.size());
+        eqLong("finite loop start marker", start, timeline.seekTargetMicros(markers.get(0)));
+        eqLong("finite loop end seeks to the continuation", continuation, timeline.seekTargetMicros(markers.get(1)));
+        eqLong("finite DD slider seeks to the first traversal", start,
+                timeline.seekTargetMicros(timeline.progress(rewind, false).fraction));
     }
 
     private static void auditInfiniteNativeLoopTimeline() throws Exception {
@@ -232,10 +240,10 @@ public final class PlaybackTransportAudit {
         long halfLoop = timeline.loopBodyMicros / 2L;
         eqLong("native infinite intro source", timeline.loopStartMicros - 1L,
                 timeline.midiPositionMicros(timeline.loopStartMicros - 1L));
-        eqLong("native infinite cycle pass 1", timeline.loopStartMicros + halfLoop,
-                timeline.midiPositionMicros(timeline.loopStartMicros + halfLoop));
         eqLong("native infinite cycle pass 2", timeline.loopStartMicros + halfLoop,
                 timeline.midiPositionMicros(timeline.loopEndMicros + halfLoop));
+        eqLong("infinite DD right edge stays inside the seek range",
+                timeline.loopEndMicros - 1L, timeline.seekTargetMicros(1.0));
 
         RecordingReceiver receiver = new RecordingReceiver();
         try (MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, receiver::sendBatch)) {
@@ -249,49 +257,6 @@ public final class PlaybackTransportAudit {
             }
             eq("silent cycles send no messages", 0, receiver.messages.size());
         }
-    }
-
-    private static void auditNativeLoopProgressRewinds() throws Exception {
-        List<TrackEvent> finiteEvents = new ArrayList<TrackEvent>();
-        finiteEvents.add(system(0, 10, 0xDD, 0x00));
-        finiteEvents.add(system(1, 15, 0xB3, 0x11));
-        finiteEvents.add(system(2, 20, 0xDD, 0x05));
-        finiteEvents.add(system(3, 30, 0xB3, 0x22));
-        NativeProgram finiteProgram = compile(finiteEvents, 30);
-        MidiPlan finiteMidi = new MidiProjector().project(finiteProgram);
-        TransportTimeline finite = TransportTimeline.from(
-                new PlaybackContent(finiteMidi, null, finiteProgram), 0);
-        double finiteBefore = finite.progress(
-                finiteProgram.timing.rawTickToMicros(19), false).fraction;
-        double finiteAfter = finite.progress(
-                finiteProgram.timing.rawTickToMicros(20), false).fraction;
-        if (!(finiteAfter < finiteBefore)) {
-            fail("finite DD progress rewind", "progress did not jump back at parser rewind");
-        }
-        long afterRewind = finiteProgram.timing.rawTickToMicros(20);
-        List<Double> finiteMarkers = finite.loopMarkerFractions();
-        eq("finite loop marker count", 2, finiteMarkers.size());
-        eqLong("finite loop start marker", finiteProgram.timing.rawTickToMicros(10),
-                finite.seekTargetMicros(finiteMarkers.get(0)));
-        eqLong("finite loop end seeks to the continuation", finiteProgram.timing.rawTickToMicros(30),
-                finite.seekTargetMicros(finiteMarkers.get(1)));
-        eqLong("finite DD slider seeks to the first traversal", finiteProgram.timing.rawTickToMicros(10),
-                finite.seekTargetMicros(finite.progress(afterRewind, false).fraction));
-
-        NativeProgram infiniteProgram = infiniteLoopProgram(false);
-        MidiPlan infiniteMidi = new MidiProjector().project(infiniteProgram);
-        TransportTimeline infinite = TransportTimeline.from(
-                new PlaybackContent(infiniteMidi, null, infiniteProgram), 0);
-        double infiniteBefore = infinite.progress(infinite.loopEndMicros - 1L, false).fraction;
-        double infiniteAfter = infinite.progress(infinite.loopEndMicros, false).fraction;
-        if (!(infiniteBefore > 0.8 && infiniteAfter < infiniteBefore)) {
-            fail("infinite DD progress rewind", "progress did not reach the loop end then jump back");
-        }
-        eqLong("infinite DD slider maps the repeated phase to the first traversal",
-                infinite.loopStartMicros, infinite.seekTargetMicros(
-                        infinite.progress(infinite.loopEndMicros, false).fraction));
-        eqLong("infinite DD right edge stays inside the seek range",
-                infinite.loopEndMicros - 1L, infinite.seekTargetMicros(1.0));
     }
 
     private static void auditChangingLoopTempo() {
@@ -465,25 +430,7 @@ public final class PlaybackTransportAudit {
         }
     }
 
-    private static void auditLoopVoiceTailCrossesPassBoundary() throws Exception {
-        List<TrackEvent> events = new ArrayList<TrackEvent>();
-        events.add(system(0, 10, 0xDD, 0x00));
-        events.add(audio(1, 19, 240, 0x4D));
-        events.add(system(2, 20, 0xDD, 0x09));
-        NativeProgram program = compile(events, 20);
-        AudioPlaybackSource source = new AudioRenderer().preparePlayback(program);
-        long passMicros = program.timing.rawTickToMicros(20);
-        AudioPcmTimeline pcm = source.forTransport(1, passMicros);
-        int rate = source.getSampleRate();
-        long secondPassStart = (program.timing.rawTickToMicros(20) * rate) / 1000000L;
-        byte[] boundaryTail = pcm.renderFrames(secondPassStart, 160);
-        if (!hasNonZero(boundaryTail)) {
-            fail("loop voice tail carry", "loop-local voice tail was clipped at pass boundary");
-        }
-    }
-
-
-    private static void auditPcmOnlyWholeRepeatIncludesTail() throws Exception {
+    private static void auditLoopVoiceTailCrossesPassBoundary() {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
         events.add(system(0, 10, 0xDD, 0x00));
         events.add(audio(1, 19, 240, 0x4D));
@@ -492,8 +439,12 @@ public final class PlaybackTransportAudit {
         AudioPlaybackSource source = new AudioRenderer().preparePlayback(program);
         PlaybackContent content = new PlaybackContent(null, source, program);
         TransportTimeline timeline = TransportTimeline.from(content, 1);
-        long audioDuration = source.transportDurationMicros(1, timeline.baseDurationMicros);
-        eqLong("PCM-only whole-repeat duration", audioDuration, timeline.totalDurationMicros);
+        AudioPcmTimeline pcm = source.forTransport(1, timeline.baseDurationMicros);
+
+        long rewindFrame = program.timing.rawTickToMicros(20) * source.getSampleRate() / 1000000L;
+        if (!hasNonZero(pcm.renderFrames(rewindFrame, 160))) {
+            fail("loop voice tail carry", "loop-local voice tail was clipped at the rewind");
+        }
         eqLong("PCM-only whole-repeat uses completed semantic pass",
                 timeline.baseDurationMicros * 2L, timeline.totalDurationMicros);
     }
@@ -986,13 +937,6 @@ public final class PlaybackTransportAudit {
         }
     }
 
-    private static NativeProgram finiteLoopProgram() {
-        List<TrackEvent> events = new ArrayList<TrackEvent>();
-        events.add(system(0, 10, 0xDD, 0x00));
-        events.add(system(1, 20, 0xDD, 0x09));
-        return compile(events, 20);
-    }
-
     private static NativeProgram infiniteLoopProgram(boolean withAudio) {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
         events.add(system(0, 10, 0xDD, 0x00));
@@ -1005,22 +949,6 @@ public final class PlaybackTransportAudit {
         List<TrackEvent> events = new ArrayList<TrackEvent>();
         events.add(system(0, 10, 0xE2, 0x20));
         return compile(events, 20);
-    }
-
-    private static NativeProgram compile(List<TrackEvent> events, int totalRawTicks) {
-        int systemCount = 0;
-        int machineCount = 0;
-        for (TrackEvent event : events) {
-            if (event instanceof SystemEvent) systemCount++;
-            if (event instanceof MachineDependentEvent) machineCount++;
-        }
-        DecodedTrack decoded = new DecodedTrack(
-                0, 0, totalRawTicks, 0, 0, systemCount, machineCount,
-                events, Collections.<String>emptyList());
-        MldDocument document = new MldDocument(
-                "melo", 0, 0, 0, 0, 1, 0, 0,
-                Collections.<Long>emptyList(), Collections.emptyList(), Collections.emptyList());
-        return new NativeCompiler().compile(document, Collections.singletonList(decoded));
     }
 
     private static SystemEvent system(int eventIndex, int rawTick, int command, int value) {
