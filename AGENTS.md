@@ -68,4 +68,5 @@ MLD 讀取流程由 `MldCompiler` 編排，依播放模式決定是否解碼音�
 - 優先使用現有相依套件，不要重複實作已有能力。
 - 修改範圍保持最小，避免順手重構無關程式。
 - 缺陷修復必須加入能重現缺陷的測試。純重構沿用既有行為驗證，架構檢查以依賴方向與責任歸屬為準。
-- 完成後執行 `ant clean jar`；不得略過 architecture audit 或失敗測試。
+- 若本次只修改說明文件（含 `AGENTS.md`），檢查文件差異即可，不執行 `ant clean jar`。
+- 其他修改完成後執行 `ant clean jar`，不得略過 architecture audit 或失敗測試。
