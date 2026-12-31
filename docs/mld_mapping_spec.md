@@ -1,414 +1,609 @@
-# MLD to MIDI Mapping Spec
-
->The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by ChatGPT 5.4, 6.2 Sol.
-
->**NOTE: AI-generated content may contain inaccuracies. I will make every effort to carry out repeated verifications, in order to minimize the likelihood of such errors.**
-
-## Scope
-
-This document defines MIDI mapping for `melo` ordinary-track playback.
-
-- MIDI stream construction is the primary subject.
-- Native `(mode, bank, program) -> (kind, sub, value)` data remains in decoded patch state.
-- `0x7F` resource events and `0xFF` special envelopes remain in the decoded event model.
-- Finite `DD` rewinds are executed before MIDI conversion. Playback repeats an infinite `DD` cycle or, with `--loop`, the completed track.
-
-## Time Mapping
-
-- MIDI PPQ is fixed at `1920`.
-- Events run in per-track countdown order. Ties use track index, and events within a track keep their original order. A finite `DD` rewind may run the same source event again at a later tick.
-- Tempo seeds come from ordinary timebase events:
-  - `0xC0..0xC6`
-  - `0xC8..0xCE`
-- Tempo-state events also include:
-  - `0xBC`: relative tempo adjustment by `unsigned(value) - 0x40`
-  - `0xBF`: session reset with tempo restored to `125 BPM`; active timebase is preserved
-- If no tempo seed exists, a synthetic tick-`0` seed of `125 BPM / timebase 48`
-  is inserted.
-- If the first tempo-state event starts after raw tick `0`, the native
-  default `125 BPM / timebase 48` governs the interval from raw tick `0`.
-- Raw-to-MIDI conversion is piecewise:
-  - `midi_delta = raw_delta * 1920 / active_timebase`
-- Conductor tempo meta events use:
-  - `mpqn = 60000000 / tempo`
-- Multiple tempo-state writes at the same raw tick are coalesced to the final state;
-  zero-duration intermediate states are retained only in the raw decoded event list.
-- `0xBC` keeps the active timebase and applies `unsigned(value) - 0x40` to
-  tempo, clamped to `20..255`.
-- `0xBF` starts a new tempo segment at the reset tick using `125 BPM` while
-  preserving the active timebase.
-- Scheduled note expiries at raw tick `T` are flushed before any other event at
-  raw tick `T`.
-
-## Lane Model
-
-- Local lane = `trackIndex * 4 + voice`.
-- Initial logical channel = local lane.
-- `0xE5` rewrites the logical channel for one local lane:
-  - source lane = `(trackIndex * 4) + part`
-  - destination logical channel = `value & 0x3F`
-- Logical channels `0..15` produce MIDI output.
-- Logical channels `16..63` remain routing state and produce no MIDI output.
-
-## Channel State Defaults
-
-Each logical channel starts with:
-
-- `mode = 0`
-- `bank = 0`
-- `program = 0`
-- `rawPatchWord = 0`
-- `level = 63`
-- `pan = 32`
-- `pitchCoarse = 32`
-- `pitchFine = 32`
-- `pitchRange = 2`
-- `modulation = 0`
-
-The MIDI bridge emits tick-`0` defaults on all `16` MIDI channels:
-
-- `CC7 = 126`
-- `CC10 = 64`
-- `RPN 0 / 0`, `Data Entry MSB = 2`, `LSB = 0`
-- `Pitch Bend = 8192`
-- `CC1 = 0`
-
-## Ordinary Note Mapping
-
-Parser rules:
-
-- ordinary discriminator: `(status & 0x3F) != 0x3F`
-- special-envelope status classes: `0x3F`, `0xBF`, `0x7F`, `0xFF`
-- ordinary pitch field: `0..62`
-- `note = 0`: velocity field `63`, octave index `0`
-- `note > 0`: first extra byte supplies velocity and octave index
-- remaining extra bytes: consumed reserved bytes
-
-Native scheduler pitch:
-
-- mode `1`: base `35`
-- modes `0,2..7`: base `45`
-- native key: `(logicalChannel, base + pitch + octaveOffset)`
-
-MIDI presentation pitch:
-
-- ordinary lane: native mode base
-- special lane: MIDI base `35`
-- emitted note: `clamp(0,127,midiBase + pitch + octaveOffset)`
-
-Gate refresh always uses the native key. MIDI lane pitch adaptation stays outside native scheduler identity.
-
-Octave table:
-
-- `0 -> 0`
-- `1 -> +12`
-- `2 -> -24`
-- `3 -> -12`
-
-Velocity:
-
-- `note > 0`: `clamp(1,127,2*((attr>>2)&0x3F))`
-- `note = 0`: `126`
-
-Gate:
-
-- native raw end: `rawStart + gate`
-- same native key before expiry: refresh existing gate
-- refresh retains original sounding state and velocity
-- expiry at tick `T` runs before a track event at `T`
-- native `gate=0`: same-tick expiry
-- sounding MIDI serialization: `midiEnd=rawToMidi(rawEnd)`
-- zero-duration notes retain same-tick note-on and note-off in semantic order
-
-Note-on suppression state:
-
-- initial flag: clear
-- `E0` runs the native patch helper
-- `E1` runs the helper in mode `1`
-- `BA` runs the helper when the new mode equals `1`
-- helper in mode `0/1`: clear flag
-- helper in mode `2..7`: set flag
-- `BA` mode `0,2..7`: retain flag
-- set flag: create silent active gate node
-- clear flag: create sounding node and emit MIDI note-on
-
-Patch sync for a sounding note runs before MIDI note-on.
-
-## Patch Mapping
-
-Native state fields:
-
-- `E0`: `program=value&0x3F`; native patch helper runs
-- `E1`: `bank=value&0x3F`; helper runs in mode `1`
-- `BA`: channel=`(value>>3)&0x0F`, mode=`value&7`; helper runs for new mode `1`
-
-Melodic MIDI program for bank `0` or `1`:
-
-- `0 -> 0`
-- `1 -> 9`
-- `2 -> 16`
-- `3 -> 24`
-- `4 -> 13`
-- `5 -> 74`
-- `6..63 -> 0`
-
-For bank `2..63`, MIDI program is `(program & 63) | ((bank & 1) << 6)`.
-No MIDI Bank Select controllers are emitted.
-
-Any logical channel containing a percussion note uses MIDI program `0` throughout
-the song, including patches before that note and after returning to melodic mode.
-Mode `1` without a percussion note does not trigger this rule.
-
-MIDI output:
-
-- message: Program Change
-- program: the melodic value above, or `0` for a channel containing a percussion note
-- initial MIDI patch value: `0`
-- both `E0` and `E1` immediately recompute the MIDI patch in modes `0/1`,
-  including `E1` before any `E0`
-- mode `1` entry also recomputes the MIDI patch
-- patch mapping reads the event's immutable native channel snapshot directly;
-  projection does not retain a duplicate native channel state
-- every eligible patch request emits a Program Change, including repeated final
-  MIDI program values from `E0`, `E1`, mode `1` entry, and sounding-note patch sync
-
-Patch state records retain native mode, bank, program, kind, sub, and value.
-
-## Ordinary Control Mapping
-
-### `0xFF` framing
-
-| Command range | Parsed form | MIDI action |
-|---|---|---|
-| `00..7F` | `1+exst` body bytes | preserve reserved envelope |
-| `80..EF` | one value byte | ordinary-system dispatch |
-| `F0..FE` | BE16 length + body | preserve reserved envelope |
-| `FF` | BE16 length + body | preserve machine-dependent event |
+# MLD 旋律映射規範
 
-### Global and timeline controls
+MLD Player 預設將旋律映射為 MIDI 流播放，有 1 條指揮軌和 16 條聲道軌。
 
-| MLD | Native acceptance/state | MIDI bridge |
-|---|---|---|
-| `B0` | track0, value `<128`; absolute master volume | CC7 all 16 channels |
-| `B1` | track0, value `<128`; master balance backend control | CC10 all 16 channels |
-| `B2..B9` | empty handler | no MIDI output |
-| `BA` | track0, value `<128`; mode update | patch/suppression state |
-| `BB` | empty handler | no MIDI output |
-| `BC` | track0, value `<128`; relative tempo | conductor tempo meta |
-| `BD` | track0, value `<128`; relative master volume from cache default `100` | CC7 all 16 channels |
-| `BE` | track0, value `0` | active-note stop + CC120 all channels |
-| `BF` | track0, any value; session reset | active-note stop + CC120 + reset defaults |
-| `C0..CF` | timing state | conductor tempo meta for valid table entries |
-| `D0` | conditional native stop trigger | no MIDI output |
-| `D1..DB` | empty handler | no MIDI output |
-| `DC` | next-delta high byte | parser state |
-| `DD` | four-slot loop controller | finite rewinds or an infinite playback cycle |
-| `DE` | consumed no-op | no MIDI output |
-| `DF` | current track parser done | parser boundary |
-| `EB..EF` | empty handler | no MIDI output |
+指揮軌記錄全曲速度，聲道軌記錄各樂器要演奏的音符、力度和控制指令。
 
-Master-volume state:
-
-- initial native cache: `100`
-- `B0`: `masterVolume=value`
-- `BD`: `masterVolume=clamp(0,127,masterVolume+value-0x40)`
-- `BF`: `masterVolume=100`
-- `B0/BD` MIDI mapping: all-channel CC7 broadcast
-- per-channel `E2/E6` CC7 can later replace that channel's broadcast value
-
-`D0` depends on the native decoder runtime field at `+0x2C` and has no MIDI mapping.
+| 內容 | 結果 |
+| --- | --- |
+| 旋律與打擊樂 | 保留[音高、力度與時值](#音符)，依[音色表](#音色對應)選擇 GM 樂器，再分配至[輸出聲道](#midi-輸出聲道)。 |
+| 速度與演奏控制 | 寫入[速度變化](#時間與速度)、[音量、聲像、調變和彎音](#控制指令)。 |
+| 循環 | 有限循環按指定次數展開。遇到[無限循環](#循環-dd)，會同時匯出前奏（`.intro.mid`）和循環段（`.loop.mid`）。 |
+| 取樣、路由與 3D 位置 | 匯出混合型 MLD 時，會同時匯出旋律（`.mid`）和取樣（`.sfx.wav`）。[路由和 3D 位置](#取樣與路由在-midi-中的處理)決定 WAV 裡的聲音從何處傳來。 |
+| 機種專用指令 | 合成聲部的[延音踏板](#機種專用指令在-midi-中的處理)寫成 MIDI 的 CC64。若有音色需要「原廠波形」或「合成參數」，播放器會直接合成。 |
 
-`DF` ends decoding of the current `trac` immediately. Trailing bytes in that track stay outside the decoded event list.
+## 時間與速度
 
-### Channel controls `E0..EA`
+`tick` 是音軌記錄時間的單位。
 
-Source voice=`value>>6`. Payload=`value&0x3F`. The current voice map resolves the logical channel.
+MLD 每拍的 tick 數由當時的時基決定。MLD Player 匯出的 MIDI 則固定為每四分音符 **1920 tick**（1920 PPQ）。
 
-| MLD | Native state/action | MIDI bridge |
-|---|---|---|
-| `E0` | program cache + patch helper | MIDI patch recomputed in ordinary modes 0/1 |
-| `E1` | bank cache; helper in mode1 | MIDI patch recomputed in ordinary modes 0/1 |
-| `E2` | absolute level | CC7 |
-| `E3` | pan | CC10 |
-| `E4` | coarse cache + pitch apply | pending pitch-range RPN, then pitch bend |
-| `E5` | voice map destination `0..63` | lane routing state |
-| `E6` | relative level | CC7 |
-| `E7` | range cache for values `0..24` | arm pending RPN output |
-| `E8` | fine cache + pitch apply | pending pitch-range RPN, then pitch bend |
-| `E9` | fine cache | no immediate MIDI output |
-| `EA` | backend control value `2*low6` | CC1 proxy |
+播放器先處理等待時間最短的音軌。幾條音軌同時有事件時，先處理編號最小的音軌。同一軌內的事件按檔案順序執行。
 
-Pitch bend:
+遇到有限循環時，每重播一輪，轉換器就按這一輪的播放時間把音符再寫入 MIDI 一次。
 
-- native value: `(32*pitchCoarse + pitchFine)*8 - 256`
-- MIDI value: clamp to `0..16383`
+| MLD 事件 | 速度與時基 |
+| --- | --- |
+| `C0..C6/C8..CE` | 提供速度與時基，開始新的換算區段。 |
+| `BC` | 速度加上 `unsigned(value) - 0x40`，限制於 20～255 BPM，沿用當前時基。 |
+| `BF` | 在重設位置開啟新區段，速度回到 125 BPM，沿用當前時基。 |
 
-Pitch range:
+在第一筆速度指令生效前，播放器以 125 BPM、每拍 48 tick 播放。
 
-- `E7` stores a native range cache
-- native `E4/E8` pitch-apply path reads that cache
-- the MIDI bridge emits pending RPN `0/0` immediately before the next mapped `E4/E8` pitch bend
-- MIDI RPN state persists after that write
+整首曲子都沒有設定速度與時基的指令時，轉換器會在 tick 0 補上這組預設值。
 
-Controller deduplication uses final `(midiChannel, controller, value)` state.
+同一個 tick 內若有多次速度變化，解碼器會保留每筆原始事件，MIDI 指揮軌只記錄最後的速度。
 
-### `DD` loop mapping
+兩筆事件之間如果有速度變化，就分段換算。每段的 MIDI tick 數為 `midi_delta = raw_delta * 1920 / active_timebase`。
 
-Native loop slots: `0..3`.
+指揮軌用微秒記錄一個四分音符的長度，換算公式為 `mpqn = 60000000 / tempo`。
 
-- operation `0`: save start snapshot
-- operation `1`: end/repeat
-- repeat nibble `0`: infinite
-- repeat nibble `1..15`: additional passes
-- finite total passes: `N+1`
-- operation `2/3`: no loop action
-- a new start for one slot replaces that slot's saved start snapshot
+若音符在原始 tick `T` 到期，先結束這個音，再執行 `T` 的其他事件。
 
-The compiler applies all four slots before MIDI conversion:
 
-- start saves every track's position after the start command
-- end restores those positions while its counter is nonzero
-- after a finite loop finishes, execution continues after the end command
-- sequential, nested, and crossing slots are all applied
+## 聲部與邏輯聲道
 
-Infinite playback starts when the parser state repeats. Every pass runs the recurring events again, so relative tempo, melody, and audio changes carry into later passes. The pass used to detect repetition is not added again.
+每條音軌有四個本地聲部。
 
-After a long stall, MIDI skips expired messages and restores the controllers and notes that should currently be active.
+`trackIndex * 4 + voice` 可算出聲部編號，預設送往同號的邏輯聲道。
 
-Sampled audio and native synthesizer voices continue across passes. Each pass applies its own events and timing. Active voices and delayed FT auxiliary events cross the loop boundary.
+`E5` 可改派聲道，讓聲部 `trackIndex * 4 + part` 改送到 `value & 0x3F`。
 
-`--loop` repeats the completed track without changing native DD counters.
+邏輯聲道 0～15 會產生 MIDI 訊息。其餘聲道（16～63）只記錄聲部的去向。
 
-A zero-duration `DD` end stops every track. Later events, including higher-track events at the same tick, are excluded. Active notes still end using the timing at that boundary.
+## 聲道初值
 
-## Live-Mix Chase Approximation
+| 原生欄位 | 初值 |
+| --- | --- |
+| 模式、音色庫、音色編號、原始音色字 `rawPatchWord` | 0 |
+| 音量 `level` | 63 |
+| 聲像、彎音粗調、彎音細調 | 32 |
+| 彎音範圍 | 2 |
+| 調變 | 0 |
 
-For ordinary `0xE2`, `0xE3`, and `0xE6`, the MIDI bridge can replace one
-immediate control step with a short chase when a note is already active on that
-MIDI channel.
+在 MIDI tick 0 時，全部 16 個聲道均送出 `CC7 = 126`、`CC10 = 64`、彎音範圍 `RPN 0/0`（Data Entry MSB = 2、LSB = 0）、中央彎音 8192 與 `CC1 = 0`。
 
-- eligible MIDI proxies:
-  - `0xE2` -> `CC7`
-  - `0xE6` -> `CC7`
-  - `0xE3` -> `CC10`
-- chase window = one native `128`-sample overlap window, converted to MIDI
-  ticks at the current tempo
-- chase length is truncated by the next same-stream control boundary
-- up to `4` chased control steps are emitted
-- chased controls retain their source semantic action and collected emission order
-- the final chased value always lands on the original target value
 
-## Output-Lane Remap
+## 音符
 
-After note/control compilation, logical channels are remapped to final MIDI
-channels.
+音高欄位可以為 0～62。
 
-Bridge defaults:
+八度欄位為 0、1、2、3 時，分別將音高移動 0、+12、−24、−12 個半音。
 
-- special-lane mask starts with logical channel `9`
-- GM drum output channel is MIDI channel `10` (`index 9`)
-- non-special active lanes are compressed left-to-right around that reserved
-  drum lane
+若某個音符後無屬性位元組，則不移動音高。
 
-Final output mapping rule:
+MLD Player 依音符開始時的聲道設定，決定要用旋律還是打擊樂的算法。式中的 `pitch` 是檔案裡的音高欄位，`octaveOffset` 是上面算出的八度偏移。[音符位元組格式](mld_canonical_spec.md#一般音符)
 
-- special lane -> MIDI channel `10`
-- remaining active ordinary lanes -> next sequential MIDI channels
-- when the drum lane is reserved, ordinary lanes skip over MIDI channel `10`
+| 聲道設定 | 音高編號 |
+| --- | --- |
+| 旋律 | `45 + pitch + octaveOffset` |
+| 打擊樂 | `35 + pitch + octaveOffset` |
 
-If no authoritative output-lane mask is available, the bridge falls back to the
-identity logical-channel -> MIDI-channel map.
+曲首各聲道的模式值都是 0，但播放器另外把邏輯聲道 9 預設為打擊樂，其餘聲道預設為旋律。
 
-## MIDI Stream Construction
+第 0 軌可以用 `BA` 改變某個邏輯聲道的演奏模式。模式決定後續的音符要用哪個基準音高。
 
-The built sequence contains:
+| `BA` 指定的模式 | 之後送到該聲道的音符 |
+| --- | --- |
+| 0、2、4、6 | 以 45 為基準計算音高 |
+| 1、3、5、7 | 以 35 為基準計算音高 |
 
-- `1` conductor track
-- `16` channel tracks
+例如，聲道 2 原本演奏旋律。音高欄位為 15、八度偏移為 0 時，音高是 `45 + 15 = 60`。用 `BA 11`（十六進位）把聲道 2 切到模式 1 後，同樣的音符會奏出 `35 + 15 = 50`。
 
-Same-channel events at the same MIDI tick follow native semantic execution order:
+`BA` 的參數 `value` 同時記錄聲道和模式。聲道編號為 `(value >> 3) & 0x0F`，模式為 `value & 7`。
 
-- notes and controls share a monotonic semantic action order across resets and continuing cycles
-- each note retains its start and end action orders
-- scheduled gate expiry precedes the track event that reaches its end tick
-- patch synchronization precedes the note-on it belongs to
-- stop/reset releases earlier notes at its source position; later same-tick notes remain later
-- messages belonging to one semantic action use note-off, control/program, then note-on order
-- controls from one action keep their collected emission order
 
-An encoded loop excludes notes starting at its end boundary. Notes already started
-are clipped to that boundary with their note-on/off pairing preserved. Segment
-priming restores controls before carried notes and boundary events.
+### 音符力度
 
-## Resource-State Mapping
+檔頭的 `note` 為 0 時，音符沒有力度欄位，轉成 MIDI 後力度固定為 126。
 
-`thrd`, `ainf`, `adat`, and live `0x7F` state remain outside the MIDI event stream.
+`note` 大於 0 時，第一個屬性位元組 `attr` 的高 6 位就是力度。若是轉成 MIDI，則將其乘以 2（結果限制在 1～127）。
 
-Initial `thrd` state preserves:
+`velocity = clamp(1,127,2*((attr>>2)&0x3F))`
 
-- global config byte
-- target (`synth` / `audio`)
-- logical channel
-- raw selector
 
-MIDI conversion preserves the selector in native state. The PCM renderer uses the standard routing table.
+### 同一個音會重奏，還是接著響？
 
-Active resource catalog:
+`gate` 指定一個音要響幾個 tick。
 
-- active `adat` indices come from the contiguous resource-stage run beginning at `10 + header_length`
-- in track playback, `ainf` low6 defines the required active count
-- each active entry preserves chunk offset, payload length, and active index
+前一個音還沒結束，又收到一個**邏輯聲道和音高都相同**的音符時，播放器會改寫前一個音的結束時間，保留原來的力度和發聲狀態。這個音不會重新起音。
 
-MFi 4 direct playback maps the first `adat` to a header-origin sampled start. Trailing `trac` chunks produce no executed events or MIDI messages.
+新的結束時間為「第二個音符開始的 tick + 第二個音符的 `gate`」。
 
-Live resource state preserves:
+*例如，聲道 2 在 tick 0 開始播放音高 60，原定在 tick 10 結束。*
 
-- `0x7F 00`: local lane, active `adat` index, linked active entry, live low6 parameter, doubled dispatch argument
-- `0x7F 01`: local lane and direct stop slot/index
-- `0x7F 80`: local audio lane, low6 level field, doubled dispatch argument
-- `0x7F 81`: local audio lane, low6 pan field, doubled dispatch argument
-- `0x7F 90`: local lane, target, raw selector, resolved logical channel, channel-dispatch eligibility, conditional out-of-range clear
-- `0x7F F0`: 3D dispatch candidate, low5 source index, raw distance, transformed angle pair, raw duration, event-order native duration in milliseconds
-- `0x7F F1..FF`: decoded long-form envelope state
+| 第二筆音符 | 播放結果 |
+| --- | --- |
+| tick 5，同聲道、同音高，`gate = 20` | 第一個音延長到 tick 25（中途不會重新起音） |
+| tick 5，同聲道、同音高，`gate = 2` | 第一個音提前在 tick 7 結束 |
+| tick 5，音高仍是 60，但在另一個聲道 | 兩個聲道各自奏一個音。第一個音仍在 tick 10 結束。 |
+| tick 10，同聲道、同音高 | 先結束第一個音，再奏第二個音（可聽到兩次起音） |
 
-`0x7F F0` has no MIDI lane field. Its MLD-side dispatch candidate requires track `0` and at least six body bytes. The 3D source index selects the auxiliary route as `sourceIndex + 2`. Distance scaling and source availability are output settings.
+*表中的音高 60 是按 MLD 的[音高公式](#音符)算出的結果。*
 
-`0x7F 90` synth target uses the current voice assignment. Resolved channels `16..63` suppress native config dispatch.
+*即使兩筆音符的音高欄位不同，加上八度偏移後也可能是同一個音。*
 
-Selector `31` carries a clear condition when the external config-table count is `31` or lower. A table containing index `31` selects that entry.
 
-All resource-state entries produce zero MIDI messages.
+### 寫入 MIDI 的音高和時間
 
-## Machine-Dependent State Mapping
+寫入 MIDI 時，轉換器會將音高限制在 0～127。
 
-`31 10` dispatch code `12` and `11 01 F1` opcode `7` project synth sustain to CC64 on the packed logical channel. Values below `0x40` emit `0`. Values from `0x40` emit `127`.
+MIDI 用 Note On 表示起音，Note Off 表示結束。轉換器先算出音符在 MLD 的哪個 tick 結束，再依[速度與時基](#時間與速度)換算成 MIDI 的 tick。
 
-The bridge preserves:
+`midiEnd = rawToMidi(rawEnd)`
 
-- first-match descriptor index
-- native handler ID
-- matched-prefix length and body offset
-- normalized slot/channel/operation/format fields for `0x8000`, `0x8001`, and `0x8002` families
-- `0x8001` coded payload length, native duration byte count, and derived duration milliseconds
-- `0x8002` sample rate, channel count, coded payload length, and derived duration milliseconds
-- compact control opcode fields
-- `31 10` second-stage dispatch code and delegated handler ID
-- 16-lane route classes for `11 01 F2 07`
-- synth request subtype, forwarded bytes, normal-synth patch registrations and FT command operands
-- layered and monolithic native-effect class
+若 `gate = 0`，則 Note On 和 Note Off 就寫在同一個 tick，先開音再關音。
 
-Descriptor matching follows the native ordered profile. Raw aliases that resolve to one handler normalize to the same family. Later duplicate descriptors remain unreachable under first-match dispatch.
 
-Machine-dependent audio payloads stay outside the MIDI note/controller stream. Live playback and MIDI export use the ordinary patch projection for normal-synth replacement notes. WAV export renders the factory replacements. FT waveforms, patch parameters and auxiliary voices render through native PCM. During playback, each FT note rendered by PCM is emitted once.
+### 哪些音符會靜音？
 
-## Non-Sounding Families
+每個聲道預設均可發聲。
 
-The following families produce no sounding MIDI:
+收到 `E0`、`E1` 或 `BA` 時，播放器會依下表更新聲道的靜音狀態。收到 `BA` 時，查表用的是切換後的模式。
 
-- `0x7F` resource events
-- `0xFF F0..FE` long envelopes
-- `0xFF FF` machine-dependent events other than synth sustain
-- cue / nop / end markers
+| 指令 | 模式 0 | 模式 1 | 模式 2～7 |
+| --- | --- | --- | --- |
+| `E0` 選擇音色 | 解除靜音 | 解除靜音 | 靜音 |
+| `E1` 選擇音色庫 | 維持原狀 | 解除靜音 | 維持原狀 |
+| `BA` 切換到表中的模式 | 維持原狀 | 解除靜音 | 維持原狀 |
 
-These families remain in the parsed timeline and decoded event model.
-They produce no MIDI output in this mapping layer.
+如果聲道已經靜音，用 `BA` 切換模式能讓它恢復發聲嗎？
+
+- 切到模式 0，聲道仍然靜音。這時用 `E0` 選一次音色就能恢復發聲。
+- 切到模式 1，聲道立即解除靜音。
+- 切到模式 2～7，聲道仍然靜音。在這些模式下用 `E0` 選音色也無法解除靜音。
+
+*假設一個聲道原本能發聲。先用 `BA` 切到模式 2，再用 `E0` 選音色，聲道就會靜音。*
+
+*接著用 `BA` 切回模式 0。這時如果直接送出音符，仍然聽不到聲音。*
+
+*下表第 3 步和第 4 步的模式都是 0。第 4 步重新選了音色，聲道便恢復發聲。*
+
+| 步驟 | 指令 | 查表 | 模式 | 聲道狀態 |
+| --- | --- | --- | --- | --- |
+| 1 | `BA` 切到模式 2 | `BA` 的模式 2：維持原狀 | 2 | 可發聲 |
+| 2 | `E0` 選音色 | `E0` 的模式 2～7：靜音 | 2 | **靜音** |
+| 3 | `BA` 切回模式 0 | `BA` 的模式 0：維持原狀 | 0 | 仍然靜音 |
+| 4 | `E0` 選音色 | `E0` 的模式 0：解除靜音 | 0 | **可發聲** |
+
+*即使音符沒有發聲，播放器仍會記錄它的結束時間。在它結束前收到同聲道、同音高的音符，仍按[同音續接](#同一個音會重奏還是接著響)處理。*
+
+
+## 音色對應
+
+MLD 使用 `E1` 選擇音色庫（bank），用 `E0` 選這個庫裡的樂器（program）。
+
+**E1 和 E0 預設為 0**，可以分開設定：
+
+- `E1` 的參數決定音色庫，`bank = value & 0x3F`。
+- `E0` 的參數決定音色編號，`program = value & 0x3F`。
+
+轉換器依下表計算出 MIDI 樂器編號（Program）：
+
+| 旋律音色庫 | 原始音色編號 | MIDI Program |
+| --- | --- | --- |
+| 0、1 | 0、1、2、3、4、5 | 依序為 0、9、16、24、13、74 |
+| 0、1 | 6～63 | 0 |
+| 2～63 | 0～63 | `(program & 63) \| ((bank & 1) << 6)` |
+
+轉換器用 Program Change 選擇樂器，不另送 Bank Select。
+
+**只要某個邏輯聲道在曲中奏過打擊樂，整個聲道就使用 Program 0。**
+
+如果只是切到模式 1，期間沒有奏出鼓音，仍按上表選擇樂器。
+
+
+### 何時切換 MIDI 樂器？
+
+模式為 0 或 1 時，轉換器會在以下時機送出 Program Change：
+
+- 收到 `E0` 或者 `E1` 時（即便只收到 `E1`，也會使用當時的音色編號）
+- 用 `BA` 切換到模式 1 時
+- 送出 Note On 之前
+
+即便前後兩次選了同一件樂器，仍會送出 Program Change。
+
+每筆事件都保留當時的模式、音色庫、音色編號和原始音色欄位 `kind/sub/value`。
+
+轉換器依每筆事件當時的設定選擇樂器。曲中換了音色，先前的音符仍使用原來的樂器。
+
+
+## 控制指令
+
+### `FF` 指令的長度
+
+`FF` 之後的一個位元組是指令。依指令編號，可以知道後面還有多少資料。
+
+`exst` 是檔頭指定的額外位元組數。BE16 表示用兩個位元組記錄長度，高位元組在前。
+
+| 指令範圍 | 讀取方式 | 處理 |
+| --- | --- | --- |
+| `00..7F` | `1 + exst` 個位元組 | 保留指令和原始資料 |
+| `80..EF` | 一個位元組的參數 `value` | 執行一般系統指令 |
+| `F0..FE` | BE16 長度，再讀指定長度的資料 | 保留指令和原始資料 |
+| `FF` | BE16 長度，再讀指定長度的資料 | 辨識機種專用指令 |
+
+
+### 全曲與時間控制
+
+`B0`/`B1`/`BA`/`BC`/`BD` 只在第 0 軌生效，且參數必須小於 128。
+
+`BE` 和 `BF` 也只在第 0 軌生效，`BE` 只接受 0，`BF` 接受任意值。
+
+| 指令 | 原生動作 | MIDI 結果 |
+| --- | --- | --- |
+| `B0` | 設定主音量 | 對全部 16 個聲道送出 CC7 |
+| `B1` | 設定左右平衡 | 對全部 16 個聲道送出 CC10 |
+| `BA` | 切換指定聲道的模式 | 依模式決定[音高](#音符)、[靜音](#哪些音符會靜音)和[音色](#音色對應) |
+| `BC` | 相對調整速度 | 指揮軌速度事件 |
+| `BD` | 相對調整主音量 | 對全部 16 個聲道送出 CC7 |
+| `BE` | 停止作用中的音符 | 關閉聲音，所有聲道送出 CC120 |
+| `BF` | 重設播放狀態 | 關閉聲音，所有聲道送出 CC120，再恢復預設值 |
+| `C0..CF` | 選擇時基與速度 | `C0..C6`/`C8..CE` 寫入指揮軌，跳過 `C7`/`CF` |
+| `D0` | 第 0 軌的值為 1，且原生解碼器欄位 `+0x2C` 為 1 時，要求停止播放 | 無直接訊息 |
+| `DC` | 設定下個 delta 的高位元組 | 影響事件時間 |
+| `DD` | 設定循環起點或終點，可記住四組位置 | 依播放順序寫入循環內的事件 |
+| `DF` | 立即結束當前 `trac` | 該軌其後的位元組不再解碼 |
+| `B2..B9/BB/D1..DB/DE/EB..EF` | 讀完這筆指令後繼續播放 | 無直接訊息 |
+
+
+### 全曲音量
+
+全曲音量預設為 100。
+
+`B0` 直接指定音量，`BD` 在目前的音量上加減，`BF` 則將音量設回 100。
+
+`BD` 的調整量為 `value - 0x40`，調整後的音量為 `clamp(0,127,masterVolume + value - 0x40)`。
+
+*例如，音量為 100 時收到 `BD 41`（十六進位），音量就會變成 `100 + 1 = 101`。*
+
+轉成 MIDI 時，`B0/BD` 會將全部 16 個聲道的音量（CC7）設為同一個值。之後如果收到 `E2/E6`，就只改變指定聲道的音量。
+
+
+### 聲道控制 `E0..EA`
+
+| 位元 |算法 | 範圍 | 意義 |
+| --- | --- | --- | --- |
+| 高 2 位 | `value >> 6` | 0~3 | 本地聲部（要調整哪一個聲部）|
+| 低 6 位 | `value & 0x3F` | 0~63 | 指令參數（low6，具體用途取決於指令）|
+
+播放器依聲部目前的分配找出要調整的邏輯聲道。
+
+| 指令 | MLD 動作 | MIDI 結果 |
+| --- | --- | --- |
+| `E0` | 設定音色編號，更新音色 | 模式 0、1 重新選擇 MIDI 樂器 |
+| `E1` | 設定音色庫，僅在模式 1 更新音色 | 模式 0、1 重新選擇 MIDI 樂器 |
+| `E2` | 將聲道音量設為 `low6` | CC7，值為聲道音量 × 2 |
+| `E3` | 將聲像設為 `low6` | CC10，值為聲像 × 2 |
+| `E4` | 更新彎音粗調值，立即計算彎音 | 彎音（Pitch Bend） |
+| `E5` | 將本地聲部重新分配至邏輯聲道 `low6` | 改變後續音符和控制指令的去向 |
+| `E6` | 將目前的聲道音量加上 `low6 - 32`，結果限制在 0～63 | CC7，值為調整後的聲道音量 × 2 |
+| `E7` | 設定彎音範圍，接受 0～24 個半音 | 下次收到 `E4/E8` 時，先送出彎音範圍（RPN 0/0） |
+| `E8` | 更新彎音細調值，立即計算彎音 | 彎音（Pitch Bend） |
+| `E9` | 更新彎音細調值，保持目前的音高 | 不產生 MIDI 訊息 |
+| `EA` | 向音源送出 `low6 × 2` | 使用調變（CC1）模擬此效果，值為 `low6 × 2` |
+
+
+### 彎音
+
+彎音（Pitch Bend）可以讓正在發聲的音符升高或降低。
+
+*例如，彈出 Do 後，連續送出逐漸升高的彎音值，就能讓聲音從 Do 滑到 Re。*
+
+同一個 MIDI 聲道上正在發聲的音符會一起升降。
+
+#### 音高可以升降多少？
+
+`E7` 設定彎音範圍，預設為上下各 2 個半音。
+
+例如，設為 12 時，最多可以升高或降低一個八度。單獨改變範圍時，音高保持不變。
+
+
+#### 如何調整音高？
+
+每個聲道各自記錄粗調值和細調值。兩者都取自指令參數的低 6 位（`low6`），範圍為 0～63。
+
+MLD 將 32 定為粗調和細調的預設值。兩者均為 32 時，音符維持原來的音高。
+
+假設細調維持在 32。要把音高降低一個半音，粗調要從 32 往下調幾格？
+
+粗調從 32 降到 0，剛好走了 32 格。這 32 格可以降低多少個半音，由 `E7`（彎音範圍）決定。
+
+- 預設的彎音範圍為 2 個半音，每移動 `32 ÷ 2 = 16` 格，音高就改變一個半音。
+- 將彎音範圍改為 4 個半音後，每移動 `32 ÷ 4 = 8` 格，音高就改變一個半音。
+
+彎音範圍固定時，粗調每增加或減少 1 格，音高升降的幅度都相同。
+
+*彎音範圍設為 4 個半音時，粗調從 32 增加到 40，Do 就升到 Do♯。再增加到 48，就升到 Re。*
+
+要在粗調的兩格之間微調音高，可以用細調。細調 1 格相當於粗調 1 格的 1/32。
+
+`E4` 設定粗調，`E8` 設定細調。收到其中任一條指令時，MLD Player 就會用該聲道最新的粗調值和細調值重新計算音高。
+
+`E9` 也能設定細調值，但只記下新值，正在播放的音高保持不變。
+
+*假設某個聲道正在播放 Do，粗調和細調都是 32。接下來，這個聲道依序收到以下指令。等號右邊的數字是指令參數（`low6`）。*
+
+| 步驟 | 指令 | 粗調 | 細調 | 聽到的音高 |
+| --- | --- | --- | --- | --- |
+| 1 | `E7 = 4` | 32 | 32 | 仍是 Do，彎音範圍改為上下各 4 個半音 |
+| 2 | `E4 = 48` | 48 | 32 | 粗調增加 16 格，Do 升高 2 個半音，變成 Re |
+| 3 | `E9 = 40` | 48 | 40 | 只記下新的細調值，仍是 Re |
+| 4 | `E4 = 32` | 32 | 40 | 比 Do 稍高一點（約 3 音分，幾乎不可聞） |
+| 5 | `E8 = 32` | 32 | 32 | 回到 Do |
+
+*第 4 步中，細調沿用第 3 步記下的 40，仍比預設值高了 8 格，所以音高還沒完全回到 Do。*
+
+*如果跳過第 4 步，直接送出 `E8 = 32`，播放器會在計算音高前把 `E9` 記下的 40 改回 32。粗調仍是 48，聽到的還是 Re。*
+
+
+#### 轉換為 MIDI
+
+MLD Player 使用粗調值（`pitchCoarse`）和細調值（`pitchFine`）計算 MIDI 彎音值：
+
+`pitchBend = (32 * pitchCoarse + pitchFine) * 8 - 256`
+
+寫入 MIDI 時，彎音值限制在 0～16383。8192 表示原音高，小於 8192 時降音，大於 8192 時升音。
+
+*例如，第二步算出的彎音值是 12288，正好用了一半的上升範圍。由於 `E7` 設定的範圍是 4 個半音，音高就升了 2 個半音。*
+
+MLD Player 收到 `E7` 後，會等待同一聲道收到 `E4` 或 `E8`，先寫入彎音範圍（RPN 0/0），再寫入彎音值。之後沿用此範圍，直到下次變更。
+
+
+### 重複的控制指令
+
+每個 MIDI 聲道各自記住上一次送出的音量（CC7）、聲像（CC10）、調變（CC1）、延音踏板（CC64）和彎音。
+
+新值與上次相同時，就省略這筆訊息。
+
+彎音範圍每次都會寫入完整的 RPN，全聲停音（CC120）和 Program Change 亦會保留。
+
+
+## 循環 `DD`
+
+第 0 軌用 `DD` 記錄循環。
+
+四組循環從 0 編號到 3，各自記住起點和重複次數。
+
+- 操作 0 標記起點。執行完這筆指令後，MLD Player 會記下各條音軌的讀取位置。每個循環編號只保留最近一次標記的起點。
+- 操作 1 標記終點。MLD Player 依這筆指令指定的次數，讓各條音軌一起回到起點。
+- 操作 2、3 沒有作用。
+
+| 重複欄位（4 位元） | 播放次數 |
+| --- | --- |
+| 0 | 無限循環 |
+| 1～15 | 在首次播放後再重複 `N` 次，合計 `N + 1` 次 |
+
+
+### 有限循環
+
+*例如，重複次數為 2 時，MLD Player 會把這段旋律依序寫進 MIDI 三次；第三次播完後，從終點指令的下一筆事件繼續。*
+
+**四組循環可以前後排列、互相包含，也可以交錯出現。**
+
+MLD Player 每次遇到循環指令時，都按該組剩餘的次數決定是否回到起點。
+
+
+### 無限循環
+
+當各條音軌的讀取位置、各組循環的剩餘次數等都回到先前的狀態時，MLD Player 就能確定哪些音軌資料會重複。**前後兩次出現相同狀態之間的段落就是循環段。**
+
+MLD Player 有時會多讀一輪，確認第一輪的音軌資料是否會原樣重複。
+
+播放器會比對兩輪的長度、事件內容和順序，並檢查每筆事件距離該輪起點的 tick 數是否相同。
+
+若是兩輪相同，播放器顯示的曲目時長就只算到第一輪結束，完整的 `.mid` 也只寫到這裡。
+
+*例如，前奏有 10 秒，接著一段 20 秒的旋律無限循環。播放器顯示的曲目時長為 30 秒。實際播放到第 30 秒時，會回到第 10 秒繼續播放。*
+
+匯出時，除了完整的 `.mid`，還會另外寫出前奏（`.intro.mid`）和循環段（`.loop.mid`）。
+
+
+### 回到起點時，哪些聲音會接著播？
+
+回到起點時，速度和音量會沿用上一輪結束時的值。
+
+*例如，循環裡有一筆「速度加 1」的指令，每播一輪就會再快 1 BPM，直到速度達到上限。*
+
+尚未播完的取樣和原生合成音符會繼續播放。若 [Fuetrek 輔助聲部](mld_canonical_spec.md#ft-輔助聲部與力度)設定了延遲，已排好的音符仍會在預定時間起音。
+
+如果循環起點和終點落在同一 tick，播放器會立刻停止所有音軌。
+
+這個 tick 裡，編號較大的音軌尚未執行的事件都會跳過；已起音的音符則依終點當時的速度與時基算出何時結束。
+
+
+### 整首重播
+
+若使用命令列引數 `--loop`，整首曲子播完後會從頭再播；曲中各段的 `DD` 循環，仍依檔案指定的次數播放。
+
+## MIDI 音量與聲像的漸變
+
+在音符持續發聲時調整音量（`E2/E6`，CC7）或聲像（`E3`，CC10），MLD Player 會把這次變化分成最多四步。直接播放 MLD 和匯出 MIDI 都使用相同的漸變規則。
+
+*例如，某個聲道正在播放 Do，音量為 20。這時收到 `E2 = 50`，要把 MIDI 音量調到 `50 × 2 = 100`。分成四步後，音量就會從 20 依序升到 40、60、80、100。*
+
+整段漸變約需 4 毫秒，相當於原生混音器在 32 kHz 下播放 128 個取樣所需的時間（`128 ÷ 32,000 = 0.004` 秒）。
+
+MLD Player 會依當時的速度把 4 毫秒換算成 MIDI tick。以 120 BPM 為例，4 毫秒約為 15 個 tick。
+
+*假設從 tick 10 開始調整音量，原本會在 tick 25 達到 100。如果同一聲道在 tick 16 又收到音量指令，前一次調整就會提前到 tick 16 完成。*
+
+| MIDI 音量（CC7） | 40 | 60 | 80 | 100 |
+| --- | --- | --- | --- | --- |
+| 原定時間（tick） | 10 | 15 | 20 | 25 |
+| 提前完成（tick） | 10 | 12 | 14 | 16 |
+
+音量和聲像各自調整。*若 tick 16 收到的是聲像指令，音量仍會在 tick 25 達到 100。*
+
+- 同一聲道上若沒有音符跨過指令所在的 tick，就直接寫入指定值。剛好在這個 tick 開始或結束的音符不計入。
+- 漸變最晚在循環段或曲子的終點完成。可用的 tick 不夠時，步數會減少。
+- 中間值四捨五入後若與上一步相同，就省略這一步。最後一步一定會寫入指定值。
+- 同一個 tick 內的調整依原指令的順序寫入。
+
+直接播放 MLD 時，播放器會按每一步的時間送出 MIDI 訊息。進入下一輪循環時，音量和聲像會沿用上一輪結束時的值。
+
+
+## MIDI 輸出聲道
+
+MLD Player 先按 MLD 的邏輯聲道解讀音符，再依整首曲子的演奏內容分配 MIDI 聲道。
+
+分配時，音高維持原先算出的值，只改變訊息送往哪個聲道：
+
+- 奏過打擊樂的邏輯聲道，整條送到 GM 第 10 聲道（從 0 起算的編號是 9）。
+- 其餘奏過音符的邏輯聲道，按原編號從小到大依次分配，跳過留給鼓組的第 10 聲道。
+- 只有控制指令的聲道優先沿用原編號。如果該編號已經分配出去，就改用一個空位，以免這些指令改到其他聲部的音量或音色。
+
+*例如，邏輯聲道 2 和 5 演奏旋律，聲道 7 演奏打擊樂。*
+
+*轉成 MIDI 後，兩個旋律聲道依序使用第 1、2 聲道，打擊樂使用第 10 聲道。*
+
+如果沒有可用的聲道對照表，就沿用原本的邏輯聲道編號。
+
+
+## MIDI 檔與事件順序
+
+同一個 MIDI 聲道可能在同一個 tick 收到好幾筆訊息。
+
+MLD Player 依執行順序為音符的起音、結束和每筆控制指令編號。
+
+重設播放狀態或回到循環起點時，序號會繼續累加。同一個 tick 內的訊息依下列順序寫入 MIDI。
+
+1. 先結束已經到期的音符。
+2. 依 MLD 的執行順序處理這個 tick 的事件。
+3. 同一個動作產生多筆訊息時，先寫 Note Off，再依原順序寫控制訊息或 Program Change，最後寫 Note On。
+
+*例如，在同一個 tick 內，播放器先收到停止或重設指令，隨後又收到一個新音符。這道指令只會停止排在它之前的音符，新音仍能發聲。*
+
+
+### 匯出前奏和循環段
+
+區段開頭先恢復音量等控制值，再補上前一段延續過來的音符，最後處理剛好在起點發生的事件。
+
+區段結束時，尚在發聲的音符會在終點寫入 Note Off，剛好在終點開始的音符則留給下一段。
+
+*例如，一個音從前奏一直響到循環段，`.intro.mid` 會在結尾關掉這個音，`.loop.mid` 則在開頭補上這個音。*
+
+
+## 即時播放中途停頓
+
+播放進度落後太久時，MLD Player 會跳過來不及送出的 MIDI 訊息。恢復當下的音量等設定後，只補奏此刻仍應發聲的音符。
+
+
+## 取樣與路由在 MIDI 中的處理
+
+在「Melody」頁籤匯出混合型 MLD 時，旋律寫入 `.mid`，取樣寫入 `.sfx.wav`。
+
+若缺少解碼所需的取樣資料，或曲中用到播放器能辨識卻無法播放的機種音訊指令，轉換器會保留 MIDI 檔，並提示取樣未能匯出。
+
+### 檔頭和取樣資料
+
+- `thrd` 指定曲首的[輸出路由](mld_audio_effects_spec.md#輸出路由)。MLD Player 會記下全曲設定值、要調整的是合成器還是取樣、邏輯聲道編號和設定表索引。
+- `adat` 存放取樣。播放器從 `10 + header_length` 開始讀取連續的 `adat`，記下每筆取樣的位置、長度和編號。
+- `ainf` 的低 6 位指定音軌能用前幾筆取樣。MFi 4 也可以指定[直接播放第一筆取樣](mld_audio_effects_spec.md#mfi-4-直接播放-adat)，這時會跳過所有 `trac` 音軌。
+
+
+### 音軌裡的取樣指令
+
+MLD Player 會保留下列資料，供播放和匯出 WAV 使用。
+
+| 原生事件 | 轉換時保留的資料 |
+| --- | --- |
+| `0x7F 00` | 哪個本地聲部啟動取樣、`adat` 編號與它指向的資源、啟動參數的低 6 位，以及實際送給後端的值（低 6 位乘以 2） |
+| `0x7F 01` | 本地聲部、直接指定的停止槽號或索引 |
+| `0x7F 80/81` | 要調整的本地取樣聲部、低 6 位的音量或聲像值，以及實際送給後端的值（低 6 位乘以 2） |
+| `0x7F 90` | 本地聲部、設定對象、原始選擇值、分配後的邏輯聲道，以及這次要套用、保留或清除哪項設定 |
+| `0x7F F0` | 3D 音源是否可用、音源編號（低 5 位）、原始距離、換算後的兩個角度、原始時長和換算後的毫秒數 |
+| `0x7F F1..FF` | 長格式指令的長度與內容 |
+
+`0x7F 90` 在調整合成器時，先查聲部目前送往哪個邏輯聲道；只有聲道 0～15 可以套用設定，16～63 會跳過。
+
+設定表從 0 編號。選擇值為 31 時，若音源提供至少 32 項設定，就使用第 32 項。若只有 31 項或更少，就清除這個聲道的設定。
+
+`0x7F F0` 用音源編號指定要移動哪個聲音。這筆指令沒有 MIDI 聲道欄位，只在第 0 軌生效，內容至少要有六個位元組。
+
+音源送往路由 `sourceIndex + 2`。輸出端決定可用的音源數和距離倍率，播放器則依事件當時的速度與時基換算[移動所需的時間](mld_canonical_spec.md#3d-聲源事件-7f-f0)。
+
+
+## 機種專用指令在 MIDI 中的處理
+
+### 延音踏板
+
+MIDI 用 Note Off 表示鬆開琴鍵，用 CC64 記錄延音踏板的狀態。
+
+踩住延音踏板時，播放器仍會按原定時間送出 Note Off。若有[同音續接](#同一個音會重奏還是接著響)，Note Off 的時間會跟著音符新的結束時間調整。
+
+MLD 有兩種機種專用指令可以控制延音踏板。
+
+兩種指令分別以 `31 10` 和 `11 01 F1` 開頭。後面兩個位元組依序記錄「聲道與操作」和「踏板狀態」。
+
+*以下兩筆指令都表示踩下邏輯聲道 2 的延音踏板。*
+
+| 指令開頭 | 聲道與操作 | 踏板狀態 |
+| --- | --- | --- |
+| `31 10` | `8C` | `40` |
+| `11 01 F1` | `87` | `40` |
+
+「聲道與操作」的高 2 位指定邏輯聲道（0～3）。
+
+上表中，`8C` 和 `87` 的高 2 位都是二進位的 `10`，所以兩筆指令都指定聲道 2。
+
+操作編號也記在同一個位元組裡。
+
+- 以 `31 10` 開頭時，讀取 `8C` 的低 6 位，得到子指令 12（`0x0C`）。
+- 以 `11 01 F1` 開頭時，讀取 `87` 的低 4 位，得到操作碼 7（`0x07`）。
+
+兩種操作都控制延音踏板。最後一個位元組決定踏板是踩下還是放開。
+
+| 踏板狀態值 | MIDI 訊息 | 踏板 |
+| --- | --- | --- |
+| 小於 `0x40` | CC64 = 0 | 放開 |
+| 大於或等於 `0x40` | CC64 = 127 | 踩下 |
+
+MLD Player 會把 CC64 和音符寫到同一個 [MIDI 輸出聲道](#midi-輸出聲道)。
+
+*例如，邏輯聲道 2 的鋼琴分配到 MIDI 的第 1 聲道後，控制這架鋼琴的踏板訊息也會寫到第 1 聲道。*
+
+
+### 專用音色
+
+| 音色 | 即時播放 | 匯出 |
+| --- | --- | --- |
+| 一般合成器的替換音色 | 按一般規則選擇 MIDI 樂器 | MIDI 保留原來的樂器對應。匯出 WAV 時，使用原廠替換音色合成聲音。 |
+| Fuetrek 自訂音色與輔助聲部 | 用 Fuetrek 波形和參數合成聲音。已經由 PCM 播放的 Fuetrek 音符不再用 MIDI 重播。 | WAV 保留合成的聲音。 |
+
+
+### 解碼時保留的資料
+
+其餘機種音訊指令供原生播放或匯出音訊使用。
+
+MLD Player 按[指令表](mld_canonical_spec.md#依前綴查處理器)的順序比對，找到第一筆相符的前綴就停止。
+
+不同前綴可以執行同一項功能，重複的前綴只採用第一筆。
+
+| 類別 | 保留資料 |
+| --- | --- |
+| 指令識別 | 第一筆相符的指令表索引、處理器編號、前綴長度、資料起點，以及分層式和整合式引擎各自執行的效果 |
+| `0x8000/0x8001/0x8002` | 換成共用格式的槽號、聲道、操作與編碼格式 |
+| `0x8001` | 壓縮資料長度、計算原生時長的位元組數、換算後的毫秒數 |
+| `0x8002` | 取樣率、聲道數、壓縮資料長度、換算後的毫秒數 |
+| 精簡控制與路由 | 操作碼、`31 10` 的子指令和實際執行它的處理器、`11 01 F2 07` 指定的 16 個聲部各自的路由類別 |
+| 合成指令 | 子類型、實際送給合成器的位元組、一般合成器登錄的替換音色、Fuetrek 指令的參數 |
+
+
+## 不產生 MIDI 訊息的事件
+
+事件開頭的狀態值為 `3F` 或 `BF` 時，這一筆是保留事件。
+
+上文所提到的重設指令則寫成 `FF BF`。其中 `FF` 是狀態值，`BF` 是指令編號。
+
+`FF 00..7F`、`FF F0..FE` 也只讀取並保留資料。
+
+這些事件和提示、空操作、結束標記都不會直接寫成 MIDI 訊息，但每筆事件的等待時間仍照常計算。
+
+若是遇到音軌結束標記，後面的音符就不再播放。
+
+---
+
+*原始逆向筆記由 ChatGPT 5.4 與 6.2 Sol 整理。*
+
+*現在的逆向筆記由 ChatGPT 6.3 Astra 和 Magstic 共同整理。*

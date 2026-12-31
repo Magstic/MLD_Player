@@ -1,964 +1,1652 @@
-# MLD Canonical Spec
+# MLD 容器與事件規格
 
->The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by GPT 5.4 & 5.6 Sol & 6.2 Sol.
+MLD 的檔頭以 `melo` 開始，記錄版本、曲名和音軌數等資料。
 
->**NOTE: AI-generated content may contain inaccuracies. I will make every effort to carry out repeated verifications, in order to minimize the likelihood of such errors.**
+每條音軌各用一個 `trac` 區塊，按演奏順序記錄音符和指令。
 
-## Scope
+有些曲子還會把取樣放在檔頭和音軌之間，每筆取樣各占一個 `adat` 區塊。
 
-This document defines the `melo` container grammar, ordinary track event model,
-live `0x7F` resource family, and machine-dependent descriptor families.
+通常由音軌指定何時播放哪一筆取樣。MFi 4 也可以在檔頭指定直接播放第一筆。
 
-## Branches
-
-The monolithic and layered branches share the machine-dependent descriptor profile.
-The monolithic branch uses an internal handler table. The layered branches dispatch to the audio backend and to either the normal or FT synthesizer.
-
-Parser-valid machine-dependent families may have no runtime action in a branch.
-
-## Container
-
-The container signature is `melo`.
-
-Fixed header:
-
-- `0x00..0x03`: ASCII `melo`
-- `0x04..0x07`: big-endian `file_size - 8`
-- `0x08..0x09`: big-endian `header_length`
-- `0x0A`: major type
-- `0x0B`: minor type
-- `0x0C`: track count
-
-`header_length` is measured from the byte after the field itself.
-
-## Top-Level Chunks
-
-`layered-normal` and `layered-ft` use the following top-level framing:
-
-- ordinary info chunks plus top-level `thrd` and `ainf` use:
-  - `chunk_id[4]`
-  - `payload_length_be16`
-  - `payload`
-- top-level `adat` uses:
-  - `adat`
-  - `payload_length_be32`
-  - `payload`
-- track chunks use:
-  - `trac`
-  - `payload_length_be32`
-  - raw event stream
-
-Recognized top-level chunk ids:
-
-- `vers`
-- `sorc`
-- `prot`
-- `auth`
-- `titl`
-- `copy`
-- `code`
-- `date`
-- `note`
-- `exst`
-- `cuep`
-- `thrd`
-- `ainf`
-- `adat`
-- `trac`
-
-`supt` can appear on disk with the ordinary top-level `be16` framing.
-The layered parser consumes its payload and stores no dedicated metadata object.
-
-## Top-Level Chunk Semantics
-
-- for `vers`, `sorc`, `note`, `exst`, `date`, `thrd`, and `ainf`, only the
-  first accepted top-level chunk of each kind is kept
-- later duplicates remain valid grammar; the parser skips them and preserves the
-  first accepted state
-
-### `vers`
-
-- four ASCII bytes
-- the legacy track loader accepts a prefix from `01` through `05` followed by two decimal digits
-- the layered track-header check rejects a two-byte prefix greater than `05` and does not validate the last two bytes as decimal digits
-- both track loaders accept `0100`, `0200/0201`, `0300/0301`, `0400/0401`, and `0500/0501`
-- both track loaders reject `0601`
-- the layered direct sampled-audio header requires prefix `04`
-
-### `sorc`
-
-- source / flags byte
-
-### `note`
-
-- big-endian extra-note-byte count
-- top-level payload length is exactly `2`
-- only the first accepted top-level `note` chunk is kept
-- later duplicate `note` chunks are skipped without overwriting the first value
-- `note = N` is the number of extra bytes following the ordinary note gate byte
-- `note = 0` is valid and yields `delta, status, gate` with no attribute byte
-- `note > 0` yields `delta, status, gate, extra[0..N-1]`
-- only `extra[0]` is interpreted as the ordinary note attribute; any remaining
-  extra bytes are reserved / skipped
-
-### `exst`
-
-- big-endian extension-count field for the live `0x7F` resource family
-- top-level payload length is exactly `2`
-- only the first accepted top-level `exst` chunk is kept
-- later duplicate `exst` chunks are skipped without overwriting the first value
-- `0x7F 00` consumes one packed selector byte plus `exst` extension bytes
-- `0x7F 01` consumes `1 + exst` bytes total and uses the first packed selector byte
-
-### `cuep`
-
-- cue-point start table for track chunks
-- uses the ordinary top-level `be16` framing
-- payload contains one big-endian 32-bit start-point offset per declared track
-- entry order follows the declared track order
-- `0xFFFFFFFF` means that the corresponding track is inactive during cue-point
-  playback
-- cue-point offsets select the first event by its byte position inside each track event stream
-- playback starts from the cue-point table when present
-- playback begins at byte offset `0` on every track when the table is absent
-
-### `titl`, `copy`, `prot`, `auth`
-
-- metadata / tool / provider strings
-- copied into dedicated `0x100`-byte metadata buffers
-- every occurrence copies into the same metadata buffer
-- later duplicates overwrite the previously copied text
-
-### `date`
-
-- metadata date string
-- only the first accepted top-level `date` chunk is kept
-- later duplicates are skipped without overwriting the first value
-
-### `code`
-
-- uses the ordinary header chunk framing with a big-endian 16-bit payload length
-- the payload is consumed as opaque bytes and has no playback effect
-
-### `supt`
-
-- auxiliary tool string when present on disk
-- uses the ordinary top-level `be16` framing
-- the layered parser consumes the payload and stores no dedicated metadata object
-
-### `thrd`
-
-- header-level startup channel-config state
-- only the first accepted header `thrd` chunk is applied
-- payload length is at least `1`
-- byte `0` is a global value forwarded to the header metadata receiver
-- record count is `floor((payload_length - 1) / 2)`
-- one trailing byte is consumed with no record action
-- per record:
-  - first byte low 4 bits = channel `0..15`
-  - first byte high 4 bits = reserved
-  - second byte bit `5` = target (`0` = synth, `1` = audio)
-  - second byte low 5 bits = config selector `0..31`
-  - second byte bits `6..7` = reserved
-- duplicate `(target, channel)` records keep the first selector
-- startup application tests `selector < config_table_count`
-- accepted selectors use `config_table_base + selector`
-- out-of-range selectors produce no startup config action
-- `config_table_count` and `config_table_base` come from sound-backend construction state
-- layered helper dispatch also encodes accepted selector as `selector + 2`
-- the standard backend provides eight entries for auxiliary routes `2..9`
-- monolithic helper writes the selected config-slot pointer directly
-
-### `ainf`
-
-- header-level active-resource declaration
-- uses the ordinary `be16` top-level framing
-- only the first accepted header `ainf` chunk is applied
-- payload length is at least `1`
-- byte `0` bit `0x40` clear selects the track playback resource table
-- in track playback, byte `0` low 6 bits define active `adat` count `0..63`
-- with `vers` `04xx`, byte `0` bit `0x40` set selects direct `adat` playback
-- direct playback requires a nonzero low-6 declaration
-- bytes `1..` produce no resource-table state change
-
-### `adat`
-
-- resource payload chunk with `be32` payload length
-- resource-stage offset = `10 + header_length`
-- the resource stage begins with a contiguous `adat` run
-- in track playback, the first `ainf.count` entries become active resource indices `0..count-1`
-- each active entry stores payload position and payload length
-- every required active entry must be present and structurally valid
-- additional contiguous `adat` chunks are structurally validated and skipped
-- the first following non-`adat` chunk ends this resource stage
-
-Direct playback starts the first `adat` as resource `0` on logical channel `0` at tick `0`. Additional contiguous `adat` chunks are skipped. Any following chunks are `trac` chunks. Their events are inactive in direct playback.
-
-### `adpm`
-
-- excluded from the layered top-level chunk table
-- used as a selector-local subchunk inside legacy `adat` selector bodies
-
-### Sampled Audio Selectors
-
-- selectors `0x80..0x83` select MFiAudio types `0x8000..0x8003`, respectively
-- selector flag bit `0x04` fixes a resource to route `0` in ordinary playback
-- selector-local `adpm` byte `0` gives source rate in kHz
-- selector-local `adpm` byte `1` gives coded bit depth
-- selector-local `adpm` byte `2` low3 gives channel count
-- selector-local `adpm` byte `2` bit3 gives the codec format flag
-- selector-local subchunks use a four-byte ID and BE16 payload length
-- the first `adpm` supplies the format and requires at least three payload bytes
-- every subchunk header and payload must fit inside the selector section
-- bytes following the selector section are coded audio payload
-- `0x7F 00` starts the active resource
-- `0x7F 01` stops matching active voices
-- `0x7F 80/81` update sampled logical-channel level/pan
-- `0x7F 90` updates sampled route/config state
-
-Codec profiles are defined in `mld_audio_effects_spec.md`.
-
-## Version-Specific Melody Rules
-
-Ordinary track playback accepts a declared count of `1..4` tracks across
-versions `1..5`. Each track supplies four local voices. The default lane
-mapping addresses 16 logical channels.
-
-The legacy melody path applies the following version guards. Other event-specific
-conditions still apply.
-
-| Rule | MFi 1 | MFi 2 | MFi 3–5 |
-|---|---|---|---|
-| Ordinary note attributes | forced to `note = 0` | uses header `note` | uses header `note` |
-| `DC` extended delta | inactive | inactive | active |
-| `B0/B1/BA/BC/BD/BE/BF/DD` and `E1/E3/E5/E6` | inactive | active | active |
-| `E4/E7/E8/E9/EA` | inactive | inactive | active |
-
-Legacy MFi 1 initialization uses a one-byte body for short extended events.
-The layered melody path uses the header's `note` value and applies ordinary
-controls without these legacy version guards.
-
-A single-track `0100` melody can omit both `note` and `exst`. Ordinary
-notes use the three-byte `delta, status, gate` layout.
-
-The layered gate scheduler allocates 127 active-note records. The normal
-synthesizer uses a 64-voice pool and can replace a voice when the pool is full.
-These limits belong to the scheduler and synthesizer, respectively.
-
-## Track Event Stream
-
-In track playback, each `trac` payload is an event stream.
-
-Every event begins with:
-
-- `delta[1]`
-- `status[1]`
-
-Special status families:
-
-- `0x7F`: live resource-control family
-- `0xFF`: system / machine-dependent family
-
-All remaining ordinary status values are note-family events.
-
-Track playback start model:
-
-- each active `trac` event stream starts at its cue-point offset or the beginning of the stream
-- each track's raw timeline starts at raw tick `0`
-- the first event's delta advances from that origin
-- tracks align by accumulated raw ticks
-- track events before the cue point contribute no playback state or time
-- cue-point offsets must fall on an event boundary within the track
-
-## Delta and Timing
-
-Default delta is one byte.
-
-A delay longer than 255 ticks can be split into `FF DE 00` no-op events
-with delta `255` followed by the remaining delta on the timed event.
-This encoding works in versions where `DC` is inactive.
-
-`0xFF 0xDC value` is an extended-delta prefix:
-
-- it stores the high byte for the next event delta
-- the following effective delta becomes `low + (value << 8)`
-
-Tempo / timebase commands:
-
-- `0xC0..0xC6` -> `6, 12, 24, 48, 96, 192, 384`
-- `0xC8..0xCE` -> `15, 30, 60, 120, 240, 480, 960`
-- `0xC7` and `0xCF` have zero table entries and are ignored by the native timing handler
-
-Timing scale:
-
-- `15360000 / timebase / tempo`
-
-Live tempo and reset controls:
-
-- the default tempo state is `125 BPM / timebase 48`
-- valid ordinary timebase commands update the active timebase and set tempo to
-  `max(unsigned(value), 20)`
-- `0xBC` applies `unsigned(value) - 0x40` to the active tempo
-- relative tempo is clamped to `20..255`
-- `0xBC` preserves the active timebase
-- `0xBF` restores tempo to `125 BPM` and preserves the active timebase
-
-## Ordinary Note Events
-
-Ordinary-note discriminator:
-
-- `(status & 0x3F) != 0x3F`
-- special-envelope low-six-bit sentinel: `0x3F`
-- special-envelope status classes: `0x3F`, `0xBF`, `0x7F`, `0xFF`
-- ordinary pitch field: `0..62`
-
-For top-level `note = N`:
-
-- layout: `delta, status, gate, extra[N]`
-- `voice = status >> 6`
-- `pitch = status & 0x3F`
-- `gate = gate_byte`
-- `N = 0`: velocity field `63`, octave index `0`
-- `N > 0`: velocity field `extra[0] >> 2`, octave index `extra[0] & 3`
-- `extra[1..N-1]`: reserved bytes, fully consumed
-
-Octave table:
-
-- `0 -> 0`
-- `1 -> +12`
-- `2 -> -24`
-- `3 -> -12`
-
-Native note state:
-
-- mode `1` pitch base: `35`
-- modes `0,2..7` pitch base: `45`
-- native note: `base + pitch + octave_offset`
-- layered backend velocity: `2 * velocity_field`
-- legacy backend velocity: `2 * velocity_field + 1`
-- active-note key: `(resolved_channel, native_note)`
-
-Encoded pitch ranges before synthesizer processing:
-
-| Note attributes | Melodic base `45` | Drum base `35` |
-|---|---|---|
-| `note = 0` | `45..107` | `35..97` |
-| `note > 0` | `21..119` | `11..109` |
-
-The same pitch field and octave table apply across versions.
-
-Layered gate scheduler:
-
-- raw expiry tick: `raw_start + gate`
-- same-key event before expiry: gate refresh
-- refresh retains original sounding state and velocity
-- expiry at raw tick `T` precedes track-event dispatch at `T`
-- `gate = 0` permits same-tick expiry
-
-The legacy path suppresses melodic note dispatch when the gate byte is zero.
-Drum dispatch accepts a zero gate.
-
-Layered patch-helper suppression state:
-
-- initial `noteOnSuppressed = 0`
-- helper result for mode `0/1`: `noteOnSuppressed = 0`
-- helper result for mode `2..7`: `noteOnSuppressed = 1`
-- `0xE0`: helper call on every accepted event
-- `0xE1`: helper call when current mode equals `1`
-- `0xBA`: helper call when new mode equals `1`
-- `0xBA` with mode `0,2..7`: suppression flag retained
-- active gate insertion precedes the suppression branch
-- suppressed note start creates a silent active gate node
-
-## Ordinary System Events
-
-### `0xFF` framing
-
-After `delta, 0xFF`, one command byte follows.
-
-| Command range | Encoding after command | Dispatch |
-|---|---|---|
-| `00..7F` | `1 + exst` body bytes | short special envelope |
-| `80..EF` | one value byte | ordinary-system dispatcher |
-| `F0..FE` | `payload_length_be16, payload` | passive long envelope |
-| `FF` | `payload_length_be16, payload` | machine-dependent dispatcher |
-
-Every `80..EF` command consumes its value byte, including commands with an empty handler.
-
-### Global and timeline commands
-
-| Command | Native rule |
-|---|---|
-| `B0` | track `0`, value `< 0x80`; cache raw value; sampled `resourceLevel=floor(baseVolume*value/127)`, default `baseVolume=127` |
-| `B1` | track `0`, value `< 0x80`; sampled `resourcePan=value`; synth balance is separate |
-| `B2..B9` | empty handler |
-| `BA` | track `0`, value `< 0x80`; channel=`(value>>3)&0x0F`, mode=`value&7` |
-| `BB` | empty handler |
-| `BC` | track `0`, value `< 0x80`; relative tempo; clamp `20..255` |
-| `BD` | track `0`, value `< 0x80`; update cached B0 value relatively, clamp `0..127`, then apply the B0 backend |
-| `BE` | track `0`, value `0`; global forced-stop backend path |
-| `BF` | track `0`, any value; session reset |
-| `C0..CF` | track `0`; timing table handler |
-| `D0` | track `0`, decoder runtime field `+0x2C == 1`, value `1`; sets global stop flags `+0x68/+0x9C` |
-| `D1..DB` | empty handler |
-| `DC` | stores `value<<8` as the next event's delta high byte |
-| `DD` | track `0`; four-slot loop controller |
-| `DE` | consumed no-op |
-| `DF` | marks the current track parser context done and returns immediately |
-| `EB..EF` | empty handler |
-
-`BF` reset state:
-
-- tempo: `125`
-- active timebase: retained
-- master volume: `100`
-- voice map: identity
-- channel mode: `0`
-- bank: `0`
-- program: `0`
-- note-on suppression/helper flag: `0`
-- pitch coarse: `32`
-- pitch fine: `32`
-- level: `63`
-- active gate/list state: reset
-
-### Channel commands `E0..EA`
-
-Packed value fields:
-
-- source voice: `value >> 6`
-- payload: `value & 0x3F`
-- source voice resolves through the current voice map
-- resolved channels `0..15` enter backend control handlers
-- `E5` accepts destination values `0..63`
-
-| Command | Native state and backend action |
-|---|---|
-| `E0` | program=`low6`; patch helper runs |
-| `E1` | bank=`low6`; patch helper runs for mode `1` |
-| `E2` | level=`low6`; backend value=`2*level`; backend level `0` is zero gain |
-| `E3` | pan=`low6`; backend value=`2*pan` |
-| `E4` | pitch coarse=`low6`; immediate pitch apply using cached fine byte |
-| `E5` | selected local voice maps to logical channel `low6` |
-| `E6` | level=`clamp(0,63,level+low6-32)`; backend value=`2*level` |
-| `E7` | accepts `low6<=24`; updates synth pitch-range cache |
-| `E8` | pitch fine=`low6`; immediate pitch apply using cached coarse byte |
-| `E9` | pitch fine=`low6`; cache update only |
-| `EA` | backend control path with value `2*low6` |
-
-Pitch apply formula for `E4/E8`:
-
-- `bend = (32*pitchCoarse + pitchFine)*8 - 256`
-- valid `E7` range is read by the pitch-apply wrapper on later `E4/E8` calls
-
-Patch-helper call sites:
-
-- `E0`: always
-- `E1`: mode `1`
-- `BA`: new mode `1`
-
-The helper owns the ordinary note-on suppression flag described in the note section.
-
-## Loop Semantics
-
-`0xDD` value layout:
-
-- slot: `(value >> 6) & 3`
-- operation: `value & 3`
-- repeat nibble on operation `1`: `(value >> 2) & 0x0F`
-
-Operations:
-
-- `0`: advance past the start command, then save the loop time and every track's position in slot `0..3`
-- `1`: loop end
-- `2,3`: consumed with no loop action
-
-Each slot stores a track-position snapshot and repeat counter. A new operation `0` replaces that slot's snapshot. Rewind restores track positions, not the counters.
-
-Repeat rule:
-
-- nibble `0`: infinite loop
-- nibble `1..15`: that many additional passes
-- total body passes for finite loop: `repeatNibble + 1`
-
-Because the snapshot is taken after the start command, rewind does not run that command again. After the last pass, execution continues after the end command.
-
-The four slots may be sequential, nested, or crossing. Rewinding one slot may run another slot's commands again, so the result cannot be represented by one fixed source range.
-
-- Every pass runs its timing, melody, control, and sampled-audio events again.
-- Infinite playback starts when the parser state repeats. This identifies the recurring events but does not mean their results stay unchanged.
-- Tempo, volume, melody, and audio changes carry into later passes.
-- Each tempo segment is converted to elapsed microseconds as a whole.
-- Active sampled and synthesized voices carry across parser cycles.
-
-Zero-duration rule:
-
-- loop-end raw time equal to saved loop-start raw time marks every track parser context done
-- decoder returns immediately from the loop handler
-- equal-time track selection uses ascending track context order; lower track index wins the tie
-- track `0` zero-duration `DD` can terminate later same-tick events from higher tracks
-
-## Live `0x7F` Resource-Control Family
-
-Playback members:
-
-- `0x7F 00`: trigger / start resource
-- `0x7F 01`: resource stop slot; layered backend dispatch
-- `0x7F 80`: audio channel level; layered backend dispatch
-- `0x7F 81`: audio channel pan; layered backend dispatch
-- `0x7F 90`: synth config / sampled route selection
-
-Channel calculation:
-
-- packed high 2 bits define local lane `0..3`
-- audio channel = `trackIndex * 4 + localLane`
-
-Short-form payload layouts:
-
-- `0x7F 00`
-  - total body length = `1 + exst`
-  - first byte high 2 bits = local audio lane
-  - first byte low 6 bits = active `adat` index
-  - index must be below active `ainf` count for backend start action
-  - active entry supplies resource payload position and length
-  - `exst >= 1`: second body byte low 6 bits supply live parameter
-  - `exst == 0`: live parameter low6 defaults to `63`
-  - forwarded live parameter = `2 * low6`
-  - remaining extension bytes are consumed
-- `0x7F 01`
-  - total body length = `1 + exst`
-  - first byte high 2 bits = local audio lane
-  - first byte low 6 bits = direct stop slot/index
-  - layered families dispatch the lane and slot/index to audio backend vtable `+0x34`
-  - monolithic dispatch has no effect
-  - extension bytes are consumed
-- `0x7F 80`
-  - one-byte compact payload
-  - high 2 bits = local audio lane
-  - low 6 bits = level field
-  - dispatch argument = `2 * low6`
-  - layered families dispatch to audio backend vtable `+0x38`
-  - monolithic dispatch has no effect
-- `0x7F 81`
-  - one-byte compact payload
-  - high 2 bits = local audio lane
-  - low 6 bits = pan field
-  - dispatch argument = `2 * low6`
-  - layered families dispatch to audio backend vtable `+0x3C`
-  - monolithic dispatch has no effect
-- `0x7F 90`
-  - one-byte compact payload
-  - high 2 bits = local lane
-  - bit `5` = target (`0` = synth, `1` = audio)
-  - low 5 bits = selector `0..31`
-  - synth target resolves the local lane through the current voice assignment
-  - synth config dispatch requires resolved channel `< 16`
-  - synth selector `< config_table_count`: select `config_table_base + selector`
-  - layered synth dispatch selects output route `selector + 2` for subsequent note-ons
-  - monolithic synth dispatch writes the selected config-slot pointer
-  - synth selector `31` restores route `0` when the selector is outside the table
-  - audio target uses `trackIndex * 4 + localLane`
-  - in ordinary playback, audio selectors `0..7` select sampled routes `2..9`
-  - audio selectors `8..30` leave the ordinary sampled route unchanged
-  - audio selector `31` restores sampled route `0`
-
-Config and route relationship:
-
-- `thrd` seeds the synth and sampled routes before track playback
-- live selectors `0..7` select auxiliary routes `2..9` in the standard backend
-- live selectors `8..30` leave the current route unchanged in the standard backend
-- track-zero `0xBF` restores the default routes without reapplying `thrd`
-
-Extended validity:
-
-- other unhandled commands below `0x80` consume `1 + exst` body bytes
-- unhandled commands `0x80..0xEF` consume one body byte
-- `0x7F F0..FF` use a BE16 body length
-
-### `0x7F F0` 3D Auxiliary Event
-
-Dispatch conditions:
-
-- track index `0`
-- body length at least `6`
-- the handler reads the first six body bytes
-- additional body bytes are consumed
-
-Body fields:
-
-| Offset | Field |
+| 查詢內容 | 章節 |
 | --- | --- |
-| `0` low5 | zero-based 3D source index |
-| `1` | raw 3D distance input |
-| `2` | angle-A input |
-| `3` | angle-B input |
-| `4..5` | BE16 raw duration |
+| 容器位移、區塊長度與曲目資料 | [容器與檔頭](#容器與檔頭)，[檔頭欄位](#檔頭欄位) |
+| 版本、音域與機型 | [播放版本差異](#各版本的旋律規則)，[機型相容性](mld_version_spec.md) |
+| 音符、速度、彎音與循環 | [音軌事件](#音軌事件)，[一般系統指令](#一般系統指令)，[循環](#循環) |
+| 取樣與機種專用音色 | [取樣控制](#取樣與路由控制-7f)，[機種指令前綴](#依前綴查處理器)，[合成指令](#合成指令) |
 
-Distance processing:
+原版 MFi 播放引擎辨識機種專用指令的順序相同，執行方式則分為兩種。
 
-- distance scale is backend-owned
-- the layered plugin reads `3DDISTANCE`; its default value is `128`
-- `scaledDistance = min(255, truncTowardZero(distanceScale * byte1 / 128))`
-- callback dispatch requires `sourceIndex < config_table_count` and an installed 3D callback
+- **整合式引擎**自行處理指令。
+- **分層式引擎**將指令交給取樣播放模組、一般合成器或 Fuetrek 合成器執行。
 
-Angle processing:
+MLD Player 主要參照分層式引擎的播放行為實作。一般旋律透過 MIDI 播放，取樣與部分機種專用音色則由播放器自行處理。
 
-- `angleA0 = clamp(3 * byte2 - 384, -180, 180)`
-- `angleA = angleA0 < 0 ? angleA0 + 360 : angleA0`
-- `angleB = clamp(3 * byte3 - 384, -90, 90)`
+有些指令兩種引擎都認識，但只有其中一種會改變播放結果。
 
-Duration processing uses the active event-order tempo and timebase state:
 
-- `q = floor(15360000 / timebase)`
-- `whole = floor(q / tempo)`
-- `fraction = floor(((q mod tempo) * 256) / tempo)`
-- `durationMs = (((fraction * rawDuration) >>> 8) + whole * rawDuration) >>> 8`
-- arithmetic follows 32-bit runtime integer behavior
+## 容器與檔頭
 
-The 3D callback receives a `0x28`-byte record:
+下表列出檔案開頭的 13 個位元組。第一個位元組的位移為 0。
 
-| Offset | Value |
+| 位移 | 位元組數 | 內容 |
+| --- | ---: | --- |
+| `0x00` | 4 | ASCII 識別字 `melo` |
+| `0x04` | 4 | 本容器的總長度減 8，大端序 |
+| `0x08` | 2 | 檔頭長度 `header_length`，從 `0x0A` 起算，大端序 |
+| `0x0A` | 1 | 主類型 |
+| `0x0B` | 1 | 次類型 |
+| `0x0C` | 1 | 宣告的音軌數 |
+
+從位移 `0x0D`（十進位 13）開始，依序存放 `vers`、`titl` 等檔頭區塊。
+
+`header_length` 從 `0x0A` 開始計算，已經包含主類型、次類型和音軌數。因此，第一筆 `adat` 或第一條 `trac` 的位置為 `10 + header_length`。
+
+### 區塊長度
+
+每個區塊依序寫入識別字、內容長度和資料。
+
+識別字固定占四個位元組，長度只計算資料本身。
+
+長度一律採用大端序，也就是先寫高位元組。
+
+下文的 BE16、BE24、BE32 分別表示用這個順序寫入的 16、24、32 位元整數。
+
+| 用途 | 識別字 | 長度欄位 |
+| --- | --- | --- |
+| 版本與曲目資料 | `vers`、`sorc`、`prot`、`auth`、`titl`、`copy`、`code`、`date`、`supt` | 16 位元 |
+| 音軌格式與播放起點 | `note`、`exst`、`cuep` | 16 位元 |
+| 初始聲道路由、取樣宣告 | `thrd`、`ainf` | 16 位元 |
+| 取樣資源 | `adat` | 32 位元 |
+| 音軌事件 | `trac` | 32 位元 |
+
+
+### 檔頭欄位
+
+同名區塊重複出現時，`vers`、`sorc`、`note`、`exst`、`date`、`thrd` 和 `ainf` 各自只採用第一筆有效資料。
+
+曲名等文字欄位的處理方式見[曲目文字與日期](#曲目文字與日期)。
+
+#### `vers`
+
+`vers` 用四個 ASCII 字元記錄版本。
+
+例如，`0301` 的前兩碼 `03` 表示 MFi3，後兩碼 `01` 表示次版本。
+
+| 讀取方式 | 對 `vers` 的要求 |
 | --- | --- |
-| `0x00` | `0x28` |
-| `0x04` | sampled route `sourceIndex + 2` |
-| `0x08` | backend timing/value query result |
-| `0x0C` | `durationMs` |
-| `0x10` | double `scaledDistance * 0.05` |
-| `0x18` | double `angleA` |
-| `0x20` | double `angleB` |
+| 整合式引擎播放音軌 | 前兩碼為 `01`～`05`，後兩碼必須是十進位數字。 |
+| 分層式引擎播放音軌 | 前兩碼不得大於 `05`，後兩碼可以不是數字。 |
+| 分層式引擎直接播放取樣 | 前兩碼必須為 `04`。 |
 
-The 3D output uses mono auxiliary buses for routes `2..9`. Distance controls the position independently of the source index.
+整合式引擎預先計算曲長時，和分層式引擎一樣，只檢查 `vers` 的前兩碼。實際播放音軌時，四碼都會檢查。
 
-`0x7F F1..FF` consume their BE16-length bodies and have no runtime action in all five runtime families.
+*例如，播放音軌時，兩種引擎都接受 `0100`、`0200/0201`、`0300/0301`、`0400/0401` 和 `0500/0501`，也都會拒絕 `0601`。*
 
-## Machine-Dependent Families
 
-`0xFF 0xFF` carries a BE16-length machine-dependent payload.
+#### `sorc`
 
-### Descriptor Dispatch
+`sorc` 用一個位元組記錄來源或旗標。
 
-The five MFi5 family profiles use the same ordered 64-entry descriptor profile.
-Each descriptor contains two byte patterns and a handler ID. Matching is sequential and first-match.
+部分機型的寫檔程式依版權欄位 `copy` 決定該值。
 
-Effective descriptor aliases:
+有填版權文字時，寫 `01`，省略 `copy` 時寫 `00`。
 
-| Handler | Raw prefix | Native family |
-|---:|---|---|
-| `0` | `21 81`, `41 81`, `71 81` | audio level |
-| `1` | `21 82`, `41 80` | audio pan |
-| `0x104` | `61 81`, `31 81` | phase-gated audio level |
-| `0x105` | `61 82`, `41 82`, `71 82`, `31 82` | phase-gated audio pan |
-| `2` | `21 83`, `41 83`, `71 83` | `0x8000` slot |
-| `3` | `21 86`, `41 86`, `71 86` | cached `0x8000` slot |
-| `0x109` | `61 83` | inline `0x8001` slot |
-| `0x106` | `61 84`, `41 84`, `71 84`, `31 84` | counted-duration `0x8001` slot |
-| `0x103` | `41 8F`, `71 8F`, `31 8F` | empty handler |
-| `0x100` | `61 10`, `41 10`, `71 10`, `31 30`, `01 10` | synth request subtype 0 |
-| `0x101` | `61 11`, `41 11`, `71 11`, `31 31`, `01 11` | synth request subtype 0 |
-| `0x102` | `61 12`, `41 12`, `71 12`, `31 32`, `01 12` | synth request subtype 0 |
-| `4` | `21 90`, `41 90`, `71 90` | synth request subtype 1 |
-| `5` | `21 91`, `41 91`, `71 91` | synth request subtype 1 |
-| `6` | `21 92`, `41 92`, `71 92` | synth request subtype 1 body-forward |
-| `7` | `21 93`, `41 93`, `71 93` | synth request subtype 1 |
-| `0x400` | `11 01 F0 07` | compact `0x8002` load state |
-| `0x401` | `11 01 F1` | compact slot control |
-| `0x402` | `31 10` | mixed second-stage dispatcher |
-| `0x403` | `11 01 F0 05` | synth request subtype 2 |
-| `0x404` | `11 01 F0 06` | synth request subtype 2 |
-| `0x405` | `11 01 F0 03` | synth request subtype 2 |
-| `0x406` | `11 01 F0 04` | synth request subtype 2 |
-| `0x407` | `11 01 F2 07` | 16-lane route state |
 
-Later duplicate descriptors for `41 81`, `71 81`, and `21 82` are unreachable under first-match dispatch.
+#### `note`
 
-### Legacy NEC Sampled Audio
+`note` 是一個 BE16 整數，指定每個一般音符末尾有幾個屬性位元組。
 
-Track-zero MFi 2 machine-dependent payloads use these layouts.
+| `note` 的值 | 每個音符依序記錄的資料 |
+| --- | --- |
+| 0 | 等待時間 `delta`、聲部與音高 `status`、發音時值 `gate`，共三個位元組 |
+| `N > 0` | 上述三個位元組，再加上 `N` 個屬性位元組 `extra[0..N-1]` |
 
-| Prefix | Body | Effect |
-|---|---|---|
-| `11 F0 02` | slot, rate selector, ADPCM bytes | load a mono sample |
-| `11 F1 xx` with `xx & 0x3F = 0x20` | slot, gate | trigger or extend a sample |
-| `11 F2 01` | level | set the sampled start level to twice the value in `0..63` |
+第一個屬性位元組記錄力度與八度，其餘保留。
 
-The Fujitsu form uses `21 01 03` for load, `21 01 05` for trigger, and `21 01 06` for level. It uses the same body widths, sample packing, and gate fields.
 
-Rate selectors `0` and `1` select 4 kHz and 8 kHz. Four-bit Yamaha ADPCM decodes the low nibble first.
+#### `exst`
 
-Playable slot IDs are `1..62`. A nonzero gate expires at the event tick plus the unsigned gate byte.
-Expiry precedes dispatch at the same tick. A later expiry replaces earlier pending expiries for the same slot without restarting the waveform.
-A new start replaces the current sampled voice and uses the current sampled start level. A zero gate does not start a voice.
+`exst` 也是一個 BE16 整數，指定短指令要多讀幾個位元組。
 
-### Audio Level and Pan
+指令編號為 `00..7F` 時，指令後面共有 `1 + exst` 個位元組。
 
-Handlers `0` and `1` consume one packed byte:
+*例如，`exst = 1` 時，`7F 00` 和 `7F 01` 後面都要讀取 `1 + 1 = 2` 個位元組。*
 
-- channel = high 2 bits
-- value = `2 * low6`
-- handler `0` uses layered audio backend slot `+0x38`
-- handler `1` uses layered audio backend slot `+0x3C`
+| 指令 | 聲部與編號（1 個位元組） | 擴充資料（`exst = 1`） |
+| --- | --- | --- |
+| `7F 00` 播放取樣 | `03` 指定聲部 0、取樣編號 3 | `3F` 將啟動音量設為 63 |
+| `7F 01` 停止取樣 | `03` 指定聲部 0、槽位編號 3 | `00` 略過 |
 
-Layered handlers `0` and `1` apply on track `0` with a version below `04xx`. An absent version uses the legacy behavior.
+上例的 `7F 01` 用不到擴充資料。若少讀最後的 `00`，就會把它誤當成下一筆事件的等待時間。
 
-Level and pan changes update active sampled voices on the packed logical channel.
 
-Handlers `0x104` and `0x105` use the same payload and backend actions. Runtime phase value `1` suppresses these wrappers.
+#### `cuep`
 
-Monolithic handlers for these IDs produce no audio backend effect.
+`cuep` 指定每條音軌從哪裡開始播放。
 
-### `0x8000` Slot Handlers
+檔頭宣告幾條音軌，這裡就依序寫幾個 BE32 位移，各自從該軌事件資料的開頭算起。
 
-Handler `2` body:
+*例如，第 0 軌的位移為 12，就從這條音軌的事件資料開頭往後數 12 個位元組，從這裡讀取第一筆事件。前面跳過的事件不計入播放時間，音量、音色等設定也不會生效。*
 
-- byte 0: channel high2, slot low6
-- byte 1: operation high2, format low6
-- byte 2: consumed header byte
-- remaining bytes: slot payload
-- format `4`: `4000 Hz`
-- format `5`: `8000 Hz`
+位移為 `0xFFFFFFFF` 時，整條音軌停用。省略 `cuep` 時，每條音軌都從位移 0 開始。
 
-Operations:
 
-- `0`: load / refresh, then enter the start gate
-- `1`: load / refresh, then enter the start gate
-- `2`: enter the start gate with the existing slot
-- `3`: ignore
+#### 曲目文字與日期
 
-The layered start gate accepts packed channel values `0/1` and applies additional live player-state gates.
+| 欄位 | 內容與重複處理 |
+| --- | --- |
+| `titl`、`copy`、`prot`、`auth` | 曲名、版權、製作工具或提供者等文字。每個欄位各保留 `0x100` 個位元組，後一筆會覆寫前一筆。 |
+| `date` | 日期字串，八位元組形式為 ASCII `YYYYMMDD`。 |
+| `code` | 原樣讀過資料，對播放無影響。 |
+| `supt` | 選用的輔助工具字串。分層式引擎讀過後不另行保存。 |
 
-Handler `3` uses byte 2 as a control byte:
 
-- control bit 0 participates in active-slot cache reuse
-- format `4`: `4000 Hz`
-- format `5`: `8000 Hz`
-- format `6`: `16000 Hz`
-- operation `0`: load / refresh
-- operation `1`: load / refresh, then enter the start gate
-- operation `2`: enter the start gate with the existing slot
-- operation `3`: ignore
+#### `thrd`
 
-The operation table above applies only to handler `3`'s non-pending path. Handler `3` shares its per-slot pending/channel/format/operation cache with `0x109/0x106/0x400`:
+`thrd` 指定曲首各聲道的聲音要送到哪裡。
 
-- pending + bit0 `0`: restore cached operation/format/channel and clear pending
-- pending + bit0 `1`: force operation `0`, restore cached format/channel, and retain pending
-- no pending + bit0 `1` + incoming operation other than `2`: cache operation/format/channel, set pending, release the old slot, and execute operation `0`; incoming operation `3` therefore loads
+聲音可以直接送往左右聲道，也可以先送到指定的輔助通道。這條輸出路徑稱為「路由」。
 
-Pending operation `0/1` loads without release: the same MFiAudio type appends, while a different type is rejected without mutation. Ordinary operation `0/1` releases before format validation, so an invalid format leaves the slot empty.
+第一個位元組記錄全曲共用的設定。按機型寫檔時，取曲中用過的最大輔助路由索引，加 1 寫在這裡。索引 31 用來恢復預設路由，不列入計算。
 
-Both handlers maintain slot state in the native player. Layered families also perform audio backend load/release/start calls. Monolithic families retain the internal slot-state mutations.
+從第二個位元組開始，每兩個位元組設定一個聲道。
 
-### `0x8001` Slot Handlers
+| 記錄內位置 | 用途 |
+| --- | --- |
+| 第一個位元組 | 低 4 位為聲道 `0..15`，高 4 位保留。 |
+| 第二個位元組 | 位元 5 選擇合成器（0）或取樣（1），低 5 位選擇設定表索引 `0..31`，位元 6、7 保留。 |
 
-Handlers `0x109` and `0x106` use this common header:
+同一個聲道可以分別設定合成器和取樣。
 
-- byte `0`: channel high2, slot low6
-- byte `1`: operation high2, format low6
-- byte `2`: control bit0; bits7..1 are ignored
+若同一個聲道、同一種目標寫了兩次，只採用第一筆。
 
-Format table:
+設定表由音源提供。
 
-| format | sample rate | coded bits | channels |
-|---:|---:|---:|---:|
-| `4` | `8000` | `2` | `1` |
-| `5` | `8000` | `4` | `1` |
-| `12` | `16000` | `2` | `1` |
-| `13` | `16000` | `4` | `1` |
-| `20` | `32000` | `2` | `1` |
-| `21` | `32000` | `4` | `1` |
+*例如，標準音源有八項設定，MLD 就能用索引 0～7 選擇其中一項。分層式引擎會將索引加 2，分別送往路由 2～9。曲中要切換路由時用 `7F 90`。*
 
-Operations:
+讀取 `thrd` 時，先檢查長度，再逐筆查表：
 
-- `0`: load/refresh
-- `1`: load/refresh and enter the start gate
-- `2`: enter the start gate using the existing slot
-- `3`: no action
+1. `thrd` 至少有一個位元組。設定筆數為 `floor((payload_length - 1) / 2)`，結尾多出的一個位元組略過。
+2. 比較索引 `selector` 和表內項數 `config_table_count`。索引小於項數時，再讀取 `config_table_base + selector` 指向的設定。其餘索引略過。
+3. 整合式引擎會記住該項設定的指標，分層式引擎還會指定輸出路由 `selector + 2`。
 
-Handler `0x109` uses the remaining body as coded payload and duration-byte count.
 
-An ordinary operation `2` in handler `0x109` starts the existing slot for the full decoded duration. A pending operation uses its cached duration.
+#### `ainf`
 
-Handler `0x106` reads BE32 `durationByteCount`; the remaining body is the coded payload.
+`ainf` 宣告取樣筆數和播放方式，至少占一個位元組。
 
-Native duration:
+第一個位元組的低 6 位記錄取樣筆數 `count`（0～63），`0x40` 位則決定由誰啟動取樣。
 
-- `samplesPerByte = 8 / codedBits`
-- `sampleCount = (durationByteCount * samplesPerByte) mod 2^32`
-- `durationMs = floor(sampleCount * 1000 / sampleRate + 0.5)`
+| `0x40` 位 | 播放方式 |
+| --- | --- |
+| 0 | 由音軌指定何時播放哪一筆 `adat`。 |
+| 1 | `vers` 為 `04xx` 且 `count > 0` 時，直接播放第一筆 `adat`。 |
 
+*例如，`ainf` 的開頭為 `01` 或 `41` 時，低 6 位都是 1，表示檔案裡有一筆取樣。MFi4 讀到 `01` 時會等待音軌下達播放指令，讀到 `41` 時就直接播放。*
 
-### Compact `0x8002` Load State
+建立取樣清單時，只需讀取 `ainf` 的第一個位元組。
 
-`11 01 F0 07` uses handler `0x400`.
+使用音軌播放取樣時，寫檔程式還會依編碼補上以下資料：
 
-Body:
+| 編碼 | `ainf` 的完整內容 |
+| --- | --- |
+| ADPCM、G.726 | `count 00` |
+| AWC2 | `count 01 82 00 01 lanes` |
 
-- byte 0: raw slot byte; the plugin caches all `0..255`, but layered MFiAudio `release/load` accepts only `0..63`, so `64..255` cannot become loaded sampled-audio slots
-- byte 1 low2: persisted compact slot-state field; it is not passed to the `0x8002` codec format setter
-- byte 1 bit7: channel-count selector; `0` = mono, `1` = stereo
-- bytes 2..3: BE16 source sample rate
-- remaining bytes: 4-bit AWC2 payload
+`82` 表示 AWC2。`count` 記錄有幾筆取樣，`lanes` 記錄取樣有幾個聲道。
 
-Native duration is `round((2*codedPayloadLength)*1000/sampleRate)`, independent of channel count. In stereo, each coded byte maps its low nibble to channel 0 and high nibble to channel 1, with independent codec state. For `N` coded bytes, AWC2 fills the first `N` frames of MFiAudio's zero-initialized `2N`-frame source timeline; the second half remains zero. MFiAudio converts that PCM to its fixed 32-kHz cache with the native 8-tap polyphase FIR.
+*例如，一筆立體聲 AWC2 取樣只占一個 `adat`，但有左右兩個聲道。因此 `count = 1`，`lanes = 2`，寫入的資料為 `01 01 82 00 01 02`。*
 
-Within one playback program, the slot alone identifies an exposed resource. The layered backend's plugin-instance `resourceIndex` is not derived from the MLD source track. Reload stops voices on the slot, releases its old cache, and loads the replacement.
 
-#### Shared Pending State
+#### `adat`
 
-`0x400` sets the pending state shared by cached `0x003`, inline `0x109`, and counted `0x106`. It caches channel `0`, low2 format `0..3`, and duration, but preserves the cached operation. That operation starts at `0` and may hold `0/1/3` from an earlier non-pending, bit0-one handler call; this branch never caches `2`.
+每個 `adat` 存放一筆取樣。
 
-Pending execution never releases the existing slot first:
+從 `10 + header_length` 開始，依序讀取連在一起的 `adat`，直到遇見其他區塊為止。
 
-- `0x109/0x106` reuse cached channel/duration. Effective operation `0/1` tries to load `0x8001` over the existing `0x8002` slot and receives MFiAudio type-mismatch `-14`; cached operation `3` is a no-op.
-- `0x003` reuses cached format/channel. Because `0x400` caches format `0..3` and handler `3` accepts only `4/5/6`, format validation preserves the `0x8002` slot.
+**由音軌播放**
 
-Bit0 `0` restores the cached operation and clears pending before execution; after a validation return, the next call therefore follows the ordinary path. Bit0 `1` forces operation `0` and retains pending.
+前 `count` 筆 `adat` 依序編號為 0～`count - 1`。取樣清單會記錄每筆資料的位置和長度。
 
-Without pending state, `0x109/0x106` with bit0 `1` and incoming operation other than `2` cache operation/format/channel/duration, set pending, release the old slot, and execute operation `0`. Incoming operation `3` therefore loads. A later pending operation `0/1` loads without release: MFiAudio appends to an existing `0x8001` slot, but rejects a different type without mutation and leaves its decoded cache allocated.
+有效的 `adat` 不能少於 `count` 筆，至於多出的 `adat`，仍要檢查區塊長度，但不會加入清單。
 
-### Compact Slot Control
+*例如，`count = 2` 時，即使檔案裡有三筆 `adat`，音軌也只能選擇編號 0 和 1。*
 
-`11 01 F1` uses handler `0x401`. The first body byte supplies the native logical channel directly from high2 and opcode from low4; MLD track index is not added to the channel.
+**由 MFi4 直接播放**
 
-- `3/4`: low5 slot + low7 level; start the cached slot with its cached duration
-- `5`: low5 slot; stop the matching channel+slot voice without unloading the slot
-- `6`: skip one byte, then pan; `0..63 -> 2*value`, `0x80/0xFF -> 64`; other raw values are no-op
-- `7`: synthesizer sustain on the packed channel. The next byte turns sustain off below `0x40` and on at `0x40` or above.
+在 tick 0 用邏輯聲道 0 播放編號 0 的取樣，跳過其餘連續的 `adat`。
 
-`31 10` handler `0x402` uses code `7` for `0x400` load, `9/15` for start, `10` for stop, `11` for pan, and `12` for backend control `+0x48`.
+最後一筆 `adat` 後面只允許接 `trac`。直接播放時，各軌的指令都不執行。（[MFi4 直接播放支援的編碼](mld_audio_effects_spec.md#mfi-4-直接播放-adat)）
 
-Each MFiAudio backend instance has 16 active-voice entries. Start uses the first inactive entry or, when full, steals the oldest voice (the smallest start serial) at the new start time. Repeated starts of the same channel/slot remain separate voices until stopped, released, completed, or stolen.
 
-Layered `0x109/0x106/0x400/0x401/0x402` execution is suppressed in runtime phase `1`; the semantic actions retain this phase gate.
+#### `adpm` 與取樣格式
 
-### 16-Lane Route State
+`adat` 會先記錄取樣格式，再存放壓縮音訊。
 
-`11 01 F2 07` uses handler `0x407` and consumes 16 body bytes.
+取樣率、編碼位深和聲道數都記錄在格式區段裡的 `adpm` 子區塊。
 
-For lane `i`:
+下表的位移，從 `adat` 的內容開頭算起（不含 `adat` 識別字和區塊長度）：
 
-- class A = `(byte>>4)&3`
-- class B = `(byte>>2)&3`
-- bit1 and bit0 are parsed into temporary values
-- class A `1` writes route flag `0`
-- class A `3` writes route flag `1`
-- class A `0/2` retains the route flag
-- class B is stored in the per-lane route class table
+| 位移 | 位元組數 | 內容 |
+| --- | ---: | --- |
+| 0 | 2 | 格式區段長度 `L`，BE16。從位移 2 算到壓縮音訊之前。 |
+| 2 | 1 | 編碼。`0x80..0x83` 依序對應 `0x8000..0x8003`。 |
+| 3 | 1 | 旗標。`0x04` 位為 1 時，一般播放固定使用路由 0。 |
+| 4 | `L - 2` | `adpm` 等子區塊。 |
+| `2 + L` | 剩餘長度 | 壓縮音訊。 |
 
-Layered runtime phase `1` returns before parsing or route-state writes. With nonzero transport transposition, class B `1` and route flag `0` cancel the transposition on that synth lane. Standard playback retains the lane state. Monolithic families retain the route-state writes.
+每個子區塊依序記錄 4 個位元組的識別字、BE16 內容長度和資料。
 
-### Mixed `31 10` Dispatcher
+標頭和資料都必須完整落在格式區段內。
 
-The first body byte supplies channel high2 and dispatch code low6.
+同一個 `adat` 裡有多個 `adpm` 時，只採用第一個 `adpm` 的格式設定。
 
-| code | action |
-|---:|---|
-| `4,5,6` | layered synth request type `3`, subtype `2` |
-| `7` | delegate handler `0x400` |
-| `8` | delegate handler `0x407` |
-| `9` | low5 slot + low7 value; layered audio start path |
-| `10` | low5 slot; layered backend slot `+0x34` |
-| `11` | skip one byte, consume value; layered backend slot `+0x3C` with doubled `0..63` or `0x40` for `0x80/0xFF` |
-| `12` | one value byte; synth sustain off below `0x40`, on at `0x40` or above |
-| `13,14` | empty action |
-| `15` | same audio-start path as code `9` |
-| `16` | layered synth request type `3`, subtype `2` |
+取樣格式記在 `adpm` 內容的前三個位元組。如果第一個 `adpm` 的內容不足三個位元組，MLD Player 就無法解碼這筆取樣，也不會改用後面的 `adpm`。
 
-The full first body byte enters layered synth dispatch. On channel `0`, codes `4/5` register a normal-synth patch and code `16` enters the FT waveform path. Code `6` has no downstream action. Code `12` addresses the packed logical channel directly.
+| 欄位 | 內容 |
+| --- | --- |
+| `adpm[0]` | 取樣率，單位為 kHz。 |
+| `adpm[1]` | 編碼位深。 |
+| `adpm[2]` | 低 3 位記錄聲道數，位元 3 是格式旗標。 |
 
-In the monolithic branch, codes `7/8` retain state effects. Other backend actions in the dispatch table are inactive.
+*例如，格式區段裡只有一個 `adpm`，內容長度為 3。加上編碼和旗標（2）、識別字（4）及內容長度欄位（2），合計 `L = 2 + 4 + 2 + 3 = 11`（`0x000B`）。壓縮音訊從位移 `2 + 11 = 13` 開始。*
 
-### Layered Synth Request Bridge
+[完整的 G.726 範例](mld_audio_effects_spec.md#adat-格式欄位) · [音軌如何控制取樣](#取樣與路由控制-7f)
 
-The plugin sends request type `3` through the synth object slot `+0x1C`.
 
-Handler IDs `0x100..0x102`:
+## 各版本的旋律規則
 
-- request subtype `0`
-- one byte immediately before the descriptor body is reinserted
-- layered-normal accepts forwarded leading `0x12` and `0x32`
-- layered-ft accepts forwarded leading `0x10`, `0x11`, and `0x12`
+MFi1～MFi5 的一般曲目可以有 1～4 條音軌，每條音軌有四個聲部。
 
-Handler IDs `4/5/7`:
+- 音軌記錄演奏的先後順序。
+- 聲部指定由誰演奏這個音符。
+- 邏輯聲道記住演奏時使用的音色、音量等設定。
 
-- request subtype `1`
-- one byte immediately before the descriptor body is reinserted
-- forwarded leading values are `0x90`, `0x91`, or `0x93`
-- layered-normal accepts `0x93`
-- layered-ft has no action for these values
+音軌和聲部都從 0 開始編號。預設的邏輯聲道編號為 `音軌編號 × 4 + 軌內聲部編號`。
 
-Handler ID `6`:
+*例如，第 0 軌的四個聲部使用聲道 0～3，第 1 軌接著使用聲道 4～7。四條音軌合計可以控制十六個邏輯聲道。*
 
-- request subtype `1`
-- descriptor body is forwarded directly
-- layered-normal accepts body leading `0x93`
-- layered-ft accepts body leading `0x10`, `0x11`, `0x12`, `0x40`, and `0x41`
+**整合式引擎**播放旋律時，會依檔頭的 `vers` 決定每筆事件要讀幾個位元組，以及哪些指令可以執行。
 
-Handler IDs `0x403..0x406`:
+| 功能 | MFi1 | MFi2 | MFi3～MFi5 |
+| --- | --- | --- | --- |
+| 一般音符的屬性位元組數 | 固定為 0（`note = 0`） | 依 `note` | 依 `note` |
+| 短指令的內容長度 | 固定為 1 個位元組 | `1 + exst` | `1 + exst` |
+| `DC` 延長等待時間 | 停用 | 停用 | 啟用 |
+| `B0/B1/BA/BC/BD/BE/BF/DD`、`E1/E3/E5/E6` | 停用 | 啟用 | 啟用 |
+| `E4/E7/E8/E9/EA` | 停用 | 停用 | 啟用 |
 
-- request subtype `2`
-- the two bytes immediately before the descriptor body are reinserted
-- forwarded payload begins `F0 05`, `F0 06`, `F0 03`, or `F0 04`
-- layered-normal registers patches from `F0 04` and `F0 05` records
-- layered-ft has no action for leading `0xF0`
+**分層式引擎**播放各版本的旋律時，都依檔頭的 `note` 和 `exst` 讀取音符和短指令。它不會因為版本較早就跳過上表的控制指令。
 
-Normal-synth `0x12/0x32` uses byte `4` bit 7 to register or remove a patch. Its mode, bank and program or drum note come from bytes `5..7`. `0x93` registers a patch using its mode and instrument fields. `F0 04`, `F0 05` and `31 10` codes `4/5` register keys. The registry stores patch identities. The forwarded records supply no synthesis parameters to the replacement.
+兩種引擎執行指令時，都會檢查音軌、聲道和參數是否符合該指令的要求。
 
-At note-on, melodic keys match the applied patch kind and program. Percussion keys also match the note. Patch kind `17` selects a replacement without registration. A melodic bank change takes effect when the patch helper next runs. A track-zero `0xBF` retains the registry.
+*例如，MFi2 的曲子在聲道 0 使用 `E4` 調整音高。整合式引擎會略過這筆指令，分層式引擎則會調整聲道 0 的音高。*
 
-The standard replacement on logical channel `9` uses bank kind `120`, program `0`, and drum key `35`. Other channels use bank kind `121`, program `0`, and retain the incoming key. The replacement applies to the current note-on only. Gate expiry uses the incoming native key.
 
-The replacement piano has five key regions. The replacement bass drum uses two layers. Both use signed 8-bit waves, linear interpolation with 12 fractional phase bits, and integer envelopes and filtering at 32 kHz. Pitch, modulation and gain advance in 128-frame blocks. Events due at a block's end are applied before that block is rendered.
+### 同時發聲的音符數
 
-FT type-3 leading commands:
+分層式引擎最多能同時追蹤 127 個音符的結束時間（靜音的音符亦然）。
 
-| command | downstream action |
-|---:|---|
-| `10` | clear, define or append a waveform |
-| `11` | patch parameter command |
-| `12` | bind or unbind a custom patch slot to a native melodic program or percussion note |
-| `40` | configure an auxiliary voice from a source channel |
-| `41` | set note-dependent velocity correction for a melodic channel |
+一般合成器最多同時發出 64 個音，若出現更多的音，則會取代原有的音。
 
-The FT `10` body begins with a 7-bit waveform ID and a packet code. Code `0` clears the waveform table. Code `1` carries the sample count, loop start and loop end as three BE24 values. The sample count is `2..65531`. An out-of-range start becomes zero and the end is capped at the last sample. The start must precede the end. Codes `2..255` carry a BE16 fragment length and signed 8-bit samples. The backend numbers fragments from zero and divides each sample by four, truncating toward zero.
 
-After the first fragment, part numbers must be consecutive. Starting fragments for another waveform interrupts the previous upload. An attempt to continue an interrupted upload or a gap in part numbering invalidates that waveform. Excess samples are discarded at the declared sample count.
+### 機型寫檔規則
 
-A waveform starts with zero-filled samples. Accepted fragments update the waveform at the current write position. A patch can reference an allocated waveform before the final fragment arrives.
+Singer Song Writer Lite 10（SSW）依選定的機型決定檔頭版本。
 
-The FT `11` body contains a patch slot, a parameter command, a reserved byte, and the command operands. Command `10` selects the first oscillator from an uploaded waveform or a preset region. Command `20` selects the first oscillator of another patch slot as the second oscillator. A later `12` binds an initialized patch slot. A melodic binding retains the incoming key. A percussion binding selects the specified percussion key and renders it at key 60.
+| 檔頭版本 | 一般音符 | `exst` | 音軌和取樣 |
+| --- | --- | --- | --- |
+| `0100` | 省略 `note`（每個音符占三個位元組） | 省略 | 只用一軌寫入旋律。 |
+| `0200` | `note = 1` | 省略 | 用機種專用事件寫入取樣。 |
+| `0300`、`0301` | `note = 1` | N504i、N2051、N505i 為 1，其餘為 0 | 宣告四軌，用機種專用事件寫入取樣。 |
+| `0400` | `note = 1` | 1 | 宣告四軌。有取樣時加入 `ainf`，由音軌控制 `adat` 的播放和停止。 |
 
-| Parameter command | Action |
-|---:|---|
-| `00` | reset the custom patch |
-| `01` | restore the source preset parameters |
-| `02` | apply the complete parameter block after validation |
-| `11` | set oscillator root and tuning |
-| `21` | set oscillator mix |
-| `30` | set patch level |
-| `40` | set amplitude envelope |
-| `50..55` | set filter envelope, mode, cutoff, resonance, envelope depth, and key tracking |
-| `60..64` | set LFO shape, rate, pitch depth, amplitude depth, and delay |
+在 `0300` 和 `0301` 中，SSW 寫入旋律時採用相同的格式，寫入取樣時則依機型選擇指令。
 
-The complete parameter block contains the operands for `10`, `11`, `20`, `21`, `30`, `40`, `50..55`, and `60..64` in that order. Presets select a region by note range and supply the oscillator tables and synthesis parameters for that region.
 
-Selecting an uploaded waveform keeps the first oscillator's root key, tuning step, and mode. It clears the patch's fixed start key.
+### 機型允許的音域
 
-LFO delay is measured in groups of 24 synthesis blocks. Each block lasts 4 ms. Channel modulation adds one quarter of its signed value to the LFO pitch depth.
+輸出 `03xx` 或 `0400` 時，SSW 先移調，再檢查每個音符的 MIDI 音高是否落在下表的範圍內。
 
-A fixed patch key applies at note start. A subsequent pitch bend uses the incoming note key. The adjusted key wraps to a byte and is clamped to a minimum of 21 as an unsigned value. The oscillators and filter key tracking read that byte as signed.
+| 機型 | 旋律 | 預設鼓音 |
+| --- | --- | --- |
+| N504i、N2051、SO504i、N505i、SO505i、N901i、N902i | 21～114 | 13～91 |
+| 其餘同版本機型 | 21～119 | 35～81 |
 
-For FT `40`, offsets count from the forwarded command byte. Byte `1` low2 selects one of four auxiliary slots. Bit `6` releases the previous voice and clears its queued actions. Bit `7` enables the slot. Bytes `2..3` give the BE16 delay. Byte `4` bit `7` enables the patch override with the mode in low3, the bank in byte `5` low6 and the program in byte `6` low6.
+曲中切換音色庫時，SSW 依新的 Bank MSB 選擇音域，再檢查後續音符的音高。
 
-Byte `7` high2 selects the source channel and low6 gives the gain multiplier numerator `2 * low6 + 1`. Byte `8` and byte `11` give pan and modulation offsets of twice the low6 magnitude, with bit `6` marking a negative value. Bytes `9..10` give a tuning offset with two low6 magnitude fields, high field first. Byte `9` bit `6` marks a negative tuning offset. The engine copies source channel state to logical lane `16 + slot` and schedules the auxiliary note and controller changes in 128-frame blocks. The delay is `floor(delay * microsecondsPerQuarter / timebase / 4000)` blocks at 32 kHz.
+| Bank MSB | 適用音域 |
+| --- | --- |
+| 120、123、125 | 上表中該機型的預設鼓音範圍。 |
+| 20 | 固定為 35～81。 |
+| 121、122、124 | 恢復該機型的旋律範圍。 |
 
-FT `41` uses byte `1` high2 for the channel and bit `0` for enable. Byte `2` is the reference note. Byte `3` is a signed-magnitude slope in units of `1/64`. For melodic notes the backend clamps and rounds `velocity + (referenceNote - note) * slope` to `0..127`. A disabled command applies zero slope.
+[各版本與代表機型](mld_version_spec.md)
 
-The FT voice engine combines two oscillator contributions before filtering and applying the amplitude envelope and stereo gains. The second oscillator can select a noise output. A sampled oscillator uses a 12-bit fractional phase and four interpolation taps. The phase is advanced before the loop check, and a phase at or beyond the loop end wraps by the loop length. Filter modes 0, 1 and 2 select low-pass, high-pass and band-pass output. Normal and forced release use separate envelope stages. The 128-frame synthesis clock starts at phase 120. Each render call accumulates 128 frames into the configured output buses.
 
-Monolithic synth-bridge handlers have no effect.
+## 音軌事件
 
-### Family Handler Tables
+`trac` 按演奏順序記錄音符和指令，每個音符或每條指令均可視為一筆事件。
 
-Layered families route handler IDs to plugin audio handlers and synth request wrappers.
+每筆事件的前兩個位元組分別是 `delta` 和 `status`：
 
-Monolithic handlers `2`, `3`, `0x106`, `0x109`, `0x400`, `0x401`, `0x402`, and `0x407` have internal implementations. Synth-bridge IDs and `0x103` have no effect. Handler IDs `0/1` consume their packed values without changing backend state.
+| 欄位 | 用途 |
+| --- | --- |
+| `delta` | 距離上一筆事件的 tick |
+| `status` | 區分音符和指令。若為音符，同時指定聲部和音高。 |
+
+各軌從 tick 0 開始逐筆累加 `delta`，以此算出每筆事件的時間。
+
+各軌從 `cuep` 指定的位置讀取第一筆事件（省略 `cuep` 時，從軌首讀起）。
+
+多條音軌在同一個 tick 有事件時，依音軌編號由小到大執行。
+
+*例如，檔頭指定 `note = 1` 時，以下三筆事件可以奏出一個四分音符：*
+
+| `delta` | `status` | 後續資料 | 播放過程 |
+| --- | --- | --- | --- |
+| `00` | `FF` | `C3 7D` | 設定每拍 48 tick，速度為每分鐘 125（`7D`） 拍。 |
+| `00` | `00` | `30 FC` | 旋律聲部 0 立即奏出音高 45，持續 48 tick（`30`），力度 63（`FC`），八度不變。 |
+| `30` | `FF` | `DF 00` | 等待 48 tick 後，結束這條音軌。 |
+
+這裡的 `gate` 和 `delta` 都是 48 tick，音符和音軌同時結束。
+
+若把第二個 `30` 改成 `60`，音符結束後，還會多出有 48 tick 的休止。
+
+**事件格式**
+
+`status` 的低 6 位為 `0x00`～`0x3E` 時表示音高，為 `0x3F` 時表示下一個位元組是指令編號：
+
+| `status` | 事件類型 | 接下來讀取的資料 |
+| --- | --- | --- |
+| 低 6 位為 `00..3E` | [一般音符](#一般音符) | 1 個位元組的 `gate` 和 `note` 個屬性位元組。 |
+| `3F`、`BF` | 保留事件 | 指令編號和內容。 |
+| `7F` | [取樣與路由控制](#取樣與路由控制-7f) | 指令編號和內容。 |
+| `FF` | [系統或機種專用指令](#一般系統指令) | 指令編號和內容。 |
+
+指令編號決定參數的長度和讀法：
+
+| 指令編號 | 後續資料 |
+| --- | --- |
+| `00..7F` | `1 + exst` 個位元組。 |
+| `80..EF` | 1 個位元組。 |
+| `F0..FF` | 先讀取 BE16 長度，再讀取指定長度的資料。 |
+
+
+### 時間差與速度
+
+`delta` 占一個位元組，能記錄 0～255 tick 的等待時間。
+
+**插入空指令 `FF DE 00`**
+
+兩筆事件相隔超過 255 tick 時，可以插入一筆或多筆空指令，用各筆指令的 `delta` 分段等待。
+
+*例如，若是兩個音相隔 300 tick，可在中間插入 `FF FF DE 00`（第一個 `FF` 表示等待 255 tick），再將第二個音的 `delta` 設為 `2D`（45 tick）。*
+
+**用 `FF DC` 延長等待時間**
+
+`DC` 事件的格式為 `delta FF DC value`。\
+`delta` 指定執行 `DC` 前要等待的 tick 數。\
+`value` 指定額外的等待時間（`value × 256` tick）。
+
+| 引擎 | 額外的等待時間加在哪一筆事件上 |
+| --- | --- |
+| 整合式引擎（MFi3～MFi5） | `DC` 本身 |
+| 整合式引擎（MFi1、MFi2） | 不延長等待時間（忽略 `value`） |
+| 分層式引擎、MLD Player | 下一筆事件 |
+
+延長後的等待時間以兩個位元組表示，高位元組取自 `value`，低位元組取自上表對應事件的 `delta`。
+
+`等待時間 = (value << 8) + delta`
+
+*例如，某條 MFi3 音軌從 tick 0 開始，依序寫入 `04 FF DC 01` 和 `28 FF DF 00`。*
+
+*`DC` 的 `delta` 為 `04`（4 tick），音軌結束指令 `DF` 的 `delta` 為 `28`（40 tick）。`DC` 的 `value` 為 `01`，表示額外等待 256 tick。*
+
+| 引擎 | 執行 `DC` 的時間 | 執行 `DF` 的時間 |
+| --- | --- | --- |
+| 整合式引擎 | tick 260（4 + 256） | tick 300（260 + 40） |
+| 分層式引擎、MLD Player | tick 4 | tick 300（4 + 40 + 256） |
+
+
+### 每拍的 tick 數
+
+「時基」指每拍的 tick 數，預設為 48 tick。
+
+「速度」指每分鐘的拍數，預設為 125 BPM。
+
+第 0 軌用 `FF C0`～`FF CF` 同時設定時基（指令編號）和速度（參數 `value`）。
+
+| 指令 | 每拍的 tick 數 | 指令 | 每拍的 tick 數 |
+| --- | ---: | --- | ---: |
+| `C0` | 6 | `C8` | 15 |
+| `C1` | 12 | `C9` | 30 |
+| `C2` | 24 | `CA` | 60 |
+| `C3` | 48 | `CB` | 120 |
+| `C4` | 96 | `CC` | 240 |
+| `C5` | 192 | `CD` | 480 |
+| `C6` | 384 | `CE` | 960 |
+| `C7` | 0（略過這筆指令） | `CF` | 0（略過這筆指令） |
+
+`value` 是無號整數。若指定的速度低於 20 BPM，引擎會以 20 BPM 播放。
+
+第 0 軌可用 `BC` 調整速度，也可用 `BF` [重設播放狀態](#全曲與時間控制)，將速度恢復為 125 BPM（兩者都不改變時基）。
+
+*例如，`FF C3 7D` 中的 `C3` 指定每拍 48 tick，`7D` 指定每分鐘 125 拍。*
+
+- 每拍的時長為 `60000 ÷ 125 = 480` ms。
+- 每個 tick 的時長為 `480 ÷ 48 = 10` ms。
+
+音軌以 tick 記錄時間，播放時則以 1/256 ms 為單位計時。
+
+沿用上例，每個 tick 為 10 ms，相當於 `10 × 256 = 2560` 個計時單位。
+
+時基（`timebase`）和速度（`tempo`）亦可算出每個 tick 所占的計時單位數：
+
+`60000 × 256 / timebase / tempo`
+
+
+### 機型預設的時間單位
+
+SSW 以 125 BPM 開始播放時，每拍為 480 ms。
+
+下表列出第 0 軌選用不同時基時，每個 tick 的時長：
+
+| 指令 | 每拍的 tick 數 | 每個 tick 的時長 |
+| --- | ---: | ---: |
+| `CB` | 120 | 4 ms |
+| `CA` | 60 | 8 ms |
+| `C3` | 48 | 10 ms |
+| `C9` | 30 | 16 ms |
+
+SSW 輸出 `03xx` 或 `0400` 時，各機型預設的 tick 時長如下：
+
+| 機型 | 每個 tick 的時長 |
+| --- | ---: |
+| D504i、D252i、SH251i、P505i、D505i、SO505iS、SH252i、SH901i、SH902i | 10 ms |
+| 其餘機型 | 4 ms |
+
+
+### 一般音符
+
+一般音符的前三個位元組依序為 `delta`、`status` 和 `gate`，後面可接屬性位元組。
+
+| 欄位 | 讀取方式 | 用途 |
+| --- | --- | --- |
+| `status` 的高 2 位 | `status >> 6` | 指定軌內聲部（0～3） |
+| `status` 的低 6 位 | `status & 0x3F` | 記錄音高欄位的值（0～62） |
+| `gate` | 1 個位元組（`gate_byte`） | 指定音符持續的 tick 數 |
+
+檔頭的 `note` 指定每個音符有幾個屬性位元組。
+
+- `note = 0` 時，`gate` 後沒有屬性位元組（預設力度為 63，八度索引為 0）。
+- `note > 0` 時，`gate` 後的第一個屬性位元組 `extra[0]` 記錄力度和八度索引，其餘保留。
+
+| `extra[0]` 的位元 | 讀取方式 | 用途 |
+| --- | --- | --- |
+| 高 6 位 | `extra[0] >> 2` | 指定力度（0～63）。 |
+| 低 2 位 | `extra[0] & 3` | 指定八度索引（0～3）。 |
+
+八度索引依下表換算成半音數：
+
+| 八度索引 | 音高變化 | 八度偏移 |
+| --- | --- | ---: |
+| 0 | 維持原音高 | 0 |
+| 1 | 升高一個八度 | +12 個半音 |
+| 2 | 降低兩個八度 | −24 個半音 |
+| 3 | 降低一個八度 | −12 個半音 |
+
+`音高 = 基準音高 + 音高欄位 + 八度偏移`
+
+基準音高由邏輯聲道的演奏模式決定。模式 1（鼓音）的基準音高為 35，模式 0 和 2～7 的基準音高為 45。
+
+第 0 軌可用 `BA` 切換指定聲道的演奏模式。
+
+*例如，旋律聲道上有一個音符，音高欄位和八度索引都是 0，音高為 45。將八度索引改為 1，音高便升高一個八度（`45 + 0 + 12 = 57`）。*
+
+下表列出音符格式所能表示的最低音和最高音：
+
+| 音符屬性 | 旋律（基準 45） | 鼓音（基準 35） |
+| --- | --- | --- |
+| `note = 0` | 45～107 | 35～97 |
+| `note > 0` | 21～119 | 11～109 |
+
+MLD Player 將音符轉成 MIDI 時，依音符開始時的[聲道設定](mld_mapping_spec.md#音符)選用旋律或打擊樂的基準音高。
+
+
+### 力度與時值
+
+力度欄位 `velocity_field` 的範圍為 0～63。
+
+| 引擎 | 初始力度 | `velocity_field = 63` 時的力度 |
+| --- | --- | ---: |
+| 整合式引擎 | `2 * velocity_field + 1` | 127 |
+| 分層式引擎 | `2 * velocity_field` | 126 |
+
+`raw_start` 是音符開始的時間，`gate` 是音符持續的時間，兩者都以 tick 為單位。
+
+`結束時間 = raw_start + gate`
+
+同一個邏輯聲道再次收到相同音高的音符時，分層式引擎會先檢查前一個音是否已經結束。
+
+- 若前一個音還沒結束，就沿用原來的力度和發聲狀態，按新音符的 `gate` 重新計算結束時間。
+- 若前一個音恰好在這個 tick 結束，就先結束前一個音，再奏出新音。
+
+*例如，第一個音原定在 tick 48 結束。若在 tick 36 再奏同一個音（`gate = 24`），第一個音便會持續到 tick 60（36 + 24），中途不會重新起音。*
+
+`gate = 0` 時，兩種引擎對音符的處理如下：
+
+| 引擎 | 旋律 | 鼓音 |
+| --- | --- | --- |
+| 整合式引擎 | 略過音符 | 仍可發聲 |
+| 分層式引擎 | 在起音的同一個 tick 結束 | 在起音的同一個 tick 結束 |
+
+[同一個音會重奏，還是接著響？](mld_mapping_spec.md#同一個音會重奏還是接著響)
+
+
+### 靜音
+
+分層式引擎先記錄音符的結束時間，再檢查聲道的靜音旗標 `noteOnSuppressed`。
+
+旗標預設為 0，表示允許起音。
+
+引擎每次套用音色時，都會依聲道當時的演奏模式更新旗標。模式 0、1 解除靜音，模式 2～7 開啟靜音。
+
+| 指令 | 何時套用音色並更新靜音旗標 |
+| --- | --- |
+| `E0` 選擇音色 | 每次執行時。 |
+| `E1` 選擇音色庫 | 在模式 1 下執行時。 |
+| `BA` 切換模式 | 切換到模式 1 時。 |
+
+*例如，聲道原本能發聲。用 `BA` 切到模式 2 時，靜音旗標不變，後續音符照常發聲。接著用 `E0` 選擇音色，引擎會依模式 2 將聲道設為靜音。*
+
+
+## 一般系統指令
+
+### `FF` 指令如何讀取
+
+`FF` 指令的格式為 `delta FF 指令編號 後續資料`。
+
+`FF` 是事件的 `status`，指令編號占一個位元組。
+
+| 指令編號 | 用途 | 指令編號後的資料 |
+| --- | --- | --- |
+| `00..7F` | 短保留事件 | 略過 `1 + exst` 個位元組。 |
+| `80..EF` | 一般系統指令 | 讀取 1 個位元組的參數 `value`。 |
+| `F0..FE` | 長保留事件 | 讀取 BE16 長度，略過指定長度的資料。 |
+| `FF` | [機種專用指令](#依前綴查處理器) | 讀取 BE16 長度，再讀取指定長度的資料。 |
+
+
+### 全曲與時間控制
+
+下列指令只在第 0 軌生效，參數 `value` 的範圍為 0～127。
+
+| 指令 | 作用 |
+| --- | --- |
+| `B0` | 將主音量設為 `value`。 |
+| `B1` | 將取樣聲像 `resourcePan` 設為 `value`（合成器的左右平衡另行設定）。 |
+| `BA` | 將邏輯聲道 `(value >> 3) & 0x0F` 的演奏模式設為 `value & 7`。 |
+| `BC` | 速度改為 `原速度 + (value - 0x40)`，結果限制在 20～255 BPM。 |
+| `BD` | 主音量改為 `原主音量 + (value - 0x40)`，結果限制在 0～127。 |
+
+*假設目前的速度為 125 BPM，主音量為 100：*
+
+| `value` | `value - 0x40` | `BC` 調整後的速度 | `BD` 調整後的主音量 |
+| --- | ---: | ---: | ---: |
+| `0x3F` | −1 | 124 BPM | 99 |
+| `0x40` | 0 | 125 BPM | 100 |
+| `0x41` | +1 | 126 BPM | 101 |
+
+主音量改變時（`B0` 或 `BD`），引擎會重新計算全曲的取樣音量：
+
+`取樣音量 = floor(baseVolume * 主音量 / 127)`
+
+`baseVolume` 是取樣的基礎音量，預設為 127。
+
+`BA` 的位元 3～6 指定邏輯聲道，低 3 位指定演奏模式。共用這個邏輯聲道的聲部都採用同一種演奏模式。
+
+*例如，`FF BA 49` 中，`49` 的位元 3～6 為 9，低 3 位為 1。這筆指令將邏輯聲道 9 切換到模式 1（鼓音），基準音高也隨之改為 35。*
+
+下列指令同樣只在第 0 軌生效：
+
+| 指令 | 執行條件 | 作用 |
+| --- | --- | --- |
+| `BE` | `value = 0` | 立即停止所有聲音。 |
+| `BF` | `value` 可為任意值 | 重設播放狀態。 |
+| `C0..CF` | 指令編號對應的[時基](#每拍的-tick-數)不為 0 | 設定時基和速度。 |
+| `D0` | `value = 1`，且解碼器中位移 `+0x2C` 的欄位為 1 | 設定全曲停止旗標（兩種引擎的旗標位移分別為 `+0x68` 和 `+0x9C`）。 |
+| `DD` | [循環](#循環)操作編號為 0 或 1 | 標記循環起點、終點和重複次數。 |
+
+`BF` 會結束所有仍在計時的音符，並按下表重設播放狀態：
+
+| 設定 | 重設後的值 |
+| --- | --- |
+| 速度 | 125 BPM（時基維持原值） |
+| 主音量 | 100 |
+| 聲部分配 | 各聲部預設的邏輯聲道（音軌編號 × 4 + 軌內聲部編號） |
+| 演奏模式、音色庫（bank）、音色編號（program）、靜音旗標 | 0 |
+| 彎音粗調、彎音細調 | 32 |
+| 聲道音量 | 63 |
+
+
+### 單軌的時間與結束位置
+
+| 指令 | 作用 |
+| --- | --- |
+| `DC` | 將[等待時間](#時間差與速度)延長 `value << 8` 個 tick（整合式引擎播放 MFi1、MFi2 時忽略 `value`）。 |
+| `DE` | 空指令，只等待 `delta` 指定的時間。 |
+| `DF` | 結束這條音軌，後面的資料不再解碼。 |
+| `B2..B9`、`BB`、`D1..DB`、`EB..EF` | 讀完參數後略過。 |
+
+
+### 聲道控制 `E0..EA`
+
+`value` 的高 2 位指定軌內聲部編號（`value >> 6`）。\
+`value` 的低 6 位指定設定值（`low6 = value & 0x3F`）。
+
+聲部的音符和控制指令都送往該聲部目前使用的邏輯聲道。
+
+若用 `E5` 改派聲部，兩者都送往新聲道。
+
+*例如，`FF E5 42` 中，`42` 的高 2 位為 1，低 6 位為 2。這筆指令將聲部 1 改派到邏輯聲道 2。*
+
+| 引擎 | `E5` 如何讀取聲道編號 | 可指定的聲道 |
+| --- | --- | --- |
+| 整合式引擎（MFi2～MFi5） | 讀取低 4 位 | 0～15 |
+| 分層式引擎 | 讀取低 6 位 | 0～63（只將聲道 0～15 的控制指令送到音源） |
+
+| 指令 | 作用 |
+| --- | --- |
+| `E0` | 將音色編號設為 `low6`，立即套用音色。 |
+| `E1` | 將音色庫設為 `low6`（模式 1 下立即套用音色）。 |
+| `E2` | 將聲道音量 `level` 設為 `low6`。 |
+| `E3` | 將聲像 `pan` 設為 `low6`，送給音源的值為 `2 * pan`。 |
+| `E4` | 將彎音粗調設為 `low6`，配合目前的細調值立即調整音高。 |
+| `E5` | 將聲部改派到指定的邏輯聲道 |
+| `E6` | 聲道音量改為 `原音量 + (low6 - 32)`，結果限制在 0～63。 |
+| `E7` | 將彎音範圍設為 `low6` 個半音（0～24），下次收到 `E4` 或 `E8` 時生效。 |
+| `E8` | 將彎音細調設為 `low6`，配合目前的粗調值立即調整音高。 |
+| `E9` | 暫存細調值 `low6`，不立即改變音高。 |
+| `EA` | 將控制值 `2 * low6` 傳給音源。 |
+
+`E2` 直接設定音量，`E6` 在原音量上增減。兩者送給音源的值都是 `2 * level`（0 表示無聲）。
+
+引擎收到 `E4` 或 `E8` 時，會用當時的粗調值 `pitchCoarse` 和細調值 `pitchFine` 計算[彎音](mld_mapping_spec.md#彎音)。
+
+`pitchBend = (32 * pitchCoarse + pitchFine) * 8 - 256`
+
+*例如，先用 `E9` 暫存細調值，音高不變。下一筆若是 `E4`，引擎就會同時套用新的粗調值和暫存的細調值。下一筆若是 `E8`，新的細調值會取代暫存的值。*
+
+
+## 循環
+
+第 0 軌用 `FF DD value` 標記循環。
+
+每組循環都有一個編號（0～3），起點和終點使用相同的編號。
+
+| `value` 的位元 | 讀取方式 | 用途 |
+| --- | --- | --- |
+| 高 2 位 | `(value >> 6) & 3` | 指定循環編號（槽位 0～3）。 |
+| 中間 4 位 | `(value >> 2) & 0x0F` | 指定重複次數 `repeatNibble`（只在終點讀取）。 |
+| 低 2 位 | `value & 3` | 指定操作編號。 |
+
+| 操作編號 | 用途 | MLD Player 的處理方式 |
+| --- | --- | --- |
+| 0 | 標記起點 | 記下當前時間和各軌的讀取位置。同一組循環有多個起點時，以最近一次標記的位置為準。 |
+| 1 | 標記終點 | 依重複次數決定是否回到起點。0 表示無限循環，1～15 表示第一輪播完後還要重播幾次。 |
+| 2、3 | 無 | 略過這筆指令。 |
+
+*例如，在一段旋律的開頭寫入 `FF DD 00`，在結尾寫入 `FF DD 09`。*
+
+| 指令 | `value`（二進位） | 循環編號（高 2 位） | 重複次數（中間 4 位） | 操作（低 2 位） |
+| --- | --- | --- | --- | --- |
+| `FF DD 00` | `00 0000 00` | 0 | 起點不讀取 | 0（起點） |
+| `FF DD 09` | `00 0010 01` | 0 | 2 | 1（終點） |
+
+*終點指令的中間 4 位為 `0010`，表示重播兩次。加上第一次播放，這段旋律共播放三次。*
+
+每次重播時，各軌都回到標記起點時記下的位置。第 0 軌從起點指令的下一筆事件繼續播放。
+
+若指定了重複次數，每重播一次，剩餘次數就減 1。最後一輪播完後，第 0 軌從終點指令的下一筆事件繼續播放。
+
+
+### 巢狀和交錯循環
+
+下表以 A、B 表示兩組循環，列出起點與終點的三種排列方式。
+
+| 排列方式 | 音軌裡的指令順序 |
+| --- | --- |
+| 前後排列 | A 起點 → A 終點 → B 起點 → B 終點 |
+| 巢狀 | A 起點 → B 起點 → B 終點 → A 終點 |
+| 交錯 | A 起點 → B 起點 → A 終點 → B 終點 |
+
+重播時，範圍內的其他循環指令也會重新執行。
+
+*例如，B 包含在 A 裡。每次重播 A，都會再次執行 B 的起點指令，B 的重複次數也會重新計算。*
+
+MLD Player 每輪都會重新讀取音符、取樣和速度等事件。
+
+播放器會比對每一輪的播放狀態，包括各軌的讀取位置、距離下一筆事件的時間，以及各組循環的剩餘次數。
+
+若同一組狀態再次出現，兩次之間的段落就是[無限循環](mld_mapping_spec.md#無限循環)的範圍。
+
+
+### 回到起點時的播放狀態
+
+回到循環起點時，速度和音量沿用上一輪結束時的設定。上一輪尚未播完的取樣和合成音符會繼續發聲。
+
+若循環中途改變速度或時基，MLD Player 會按每一段的速度和時基將 tick 換算成微秒，再加總各段的播放時間。
+
+若循環起點和終點在同一個 tick，兩種引擎和 MLD Player 都會立即停止所有音軌。
+
+同一個 tick 內，第 0 軌最先執行。第 0 軌一旦遇到這種循環，其他軌在這個 tick 的事件就不會執行。
+
+
+## 取樣與路由控制 `7F`
+
+音軌使用 `7F 00` 和 `7F 01` 控制取樣的播放與停止，使用 `7F 80` 和 `7F 81` 調整音量與聲像，使用 `7F 90` 切換取樣或合成器的輸出路由。
+
+這五條指令都用第一個參數的高 2 位指定軌內聲部 `localLane`。低 6 位的含義因指令而異。
+
+| 指令 | 參數長度（位元組） | 低 6 位的用途 |
+| --- | ---: | --- |
+| `7F 00` | `1 + exst` | 指定要播放的 `adat` 編號。 |
+| `7F 01` | `1 + exst` | 指定要停止播放的槽號。 |
+| `7F 80` | 1 | 指定取樣聲道的音量，送給音源前乘以 2。 |
+| `7F 81` | 1 | 指定取樣聲道的聲像，送給音源前乘以 2。 |
+| `7F 90` | 1 | 位元 5 指定合成器（0）或取樣（1），低 5 位指定設定表索引（0～31）。 |
+
+取樣聲道的編號由音軌編號 `trackIndex` 和軌內聲部編號 `localLane` 決定。
+
+`取樣聲道 = trackIndex * 4 + localLane`
+
+*例如，第 1 軌的聲部 2 使用取樣聲道 `1 × 4 + 2 = 6`。用 `E5` 將合成聲部改派到其他邏輯聲道後，取樣仍使用聲道 6。*
+
+
+### 播放和停止取樣
+
+**播放取樣 `7F 00`**
+
+`7F 00` 用取樣編號指定要播放哪一筆 `adat`。取樣按 `adat` 在檔案中的排列順序從 0 開始編號，編號必須小於 [`ainf`](#ainf) 宣告的取樣筆數。
+
+為了避免反覆讀檔，播放器會把取樣[暫存在槽位裡](mld_audio_effects_spec.md#音軌播放與共用快取)，用取樣編號作為槽號。
+
+第一次播放時，播放器根據取樣清單記錄的位置和長度，從檔案讀取 `adat` 並存入槽位。之後再播放同一筆取樣，就直接從槽位讀取。
+
+**停止取樣 `7F 01`**
+
+同一筆取樣可以同時在多個聲道播放。`7F 01` 用槽號指定要停止哪一筆取樣，音軌和聲部則決定要在哪個聲道停止播放。其他聲道不受影響。
+
+**擴充資料與啟動音量**
+
+`7F 00` 可以用[擴充資料](#exst)指定取樣開始播放時的音量。
+
+| 檔頭設定 | 擴充資料 | 啟動音量 |
+| --- | --- | --- |
+| `exst = 0` | 無 | 預設為 63。 |
+| `exst ≥ 1` | 至少 1 個位元組 | 取第一個擴充位元組的低 6 位，其餘略過。 |
+
+播放器將啟動音量乘以 2，再傳給取樣播放模組。
+
+`7F 01` 會略過所有擴充資料。
+
+*`0400` 機型在 `exst = 1` 時，會在 `7F 01` 的擴充位元組填入 `00`。*
+
+**引擎差異**
+
+分層式引擎會呼叫取樣播放模組的函式，停止正在播放的取樣，或調整音量與聲像。整合式引擎會略過這三條指令。
+
+| 指令 | 功能 | 取樣播放模組的函式位移 |
+| --- | --- | --- |
+| `7F 01` | 停止取樣 | `+0x34` |
+| `7F 80` | 設定音量 | `+0x38` |
+| `7F 81` | 設定聲像 | `+0x3C` |
+
+
+### 播放途中切換路由
+
+開始播放時，檔頭的 [`thrd`](#thrd) 決定各聲道的聲音要送到哪裡。
+
+播放途中，可以用 `7F 90` 切換其中一個聲道的[輸出路由](mld_audio_effects_spec.md#輸出路由)。
+
+以標準音源為例，路由 0 直接輸出左右聲道的聲音，路由 2～9 則把聲音送到輔助通道，供聲源定位等音效使用。
+
+`7F 90` 的參數中，高 2 位指定軌內聲部，位元 5 選擇合成器或取樣，低 5 位指定設定表索引 `selector`（0～31）。
+
+| 位元 5 | 切換對象 | 聲道編號 |
+| --- | --- | --- |
+| 0 | 合成器 | 聲部目前使用的邏輯聲道編號（限 0～15）。 |
+| 1 | 取樣 | 音軌編號 × 4 + 軌內聲部編號。 |
+
+**合成器**
+
+合成器用索引查詢音源提供的設定表。
+
+索引小於表內的設定筆數（`selector < config_table_count`）時，就能查到對應的設定。
+
+- **整合式引擎**記下這筆設定在表中的位置（`config_table_base + selector`）。
+- **分層式引擎**從下一個音符起改用路由 `selector + 2`。正在發聲的音符沿用原路由。
+
+設定表從 0 開始編號，所以索引 31 對應第 32 項設定。若表內沒有這一項，指定索引 31 就會切回路由 0。
+
+**取樣**
+
+取樣聲道從下一次混音起改用新路由，正在播放的取樣也會跟著切換。
+
+若取樣的[格式旗標包含 `0x04`](mld_audio_effects_spec.md#切換路由的時機)，這筆取樣就固定使用路由 0。
+
+| 索引 | 取樣聲道的路由 |
+| --- | --- |
+| 0～7 | 切換到路由 2～9（索引加 2）。 |
+| 8～30 | 沿用原路由。 |
+| 31 | 切回路由 0。 |
+
+**重設播放狀態**
+
+第 0 軌執行 [`FF BF`](#全曲與時間控制) 時，各聲道都會恢復標準音源的預設路由。播放器不會重新套用檔頭的 `thrd`。
+
+
+### 3D 聲源事件 `7F F0`
+
+第 0 軌使用 `7F F0` 指定移動的聲源、移動的位置，以及移動的時間。
+
+`delta 7F F0 長度 位置資料`
+
+長度欄位為 BE16，記錄位置資料的位元組數。
+
+前六個位元組會被優先解析。若不足六個，就略過整筆指令。
+
+| 位移 | 內容 |
+| --- | --- |
+| 0 | 低 5 位指定聲源編號 `sourceIndex`，從 0 開始。 |
+| 1 | 原始距離。 |
+| 2 | 水平角 A 的原始值。 |
+| 3 | 仰角 B 的原始值。 |
+| 4～5 | 移動時長 `rawDuration`，BE16，單位為 tick。 |
+
+**移動時長**
+
+`rawDuration` 以 tick 為單位。
+
+依照收到指令時的時基 `timebase` 和速度 `tempo`，可以算出每個 tick 的時長。
+
+每個 tick 的時長以 1/256 ms 為單位。
+
+整數部分記為 `whole`，小數部分乘以 256 後向下取整，記為 `fraction`。
+
+
+```text
+q          = floor(15360000 / timebase)
+whole      = floor(q / tempo)
+fraction   = floor(((q mod tempo) * 256) / tempo)
+durationMs = (((fraction * rawDuration) >>> 8) + whole * rawDuration) >>> 8
+```
+
+計算時採用 32 位元整數運算（`>>>` 表示右移並在左側補零）。
+
+**送給音源的位置資料**
+
+先檢查聲源編號是否在設定表內（`sourceIndex < config_table_count`），再檢查音源是否支援 3D 定位。
+
+若是兩項條件都符合，則將六個位元組的位置資料轉換成下表所列的格式，再送給音源：
+
+| 位移 | 內容 |
+| --- | --- |
+| `0x00` | 資料長度 `0x28`。 |
+| `0x04` | 路由 `sourceIndex + 2`。 |
+| `0x08` | 音源回傳的查詢結果（時間或數值）。 |
+| `0x0C` | 移動時長 `durationMs`，單位為毫秒。 |
+| `0x10` | 距離 `scaledDistance * 0.05`（雙精度浮點數，`double`）。 |
+| `0x18` | 水平角 A（雙精度浮點數）。 |
+| `0x20` | 仰角 B（雙精度浮點數）。 |
+
+轉換後的第一個位元組編號為 0，第二個為 1，依此類推。
+
+[距離、角度與 PCM 輸出](mld_audio_effects_spec.md#3d-輔助事件)
+
+其餘未定義的 `7F` 指令按[事件長度](#音軌事件)略過。
+
+若是遇到 `7F F1..FF`，則讀取 BE16 長度，再略過指定長度的資料。
+
+
+## 機種專用指令
+
+機種專用指令的格式為 `delta FF FF 長度 前綴 指令內容`。
+
+第一個 `FF` 是 `status`，第二個 `FF` 是指令編號。「長度」為 BE16，記錄「前綴」和「指令內容」合計的位元組數。
+
+根據前綴的不同，選擇處理這筆指令的程式也不同。以下稱該概念為「處理器」。
+
+*例如，前綴 `61 83` 對應處理器 `0x109`，負責載入或播放 G.726 取樣。*
+
+下文用 `+0x34`、`+0x38` 等位移標示引擎呼叫的函式。
+
+
+### 依前綴查處理器
+
+指令表共有 64 筆記錄。前 63 筆各包含兩組用來比對前綴的位元組和一個處理器編號，最後一筆是結束標記。
+
+從第一筆開始，依序比對，找到相符的前綴就停止。
+
+下表只列出每個前綴第一次出現時對應的處理器（`41 81`、`71 81` 和 `21 82` 在表裡各出現多次）：
+
+| 處理器 | 音軌裡的前綴 | 用途 |
+| --- | --- | --- |
+| `0` | `21 81`、`41 81`、`71 81` | 調整取樣音量 |
+| `1` | `21 82`、`41 80` | 調整取樣聲像 |
+| `0x104` | `61 81`、`31 81` | 調整取樣音量 |
+| `0x105` | `61 82`、`41 82`、`71 82`、`31 82` | 調整取樣聲像 |
+| `2` | `21 83`、`41 83`、`71 83` | 載入或播放 `0x8000` 取樣 |
+| `3` | `21 86`、`41 86`、`71 86` | 載入或播放 `0x8000` 取樣（支援快取和分段載入） |
+| `0x109` | `61 83` | 載入或播放內嵌的 `0x8001` 取樣 |
+| `0x106` | `61 84`、`41 84`、`71 84`、`31 84` | 載入或播放 `0x8001` 取樣（另有計算時長的欄位） |
+| `0x103` | `41 8F`、`71 8F`、`31 8F` | 讀完後略過 |
+| `0x100` | `61 10`、`41 10`、`71 10`、`31 30`、`01 10` | 合成請求子類型 0 |
+| `0x101` | `61 11`、`41 11`、`71 11`、`31 31`、`01 11` | 合成請求子類型 0 |
+| `0x102` | `61 12`、`41 12`、`71 12`、`31 32`、`01 12` | 合成請求子類型 0 |
+| `4` | `21 90`、`41 90`、`71 90` | 合成請求子類型 1 |
+| `5` | `21 91`、`41 91`、`71 91` | 合成請求子類型 1 |
+| `6` | `21 92`、`41 92`、`71 92` | 合成請求子類型 1，直接傳送內容 |
+| `7` | `21 93`、`41 93`、`71 93` | 合成請求子類型 1 |
+| `0x400` | `11 01 F0 07` | 精簡型 `0x8002` 載入 |
+| `0x401` | `11 01 F1` | 精簡型槽位控制 |
+| `0x402` | `31 10` | 依[子指令](#31-10-子指令)執行 |
+| `0x403` | `11 01 F0 05` | 合成請求子類型 2 |
+| `0x404` | `11 01 F0 06` | 合成請求子類型 2 |
+| `0x405` | `11 01 F0 03` | 合成請求子類型 2 |
+| `0x406` | `11 01 F0 04` | 合成請求子類型 2 |
+| `0x407` | `11 01 F2 07` | [十六聲部路由表](#十六聲部路由表) |
+
+
+### 各引擎的執行範圍
+
+**分層式引擎**依處理器編號將指令交給取樣播放模組或合成器。
+
+若從第 0 軌的 `FF D0 00` 標記開始播放，仍會先從該軌開頭掃描到這個標記。掃描時會略過下表中的指令（此時傳給處理器的「播放階段」參數為 `1`）。
+
+| 用途 | 處理器 |
+| --- | --- |
+| 取樣音量與聲像 | `0x104`、`0x105` |
+| G.726 取樣 | `0x109`、`0x106` |
+| 精簡型取樣、槽位控制、`31 10` 子指令和路由表 | `0x400`、`0x401`、`0x402`、`0x407` |
+
+MLD Player 在解碼時也會記錄這項限制。
+
+**整合式引擎**自行處理 `2`、`3`、`0x106`、`0x109`、`0x400`、`0x401`、`0x402` 和 `0x407`。
+
+處理器 0 和 1 只讀取欄位，不改變取樣的播放狀態。整合式引擎也會略過合成請求和 `0x103`。
+
+
+### 機型寫入的專用記錄
+
+**彎音**
+
+SO503i（`0200`）將一個彎音值分成兩筆機種專用指令寫入。
+
+每筆的指令資料占三個位元組，兩筆的 `lane` 都指定同一個軌內聲部。
+
+| 寫入順序 | 指令資料 | 用途 |
+| --- | --- | --- |
+| 1 | `31 (E0 + lane) low7` | 寫入彎音值的低 7 位。 |
+| 2 | `31 (E8 + lane) high7` | 寫入彎音值的高 7 位（`delta = 0`）。 |
+
+**聲部與取樣**
+
+下列機型在前綴後寫入[十六聲部路由表](#十六聲部路由表)，每個聲部占一個位元組。
+
+| 機型 | 聲部表前的指令 |
+| --- | --- |
+| N504i（`0300`）、N505i（`0301`）、N901i 和 N902i（`0400`） | `11 01 F2 07` |
+| SO505i（`0301`） | `31 10 08` |
+
+N902i（`0400`）控制取樣聲部時，先寫入前綴 `11 02 F1`，再寫入控制位元組和參數。
+
+`控制位元組 = (聲部 << 6) | 指令`
+
+指令可選 `2D`、`2E` 或 `2F`。
+
+
+SSW 為 N505i 和 SO505i（`03xx`）寫入音軌取樣時，會先檢查編碼後的長度。
+
+若超過 `0xFFF7` 個位元組，SSW 會略過這筆取樣並回報超出大小限制。
+
+
+#### Yamaha 自訂音色
+
+自訂波形的格式為 `前綴 波形索引 格式位元組 波形資料`（波形索引 格式位元組 波形資料 均為「指令內容」）。
+
+| 機型 | 波形前綴 |
+| --- | --- |
+| N504i、N505i、N901i、N902i | `11 01 F0 06` |
+| SO504i、SO505i | `31 10 06` |
+
+N504i（`0300`）和 N505i（`0301`）還可以用 `11 01 F0 08` 寫入擴充音色。
+
+前綴後依序寫入音色類型、音色庫和音色編號，三個欄位各占一個位元組。寫入鼓音時，音色編號欄改填鼓鍵。
+
+音色類型決定接下來要寫入幾個位元組的音色參數：
+
+| 類型 | 音色參數 | 含前綴的總長度 |
+| --- | --- | --- |
+| `00` | 58 個位元組 | 65 個位元組 |
+| `01` | 43 個位元組，最後一個參數可以引用自訂波形 | 50 個位元組 |
+
+
+#### ROHM 自訂音色
+
+每筆記錄都以廠牌位元組和指令編號開頭。
+
+寫入 `0400` 時，依下列順序設定音色：
+
+1. 使用 `94` 選擇音色組。
+2. 若使用自訂波形，則用 `90` 寫入波形，再用 `91` 寫入波形參數。
+3. 使用 `92` 寫入音色參數，再用 `93` 指定使用這個音色的樂器或鼓鍵。
+
+| 指令 | 指令編號後的資料（依寫入順序排列） |
+| --- | --- |
+| `94` | 音色組索引 `floor(toneIndex / 8)`。 |
+| `90` | 編碼資料的位移 `codedDataOffset`（BE16，單位為位元組）、資料長度（BE16）、編碼後的波形。 |
+| `91` | 波形參數位移、`0A`、BE16 波形位址、八個參數位元組。 |
+| `92` | 音色參數位移、`20 FF`、波形引用（無自訂波形時填 `00`）、30 個參數位元組。 |
+| `93` | 音色索引、演奏模式（`00` 為旋律，`01` 為鼓音）、音色庫、音色編號、鼓鍵。 |
+
+`91` 寫入的波形位址由 `90` 的編碼資料位移換算而來，以下為計算公式：
+
+`波形位址 = 0x8000 + codedDataOffset / 4`
+
+
+### 早期 NEC/Fujitsu 取樣
+
+MFi2 的 NEC/Fujitsu 機型都在第 0 軌寫入下列指令。
+
+兩者的指令，唯有前綴不同；前綴後的欄位、取樣的排列順序、時值的算法均相同。
+
+| 用途 | NEC 前綴 | Fujitsu 前綴 | 前綴後的資料 |
+| --- | --- | --- | --- |
+| 載入取樣 | `11 F0 02` | `21 01 03` | 槽號、取樣率選擇值、ADPCM 資料。 |
+| 播放或延長取樣 | `11 F1 xx`，其中 `xx & 0x3F = 0x20` | `21 01 05` | 槽號、時值 `gate`。 |
+| 設定起音音量 | `11 F2 01` | `21 01 06` | 音量（0～63），送給音源的值為音量的兩倍。 |
+
+多次播放同一段取樣時，僅需載入一次。
+
+載入時，錄音會暫存在指定的槽位裡，收到播放指再令其發聲。
+
+載入指令在前綴後依序記錄槽號、取樣率選擇值和錄音資料。其中，取樣率選擇值 0 和 1 分別代表 4 kHz 和 8 kHz。
+
+兩種機型的錄音都是單聲道，採用 Yamaha ADPCM 編碼。每個位元組存放兩個 4 位元的碼字，解碼時先讀低 4 位，再讀高 4 位。
+
+播放時，用槽號（1～62）選擇要播放的取樣，再用 `gate` 指定要播多久。
+
+`gate` 是一個無號位元組，表示從執行這筆播放指令起算的 tick 數。
+
+若 `gate = 0`，則不啟動取樣。
+
+`預定結束時間 = 播放指令所在的 tick + gate`
+
+若在播放途中再次指定同一個槽號，就用這筆指令的時間和 `gate` 重新計算結束時間。若比原定的晚，就延長這次播放。
+
+*例如，槽位 1 裡存了一段鐘聲，原定在 tick 48 停止。若在 tick 40 再次指定槽位 1，且 `gate = 24`，就會繼續聽到同一次敲鐘的餘音，直到 tick 64（40 + 24）。*
+
+*若等到 tick 48 再執行同一筆指令，前一次播放已經結束。錄音會從頭播到 tick 72（48 + 24），聽起來就像又敲了一次鐘。*
+
+每次從頭播放取樣時，都會採用當時設定的起音音量。若此時還有其他取樣正在播放，就會停止播放那筆取樣。
+
+
+### 機種取樣音量與聲像
+
+調整取樣音量或聲像時，只讀取前綴後的第一個位元組。\
+高 2 位指定邏輯聲道，低 6 位指定音量或聲像。分層式引擎將低 6 位的值乘以 2，再送給取樣播放模組。
+
+| 處理器 | 調整項目 | 取樣播放模組的函式位移 |
+| --- | --- | --- |
+| `0`、`0x104` | 音量 | `+0x38` |
+| `1`、`0x105` | 聲像 | `+0x3C` |
+
+分層式引擎只在第 0 軌執行這些指令。
+
+調整音量或聲像時，該聲道上正在播放的取樣也會立即套用新設定。
+
+| 檔頭版本 `vers` | [掃描播放起點前的指令](#各引擎的執行範圍)時 | 其他情況 |
+| --- | --- | --- |
+| 省略或低於 `04xx` | 只執行 `0` 和 `1`，略過 `0x104` 和 `0x105` | 四條指令都執行 |
+| `04xx` 起 | 四條指令都略過 | 四條指令都略過 |
+
+整合式引擎只讀取參數，不調整取樣的音量或聲像。
+
+
+### `0x8000` 的載入與啟動
+
+處理器 2（`0x002`）和處理器 3（`0x003`）都以槽號指定單聲道 ADPCM 取樣。
+
+若要將一筆取樣分成多段載入，則使用處理器 3。
+
+前綴後依序為三個控制位元組和壓縮資料。
+
+下表的位移，從前綴後的第一個位元組算起：
+
+| 位移 | 內容 |
+| --- | --- |
+| 0 | 高 2 位指定聲道，低 6 位指定槽號。 |
+| 1 | 高 2 位指定操作編號，低 6 位指定格式編號。 |
+| 2 | 處理器 2 略過這個位元組。處理器 3 用位元 0 表示是否還有下一段（1 表示有，0 表示沒有）。 |
+| 3 起 | ADPCM 壓縮資料。 |
+
+位移 1 的低 6 位是格式編號。對 `0x8000` 取樣來說，各種格式只有取樣率不同。4 代表 4 kHz，5 代表 8 kHz。處理器 3 還支援 6，代表 16 kHz。
+
+位移 1 的高 2 位是操作編號（0～3），用來決定是否載入或播放取樣。
+
+若取樣沒有分段，兩個處理器就依下表執行：
+
+| 操作編號 | 處理器 2 | 處理器 3 |
+| --- | --- | --- |
+| 0 | 載入後嘗試播放 | 只載入 |
+| 1 | 載入後嘗試播放 | 載入後嘗試播放 |
+| 2 | 嘗試播放槽位裡的取樣 | 嘗試播放槽位裡的取樣 |
+| 3 | 略過 | 略過 |
+
+**分段載入**
+
+分段載入時，處理器 3 會沿用第一段指定的取樣率和聲道。只要還有下一段（位移 2 的位元 0 為 1），就先載入這一段的資料（不播放）。
+
+收到最後一段時，處理器 3 會依照第一段指定的操作編號決定如何處理。
+
+- 操作 0 會接上最後一段的資料，不播放。
+- 操作 1 會接上最後一段的資料，再嘗試播放整筆取樣。
+- 操作 3 會略過最後一段，保留這筆取樣前面各段的資料。
+
+操作 2 只用來播放槽位裡已有的取樣，不能用來開始分段載入。若中途改用其他指令，詳見[不同指令共用的待續狀態](#不同指令共用的待續狀態)。
+
+**兩種引擎的播放差異**
+
+不論使用處理器 2 或 3，兩種引擎都會記下各槽位的取樣。分層式引擎還會通知取樣播放模組載入、釋放或播放取樣。
+
+表中的「嘗試播放」表示提出播放請求。分層式引擎只接受聲道 0 和 1 的播放請求，是否啟動取樣還取決於當時的播放狀態。
+
+
+### `0x8001` 的載入與啟動
+
+處理器 `0x109` 和 `0x106` 都能載入和播放 G.726 取樣。
+
+前綴後的三個控制位元組沿用 [`0x8000` 的格式](#0x8000-的載入與啟動)，依序指定聲道和槽號、操作和格式、待續標記。
+
+一次載入完整取樣時，兩個處理器都按下表執行：
+
+| 操作 | 作用 |
+| --- | --- |
+| 0 | 只載入取樣 |
+| 1 | 載入後立即播放 |
+| 2 | 播放槽位裡已有的取樣 |
+| 3 | 略過這筆指令 |
+
+載入取樣時，兩個處理器都會存下全部壓縮資料：
+
+| 處理器 | 三個控制位元組後的資料 | 計算播放時長的依據 |
+| --- | --- | --- |
+| `0x109` | 壓縮音訊 | 壓縮資料的實際位元組數。 |
+| `0x106` | 位元組數（BE32）、壓縮音訊 | 指令中指定的位元組數。 |
+
+兩個處理器的差別在於「用多少個位元組來計算播放時長」。
+
+分段載入時，第一段算出的播放時長會記在槽位裡。後續各段的時長不會累加，收齊後也不會按資料總長度重新計算。
+
+因此，若第一段指定操作 1，接上最後一段後就按第一段記下的時長播放。
+
+載入完成後，若另用操作 2 播放，`0x109` 會播放槽位裡已解碼的整段音訊，`0x106` 則按這次播放指令指定的位元組數計算時長。
+
+[兩種指令的欄位、六組格式與時長算法](mld_audio_effects_spec.md#機種-g726-指令)
+
+
+### 精簡型 `0x8002` 取樣
+
+部分機型用 `11 01 F0 07` 將 AWC2 取樣直接寫進音軌。處理器 `0x400` 以這段前綴後的第一個位元組為位移 0。
+
+| 位移 | 內容 |
+| --- | --- |
+| 0 | 槽號（0～255）。 |
+| 1 | 位元 7 指定聲道數（0 為單聲道，1 為雙聲道）。位元 2～6 不使用。低 2 位只供[待續記錄](#載入-awc2-後又收到其他指令)使用，不影響這次解碼。 |
+| 2～3 | BE16 取樣率，單位為 Hz。 |
+| 4 起 | [4 位元的 AWC2 壓縮資料](mld_audio_effects_spec.md#0x8002-awc2)。 |
+
+兩種引擎都會依槽號（0～255）更新待續記錄，區別在於，分層式引擎接著會請取樣播放模組先釋放舊取樣，再載入新取樣。
+
+取樣播放模組只接受槽號 0～63。若槽號為 64～255，模組會拒絕這兩項請求，但已寫入的待續記錄仍會保留。
+
+全部音軌共用這些槽位。不同音軌指定同一個槽號時，使用同一筆取樣。
+
+*例如，第 0 軌和第 1 軌都在播放槽位 3 的取樣。若用 `0x400` 重新載入槽位 3，取樣播放模組會先停止兩軌上使用這個槽位的聲音，再清除槽位裡的舊資料，載入新取樣。*
+
+
+### 不同指令共用的待續狀態
+
+一筆取樣可以分成幾段寫入同一個槽位。
+
+槽位標為「待續」（pending）時，引擎會記下第一段的設定，供後續各段使用。
+
+每個槽位只有一份待續記錄，由 `0x003`、`0x109`、`0x106` 和 `0x400` 共用。即使下一段更換指令，引擎也會讀到上一段留下的設定。
+
+其中，`0x400` 會直接將槽位標為待續，詳見[載入 AWC2 後又收到其他指令](#載入-awc2-後又收到其他指令)。
+
+**待續標記**
+
+`0x003`、`0x109` 和 `0x106` 均使用「位移 2 的位元 0」作為待續標記。1 表示還有下一段，0 表示沒有下一段。
+
+分層式引擎會根據「槽位原來的狀態」和「本段的待續標記」，決定如何處理這一段：
+
+| 槽位原來的狀態 | 本段的待續標記 | 處理方式 |
+| --- | ---: | --- |
+| 未標為待續 | 0 | 執行本段指定的操作。 |
+| 未標為待續 | 1 | 若操作為 0、1 或 3，記下操作編號、格式編號和聲道（G.726 另記播放時長），將槽位標為待續。釋放舊資料後，用操作 0 載入第一段。 |
+| 已標為待續 | 1 | 沿用先前的設定，用操作 0 追加資料。 |
+| 已標為待續 | 0 | 清除待續標記，恢復第一段指定的操作。 |
+
+- 操作 2 只播放已有的取樣，不能用來開始分段載入。
+- 操作 3 單獨使用時會被略過，帶有待續標記時則會載入第一段。
+
+各處理器追加資料時，會沿用第一段的下列設定。
+
+| 處理器 | 沿用第一段的設定 |
+| --- | --- |
+| `0x003` | 格式編號、聲道 |
+| `0x109`、`0x106` | 聲道、播放時長 |
+
+`0x109` 和 `0x106` 雖然也會記下第一段的格式編號，但每次追加資料時，都會用本段的格式編號決定取樣率和位深。
+
+*例如，用 `0x003` 的操作 1 分兩段載入一筆取樣。第一段的待續標記為 1，引擎先用操作 0 載入資料，不播放。第二段的待續標記為 0，引擎恢復操作 1，接上第二段的資料後再嘗試播放。*
+
+**重新載入與追加**
+
+操作 0 和 1 均可寫入取樣。
+
+若收到指令時槽位已標為待續，則追加資料；若未標為待續，則重新載入取樣。
+
+| 處理器 | 重新載入的順序 | 格式有誤時 |
+| --- | --- | --- |
+| `0x003` | 先清空槽位，再檢查格式。 | 槽位為空。 |
+| `0x109`、`0x106` | 先檢查 G.726 格式，再清空槽位。 | 保留原資料和待續標記。 |
+
+追加時，若新舊資料的編碼相同，則把新資料接在原有壓縮資料的末尾，保留已解碼的快取；若編碼不同，則略過這一段。
+
+
+#### 載入 AWC2 後又收到其他指令
+
+`0x400` 載入 AWC2 後，也會將槽位標為待續。
+
+下一筆指令若指定同一個槽位，就會讀到下列設定：
+
+| 欄位 | 待續記錄中的值 |
+| --- | --- |
+| 聲道 | 0 |
+| 格式編號 | 位移 1 的低 2 位（0～3） |
+| 播放時長 | 依 AWC2 的[壓縮資料長度](mld_audio_effects_spec.md#精簡型-awc2)計算 |
+| 操作編號 | 沿用槽位原有的值。預設為 0，先前分段載入過的槽位也可能是 1 或 3。 |
+
+若接著用其他指令追加資料，處理結果如下。
+
+| 下一筆指令 | 處理結果 |
+| --- | --- |
+| `0x109` 或 `0x106` | 操作 0 或 1 會嘗試將 G.726（`0x8001`）追加到 AWC2（`0x8002`）。兩者編碼不同，取樣播放模組會拒絕追加，並向分層式引擎回報錯誤碼 `-14`。若這是最後一段，待續標記在嘗試追加前就已清除。若恢復的是操作 3，就略過這筆指令。 |
+| `0x003` | 沿用的格式編號為 0～3，超出 ADPCM 接受的範圍（4～6）。原有的 AWC2 資料會保留。若這是最後一段，待續標記在檢查格式前就已清除。 |
+
+
+### 精簡型槽位控制
+
+前綴 `11 01 F1` 對應處理器 `0x401`。
+
+`11 01 F1 控制位元組 參數`
+
+控制位元組的高 2 位指定邏輯聲道（0～3），低 4 位指定操作。
+
+| 操作 | 控制位元組後的資料 | 作用 |
+| --- | --- | --- |
+| 3、4 | 槽號、音量 | 兩者作用相同，都用來播放指定的取樣。槽號取低 5 位，起音音量取低 7 位，播放時長沿用槽位記錄的值。 |
+| 5 | 槽號 | 停止聲道和槽號（低 5 位）都相符的聲音，保留槽位裡的取樣。 |
+| 6 | 略過一個位元組，再讀取聲像 | 聲像值為 0～63 時乘以 2，為 `0x80` 或 `0xFF` 時改用 64，其餘值略過。 |
+| 7 | 踏板值 | 控制合成聲道的[延音踏板](mld_mapping_spec.md#延音踏板)。踏板值小於 `0x40` 時放開，大於或等於 `0x40` 時踩下。 |
+
+*例如，`11 01 F1 43 05 7F` 中，`43` 指定聲道 1 和操作 3，`05` 指定槽位 5，`7F` 指定起音音量 127。*
+
+若在同一聲道上連續啟動兩次同一筆取樣，兩次播放會各占一個聲部。第一個聲部繼續播放，第二個聲部從頭播放。
+
+分層式引擎的每個取樣播放模組有 16 個[聲部](mld_audio_effects_spec.md#取樣聲部)。若所有聲部都在播放，新取樣會取代最早啟動的聲部。
+
+取樣通常會播到結尾。若收到停止指令、槽位被釋放或聲部被取代，播放就會提前結束。
+
+
+### 十六聲部路由表
+
+`11 01 F2 07` 後的 16 個位元組依序對應聲部 0～15。處理器 `0x407` 按下表讀取每個聲部的路由設定，式中的 `byte` 代表該聲部的位元組。
+
+| 位元 | 讀取方式 | 作用 |
+| --- | --- | --- |
+| 位元 4、5 | `classA = (byte >> 4) & 3` | 決定是否更新路由旗標。1 表示將旗標設為 0，3 表示設為 1，0 或 2 表示維持原值。 |
+| 位元 2、3 | `classB = (byte >> 2) & 3` | 記錄這個聲部的路由類別。 |
+| 位元 0、1 | `byte & 3` | 處理指令時會暫存這兩個位元，但不會用來設定路由。 |
+
+全曲移調時，若合成聲部的路由類別為 1，且路由旗標為 0，這個聲部就維持原調。
+
+一般播放時，兩種引擎都會記錄這張表。分層式引擎在[掃描播放起點前的指令](#各引擎的執行範圍)時，會略過整張表。
+
+
+### `31 10` 子指令
+
+前綴 `31 10` 對應處理器 `0x402`，可控制取樣、音色和路由。
+
+`31 10 控制位元組 參數`
+
+控制位元組的高 2 位指定聲道，低 6 位指定子指令（下表以十進位表示）。
+
+| 子指令 | 分層式引擎的動作 |
+| --- | --- |
+| 4、5 | 在聲道 0 登錄一般合成器的替換音色。 |
+| 6 | 將資料送給合成器，合成器收到後略過。 |
+| 7 | 交給 `0x400` 載入[精簡型 AWC2 取樣](#精簡型-0x8002-取樣)。 |
+| 8 | 交給 `0x407` 設定[十六聲部路由表](#十六聲部路由表)。 |
+| 9、15 | 播放取樣。依序讀取槽號和音量，槽號取低 5 位，起音音量取低 7 位，播放時長沿用槽位記錄的值。 |
+| 10 | 停止取樣。讀取槽號的低 5 位，呼叫 `+0x34`。 |
+| 11 | 設定聲像。略過一個位元組後讀取聲像值。聲像值為 0～63 時乘以 2，為 `0x80` 或 `0xFF` 時改用 64，其餘值略過。換算後的值送給 `+0x3C`。 |
+| 12 | 呼叫 `+0x48` 控制指定聲道的[延音踏板](mld_mapping_spec.md#延音踏板)。踏板值小於 `0x40` 時放開，大於或等於 `0x40` 時踩下。 |
+| 13、14 | 略過。 |
+| 16 | 在聲道 0 設定 Fuetrek 波形。 |
+
+分層式引擎會將子指令 4、5、6 和 16 的控制位元組連同參數送給合成器（類型 3、子類型 2）。引擎用低 6 位辨識子指令，合成器則會連同指定聲道的高 2 位一起比對。
+
+*例如，子指令 16 用十六進位表示為 `10`。指定聲道 0 時，整筆指令以 `31 10 10` 開頭。最後一個 `10` 是控制位元組，也是 Fuetrek 合成器收到的[波形指令](#傳入波形-10)。*
+
+整合式引擎用子指令 7 更新取樣槽位，用子指令 8 更新路由表。其餘子指令都不會啟動取樣或合成聲音。
+
+
+### 合成指令
+
+分層式引擎依前綴選擇處理器，再由處理器決定從哪個位元組開始把資料送給合成器。
+
+*例如，前綴 `61 12` 對應處理器 `0x102`。處理器略過 `61`，合成器收到的第一個位元組就是 `12`。*
+
+引擎呼叫合成器的 `+0x1C` 函式傳送指令。請求類型一律為 3，子類型依處理器而定。
+
+| 處理器 | 子類型 | 傳送起點 |
+| --- | ---: | --- |
+| `0x100..0x102` | 0 | 從前綴的最後一個位元組開始。 |
+| 4、5、7 | 1 | 從前綴的 `90`、`91` 或 `93` 開始。 |
+| 6 | 1 | 從前綴後的第一個位元組開始。 |
+| `0x403` | 2 | 從前綴中的 `F0 05` 開始。 |
+| `0x404` | 2 | 從前綴中的 `F0 06` 開始。 |
+| `0x405` | 2 | 從前綴中的 `F0 03` 開始。 |
+| `0x406` | 2 | 從前綴中的 `F0 04` 開始。 |
+| `0x402` 的子指令 4、5、6、16 | 2 | 從 `31 10` 後的控制位元組開始。 |
+
+下表按資料來源列出兩種合成器能辨識的指令開頭（十六進位）。
+
+| 來源 | 一般合成器 | Fuetrek 合成器 |
+| --- | --- | --- |
+| `0x100..0x102` | `12`、`32` | `10`、`11`、`12` |
+| 4、5、7 | `93` | 無 |
+| 6 | `93` | `10`、`11`、`12`、`40`、`41` |
+| `0x403..0x406` | `F0 04`、`F0 05` | 無 |
+| `0x402` 的子指令 4、5、6、16 | `04`、`05` | `10` |
+
+下文以合成器收到的第一個位元組為位移 0。
+
+
+#### 一般合成器的替換音色
+
+一般合成器用一張表記錄要替換音色的旋律樂器和鼓鍵。替換用的波形和合成參數由合成器提供。
+
+| 指令 | 登錄與移除方式 |
+| --- | --- |
+| `12`、`32` | 位移 4 的位元 7 決定要登錄（1）還是移除（0）。位移 5 指定模式，位移 6 指定音色庫，位移 7 指定旋律音色編號或鼓鍵。 |
+| `93` | 依模式、音色庫和樂器或鼓鍵登錄替換音色。 |
+| `F0 04`、`F0 05` | 依指令裡的音色記錄逐筆登錄。 |
+| `31 10` 的子指令 4、5 | 用控制位元組後的音色資料登錄。 |
+
+**音色的選用**
+
+每次起音時，合成器都會查表。旋律要比對音色種類和編號，鼓音還要比對音高。音色種類 17 一律使用替換音色，無須事先登錄。
+
+旋律聲道用 `E1` 切換音色庫時，新的音色庫從下一次套用音色起生效。
+
+第 0 軌用 `FF BF` 重設播放狀態時，合成器會保留替換音色表。
+
+**替換後的樂器**
+
+合成器查表決定哪些音色要替換，再依邏輯聲道決定改用哪一種樂器。
+
+| 邏輯聲道 | 替換後的樂器 | 發聲方式 |
+| --- | --- | --- |
+| 9 | 大鼓（音色庫種類 120、音色編號 0） | 固定使用鼓鍵 35，有兩層波形。 |
+| 其餘聲道 | 鋼琴（音色庫種類 121、音色編號 0） | 按輸入音高演奏，從五個音域中選用對應的波形。 |
+
+*例如，在聲道 9 登錄鼓鍵 38。收到鼓鍵 38 的起音指令時，合成器會奏出鼓鍵 35 的大鼓聲。要結束這個音，關音指令仍指定鼓鍵 38。*
+
+鋼琴和大鼓的波形都以有號 8 位元整數記錄。合成器用 12 個位元記錄讀取位置的小數部分。當讀取位置落在兩個取樣點之間，就用這兩點的振幅做線性插值。
+
+合成器以 32 kHz 取樣，用整數運算處理包絡和濾波。每 128 幀為一個區塊，音高、調變和增益每個區塊更新一次。
+
+每個區塊長 4 ms。即使事件正好落在區塊終點，也會先套用這筆事件，再產生這個區塊的 128 幀。
+
+*例如，第一個區塊在 4 ms 結束。時間為 4 ms 的事件會在產生第一個區塊之前生效。*
+
+
+#### FT 波形與自訂音色
+
+Fuetrek（FT）合成器可以使用曲中提供的波形。要讓指定的樂器或鼓鍵使用自訂音色，依序送出以下三條指令。
+
+1. 用 `10` 指定波形編號，傳入波形資料。
+2. 用 `11` 指定音色槽位，選擇波形並設定音量、調音等參數。
+3. 用 `12` 指定哪個旋律樂器或鼓鍵使用這個音色槽位。
+
+*例如，音色槽位 2 使用波形 7。用 `11` 選擇波形時填波形編號 7，用 `12` 指派音色時填音色槽號 2。*
+
+`40` 可讓[輔助聲部跟著演奏](#ft-輔助聲部與力度)，`41` 可[依音高調整力度](#依音高調整力度-41)。
+
+
+##### 傳入波形 `10`
+
+`10 波形編號 封包碼 資料`
+
+波形編號占一個位元組，範圍為 0～127。封包碼指定要執行的操作。
+
+| 封包碼 | 作用 | 封包碼後的資料 |
+| --- | --- | --- |
+| 0 | 清空整張波形表。 | 無。 |
+| 1 | 宣告波形的長度和循環範圍。 | 三個 BE24 整數，依序記錄取樣點數、循環起點和循環終點。 |
+| 2～255 | 傳入一段波形。 | 片段長度（BE16），後接有號 8 位元的取樣值。 |
+
+每份波形可有 2～65531 個取樣點。
+
+若循環起點超出波形範圍，就將起點改為 0。若循環終點超出範圍，就將終點改為最後一個取樣點。調整後，若起點等於或晚於終點，就略過這筆波形宣告，保留原有的波形。
+
+宣告波形時，合成器先將所有取樣值設為 0。每收到一個片段，合成器就將片段內的取樣值逐一除以 4，向零取整後依序寫入。後續片段接在前一段的末尾。超出宣告長度的部分會被捨棄。
+
+*例如，宣告波形有 1000 個取樣點，只傳入前 600 個就開始演奏。此時，後 400 個取樣點的值都是 0。*
+
+`片段編號 = 封包碼 − 2`
+
+*例如，封包碼 2 和 3 分別對應片段 0 和 1。*
+
+同一份波形的片段必須連號，跳號會使波形失效。若傳送波形 A 的途中改傳波形 B，再回頭續傳 A，波形 A 也會失效。
+
+
+##### 設定音色 `11`
+
+`11 音色槽號 參數指令 保留位元組 參數值`
+
+`11` 指令用來設定音色。合成器有 16 個音色槽位（0～15），每次可修改指定槽位的一個參數，或一次寫入整組參數。
+
+| 參數指令 | 作用 |
+| --- | --- |
+| `00` | 重設這個槽位的自訂音色。 |
+| `01` | 還原此槽位原先引用的預設音色參數。 |
+| `02` | 一次寫入整組參數。若有任何一項無效，就保留原來的整組設定。 |
+
+每個音色最多可混合兩個振盪器的聲音。振盪器依指定的波形和音高發聲，振幅包絡控制音量隨時間的變化，濾波包絡則控制截止頻率隨時間的變化。
+
+單獨修改一項參數時，依下表選擇參數指令。表中的長度只計算參數值。
+
+| 參數指令 | 位元組數 | 作用 |
+| --- | ---: | --- |
+| `10` | 6 | 選擇第一個振盪器的波形。可指定曲中傳入的波形，也可指定預設音色的某個音域。 |
+| `11` | 2 | 設定根音和調音。 |
+| `20` | 1 | 指定另一個音色槽位，將該槽位的第一個振盪器用作本音色的第二個振盪器。 |
+| `21` | 1 | 設定兩個振盪器的混合比例。 |
+| `30` | 2 | 設定音量。 |
+| `40` | 7 | 設定振幅包絡。 |
+| `50` | 7 | 設定濾波包絡。 |
+| `51` | 1 | 選擇濾波模式。 |
+| `52` | 2 | 設定截止頻率。 |
+| `53` | 2 | 設定共振強度。 |
+| `54` | 2 | 設定濾波包絡改變截止頻率的幅度。 |
+| `55` | 3 | 設定截止頻率如何隨音高改變。 |
+| `60` | 1 | 選擇低頻振盪器（LFO）的波形。 |
+| `61` | 2 | 設定 LFO 的變化速率。 |
+| `62` | 2 | 設定音高起伏的幅度。 |
+| `63` | 2 | 設定音量起伏的幅度。 |
+| `64` | 1 | 設定從起音到 LFO 開始作用的延遲時間。 |
+
+一次寫入整組參數時，用 `02` 代替各項參數指令，按上表順序連續寫入 44 個位元組的參數值。
+
+*例如，寫入 `廠牌 11 槽號 02 2C 參數值` 時，`廠牌 11` 是機種前綴，保留位元組填 `2C`（十進位 44）。參數值之前有 5 個位元組，加上參數值的 44 個位元組，合計 49 個位元組。*
+
+
+##### 指定樂器或鼓鍵 `12`
+
+`12` 用來指定哪個旋律樂器或鼓鍵使用自訂音色，也可以解除指派。下表以指令 `12` 為位移 0。
+
+| 位移 | 用途 |
+| --- | --- |
+| 1 | 指定要使用的音色槽位。 |
+| 2 | 固定為 `00`。 |
+| 3 | 值必須大於或等於 4，否則略過這筆指令。 |
+| 4 | `80` 表示改用自訂音色，`00` 表示解除設定。 |
+| 5 | `00` 指定旋律，`01` 指定鼓音。 |
+| 6 | 指定音色庫。旋律可選 0～3、54、55，鼓音可選 2、3、52、53。 |
+| 7 | 指定 0～63 的值。旋律用這個值指定音色庫內的音色編號，鼓音用這個值加 35 指定鼓鍵。 |
+
+**旋律**按輸入音高演奏。MLD Player 用音色庫編號和庫內編號算出樂器編號。音色庫編號為偶數時，樂器編號等於庫內編號，為奇數時則加 64。
+
+**鼓音**按輸入的鼓鍵選擇音色。選中自訂音色後，合成器固定以音高 60 發聲。
+
+*例如，指定鼓音並在位移 7 填入 3，對應的鼓鍵為 `35 + 3 = 38`。合成器收到鼓鍵 38 時，就用指定槽位的音色奏出音高 60。*
+
+
+##### 音高與調變
+
+使用預設音色時，合成器先依輸入音高選擇音域，再讀取該音域的振盪器表和合成參數。
+
+改用曲中傳入的波形時，第一個振盪器會保留原來的根音、調音步進和模式，但會清除原先指定的固定起始音高。
+
+**起音和彎音**
+
+固定音高只在起音時生效。收到彎音指令後，合成器會改用輸入音符的音高作為彎音的基準。
+
+調音後，合成器取音高整數部分的低 8 位。這個位元組在兩個步驟中的讀法不同。
+
+1. 合成器先按無號整數讀取，低於 21 的值一律調到 21。
+2. 振盪器和濾波器再按有號整數讀取調整後的值。
+
+**音高和音量的週期性變化**
+
+低頻振盪器（LFO）讓音高或音量週期性起伏。參數指令 `64` 指定起音到調變開始之間的延遲。參數值每增加 1，調變就延後 24 個合成區塊（每個區塊 4 ms，合計 96 ms）。
+
+聲道的調變值會改變音高起伏的幅度。合成器將這個值視為有號數，右移 2 位後，加到 LFO 原有的音高調變深度上。
+
+
+#### FT 輔助聲部與力度
+
+`40` 指定輔助聲部跟隨哪個聲道演奏。這個聲道稱為「來源聲道」。
+
+*例如，來源聲道用鋼琴演奏一段旋律。輔助聲部可以稍晚用另一種音色演奏同一段旋律，也可以單獨調整聲像和音高。*
+
+合成器將來源聲道的設定複製到輔助聲部。輔助槽位 `slot` 的編號為 0～3，對應的邏輯聲部編號為 `16 + slot`，即 16～19。
+
+下表以指令 `40` 為位移 0。
+
+| 位移 | 用途 |
+| --- | --- |
+| 1 | 低 2 位指定輔助槽位 `slot`。位元 6 為 1 時，釋放正在發聲的音符，清除尚未執行的事件。位元 7 為 1 時，啟用槽位。 |
+| 2～3 | BE16 延遲時間 `delay`，單位為 tick。 |
+| 4 | 位元 7 為 0 時沿用來源聲道的音色，為 1 時改用指定音色。改用指定音色時，低 3 位選擇演奏模式（0 為旋律，1 為鼓音）。 |
+| 5 | 低 6 位指定音色庫。 |
+| 6 | 低 6 位指定音色編號。 |
+| 7 | 高 2 位指定來源聲道，低 6 位指定輔助聲部的音量比例。 |
+| 8 | 聲像偏移量。低 6 位的值乘以 2，位元 6 為 1 時取負值。 |
+| 9～10 | 調音偏移量。各取低 6 位，依序組成一個 12 位元整數。位移 9 提供高 6 位，位移 10 提供低 6 位。位移 9 的位元 6 為 1 時取負值。 |
+| 11 | 調變偏移量。低 6 位的值乘以 2，位元 6 為 1 時取負值。 |
+
+**輔助聲部的音量**
+
+位移 7 的低 6 位（`low6`）決定輔助聲部和來源聲道的音量比。計算結果向下取整。
+
+`輔助聲部音量 = floor(來源聲道音量 * (2 * low6 + 1) / 127)`
+
+*例如，`low6 = 63` 時，音量比例為 `(2 × 63 + 1) / 127 = 1`，輔助聲部與來源聲道的音量相同。*
+
+**輔助聲部的延遲**
+
+合成器以區塊為單位安排音符和控制指令。每個區塊有 128 幀，在 32 kHz 下為 4 ms（4000 微秒）。
+
+`delay` 指定延遲的 tick 數。合成器先將它換算成微秒，再除以 4000，捨去不足一個區塊的部分。
+
+下式中，`microsecondsPerQuarter` 是一個四分音符的微秒數，`timebase` 是每拍的 tick 數。
+
+`blocks = floor(delay * microsecondsPerQuarter / timebase / 4000)`
+
+*例如，每個 tick 為 10 ms 時，延遲 3 tick 相當於 30 ms。這段時間可容納 7 個完整區塊，剩下的 2 ms 捨去，實際延遲為 28 ms。*
+
+
+##### 依音高調整力度 `41`
+
+`41` 依音高調整旋律音符的力度（鼓音不受影響）。
+
+下表以指令 `41` 為位移 0。
+
+| 位移 | 用途 |
+| --- | --- |
+| 1 | 高 2 位指定聲道。位元 0 為 1 時啟用，為 0 時停用。 |
+| 2 | 參考音高 `referenceNote`。 |
+| 3 | 低 7 位記錄每個半音的力度變化量（單位為 1/64），位元 7 為 1 時取負值。 |
+
+將位移 3 的低 7 位按位元 7 指定的正負號換算，再除以 64，就得到每個半音的力度變化量 `slope`。
+
+`調整後的力度 = velocity + (referenceNote - note) * slope`
+
+`velocity` 是原來的力度，`referenceNote` 是參考音高，`note` 是輸入音高。計算結果四捨五入後限制在 0～127。
+
+- `slope` 為正時，音高越高，力度越小。
+- `slope` 為負時，音高越高，力度越大。
+- 停用時，`slope` 為 0，力度維持原值。
+
+*例如，參考音高為 60，原來的力度為 80。當 `slope = 1` 時，每升高一個半音，力度就減少 1。*
+
+| 音高 | 與參考音高的差距 | 調整後的力度 |
+| --- | --- | --- |
+| 56 | 低 4 個半音 | `80 + 4 = 84` |
+| 60 | 相同 | 80 |
+| 64 | 高 4 個半音 | `80 - 4 = 76` |
+
+
+#### FT 合成流程
+
+振盪器每次讀取波形前，先將讀取位置往前推進。若到達或超過循環終點，就按循環長度折回循環範圍內。
+
+讀取位置的小數部分占 12 位元。若位置落在兩個取樣點之間，振盪器就用附近四個取樣點插值，算出該位置的振幅。
+
+第二個振盪器也可以產生噪音。
+
+合成器先混合兩個振盪器的輸出，再依下列順序處理每一幀。
+
+1. 按指定的模式濾波（0 為低通，1 為高通，2 為帶通）。
+2. 依振幅包絡調整音量。音符自然結束時和被強制停止時，包絡進入的釋放階段不同。
+3. 將左右聲道的取樣值分別乘上各自的增益。
+
+合成時鐘以幀為單位計數。第一幀的相位為 120，每產生一幀就加 1，從 127 回到 0 後繼續計數。
+
+合成器每次產生 128 幀，混入指定的輸出匯流排。
+
+---
+
+*原始逆向筆記由 GPT 5.4、5.6 Sol 與 6.2 Sol 整理。*
+
+*現在的逆向筆記由 ChatGPT 6.3 Astra，Gemini Helium 整理。*
+
+*至於 Magstic？他在讀了一千多行後已經不知天地為何物了。大概需要一年的時間，他才能完全消化這些概念……*

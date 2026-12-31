@@ -1,12 +1,12 @@
 # mld-player Conversion API
 
-`mld-player.jar` exposes `mld.api` as its stable Java conversion API.
+To convert an MLD file in Java, add `mld-player.jar` to your classpath. The stable API is in `mld.api`.
 
 ## Types
 
-- `MldConverter` compiles MLD bytes.
-- `MldConversion` reports available outputs and creates MIDI or PCM results.
-- `MldPcm16` contains immutable interleaved signed PCM16 samples.
+- `MldConverter` reads an MLD file from a byte array.
+- `MldConversion` tells you whether the track contains a melody, playable samples, or both. Use it to create a MIDI sequence or render PCM audio.
+- `MldPcm16` stores interleaved, signed 16-bit samples. `copyInterleavedSamples()` returns a copy you can edit without changing the original audio.
 
 ## Usage
 
@@ -30,12 +30,12 @@ if (conversion.hasRenderableSampledAudio()) {
 }
 ```
 
-`renderSampledPcm16(int targetRate)` renders PCM at an explicit output rate.
-For a native infinite loop, PCM conversion renders the initial execution through the first complete parser cycle and includes its sampled voice tails.
+To choose the output sample rate, call `renderSampledPcm16(int targetRate)`.
+If the track loops forever, the PCM output includes the intro and one complete loop. Any samples still playing at the loop boundary are allowed to finish.
 
 ## API boundary
 
-External code imports `mld.api`.
+When using the library, import the conversion classes from `mld.api`.
 
 `mld.compile`, `mld.format`, `mld.decode`, `mld.semantic`, `midi`, and `audio` are implementation packages.
 

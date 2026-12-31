@@ -1,93 +1,257 @@
-# MLD Audio and Effects Spec
+# MLD 取樣與音效規格
 
->The MLD (MFi) specification was obtained through static reverse engineering of the DoJa Soundlib(MFi Player) and completed by GPT 5.6 Sol & 6 Astra & 6.2 Sol.
+MLD 可以收錄預先錄製的鼓聲、人聲或整段伴奏。每段錄音稱為一筆「取樣」。
 
->**NOTE: AI-generated content may contain inaccuracies. I will make every effort to carry out repeated verifications, in order to minimize the likelihood of such errors.**
+早期機型把取樣和播放指令一起寫進音軌。後期機型也可以將每筆取樣存成一個 `adat` 區塊，再由音軌指定要播放的取樣編號。
 
-## Scope
+播放時，解碼器會將壓縮音訊還原成一連串振幅值（PCM）。一個聲道在某一時刻的振幅稱為「取樣值」，同一時刻各聲道的取樣值合稱「一幀」。
 
-This document defines sampled-audio codecs, sampled-slot state, mixer controls, routes, and 3D auxiliary events.
+*例如，一秒鐘的 8 kHz 錄音有 8000 幀。單聲道每幀有一個取樣值，雙聲道每幀有兩個取樣值（左右各一個）。*
 
-MLD grammar and event ordering are defined in `mld_canonical_spec.md`. MIDI projection is defined in `mld_mapping_spec.md`.
+混音器依每筆取樣的音量和聲像，分別算出左右聲道的輸出。
 
-## Active Sampled Resources
 
-Top-level `ainf` selects the active contiguous `adat` resource set.
+## 取樣來源
 
-Selectors `0x80` through `0x83` select MFiAudio types `0x8000` through `0x8003`, respectively.
+下表列出 MLD Player 能解碼的取樣格式。
 
-Accepted `0x8001` source profiles:
+各機型支援的格式見[版本與機型規格](mld_version_spec.md)。
 
-| coded bits | sample rate | channels |
-|---:|---:|---:|
-| `2` | `8000`, `16000`, `32000` Hz | `1`, `2` |
-| `4` | `8000`, `16000`, `32000` Hz | `1`, `2` |
+音軌裡的機種指令用[處理器編號](mld_canonical_spec.md#依前綴查處理器)表示。`adat` 的編碼則用格式區段的第一個位元組表示（十六進位）。
 
-Selector-local `adpm` fields:
+| 取樣來源 | 編碼 | 位深（位元） | 取樣率 | 聲道數 |
+| --- | --- | ---: | --- | --- |
+| [NEC／富士通早期音軌事件](mld_canonical_spec.md#早期-necfujitsu-取樣) | Yamaha ADPCM | 4 | 4、8 kHz | 單聲道 |
+| [機種指令 `0x002`](mld_canonical_spec.md#0x8000-的載入與啟動) | `0x8000` ADPCM | 4 | 4、8 kHz | 單聲道 |
+| [機種指令 `0x003`](mld_canonical_spec.md#0x8000-的載入與啟動) | `0x8000` ADPCM | 4 | 4、8、16 kHz | 單聲道 |
+| [機種指令 `0x106`、`0x109`](#機種-g726-指令) | `0x8001` G.726 | 2、4 | 8、16、32 kHz | 單聲道 |
+| [機種指令 `0x400`](#精簡型-awc2) | `0x8002` AWC2 | 4 | 正整數，單位為 Hz | 單聲道、雙聲道 |
+| `adat 80` | [`0x8000` ADPCM](#0x8000-adpcm) | 4 | 正整數，單位為 kHz | 單聲道、雙聲道 |
+| `adat 81` | [`0x8001` G.726](#0x8001-g726) | 2、4 | 8、16、32 kHz | 單聲道、雙聲道 |
+| `adat 82` | [`0x8002` AWC2](#0x8002-awc2) | 4 | 正整數，單位為 kHz | 單聲道、雙聲道 |
+| `adat 83` | [`0x8003` 分塊 IMA ADPCM](#0x8003-分塊-ima-adpcm) | 4 | 8、16、32 kHz | 單聲道、雙聲道 |
 
-- byte `0`: source rate in kHz
-- byte `1`: coded bit depth
-- byte `2` low3: channel count
-- byte `2` bit3: codec format flag
+*例如，寫入 G.726 取樣時，音軌指令 `61 83`（處理器 `0x109`）只支援單聲道，`adat 81` 則支援單聲道和雙聲道。*
 
-The coded payload follows the selector section.
 
-Subchunks in the selector section use a four-byte ID, BE16 payload length, and payload. The first `adpm` supplies the format. A first `adpm` shorter than three bytes leaves the format unavailable. Other subchunks are skipped after their bounds are checked, including those following `adpm`.
+### `adat` 格式欄位
 
-Types `0x8000`, `0x8002`, and `0x8003` require four coded bits and flag `0` for mono or `1` for stereo. Type `0x8001` ignores the codec format flag. Selector flag `0x04` fixes a resource to route `0` in ordinary playback. Resources with the flag clear follow the live logical-channel route.
+`adat` 的內容依序為格式區段長度（BE16）、格式區段和壓縮音訊。BE16 表示用兩個位元組記錄整數，高位元組在前。
 
-The `0x8000` and `0x8002` format setters preserve the supplied rate in Hz. The cache converter takes a positive rate without a discrete rate list. An `adat` rate is an unsigned byte in kHz. The compact `0x8002` rate is an unsigned BE16 value in Hz.
+格式區段的前兩個位元組分別記錄編碼和旗標，後面可接多個子區塊。每個子區塊的格式為 `識別字 資料長度 資料`。
 
-Live resource controls:
+- 識別字占四個位元組，例如 `adpm`。
+- 資料長度占兩個位元組（BE16），指定後面的資料有幾個位元組。
 
-- `0x7F 00`: start
-- `0x7F 01`: stop matching logical-channel/resource voices
-- `0x7F 80`: sampled logical-channel level
-- `0x7F 81`: sampled logical-channel pan
-- `0x7F 90`: sampled route/config selection
+每個子區塊的標頭和資料都必須完整落在格式區段內。播放器從第一個 `adpm` 讀取取樣格式，資料長度至少為三個位元組。
 
-The first eligible start loads the resource into the backend slot with the same index. A resource start plays the complete decoded cache. Repeated starts allocate independent voices and reuse the slot's decoded cache. Stopping a voice or reaching its end leaves the cache allocated.
+| `adpm` 內的位移 | 用途 |
+| --- | --- |
+| 位元組 0 | 取樣率，單位為 kHz |
+| 位元組 1 | 編碼位深 |
+| 位元組 2 的低 3 位 | 聲道數 |
+| 位元組 2 的位元 3 | `0x8000`、`0x8002` 和 `0x8003` 用 0 表示單聲道，1 表示雙聲道。`0x8001` 忽略這一位。 |
 
-The `adat` resource index and machine-dependent slot number address the same backend slots. A load without release appends bytes to an occupied slot of the same codec type and retains its decoded cache. A type mismatch leaves the slot unchanged. A release stops all voices on the slot and clears the coded and decoded buffers. The resource registration remains in effect after release. A later resource start uses the slot's current contents or produces no voice if the slot is empty.
+*例如，寫入一筆 8 kHz、4 位元的單聲道 G.726 取樣時，`adat` 的內容以 `00 0B 81 00 61 64 70 6D 00 03 08 04 01` 開始。*
 
-A live stop matches the backend slot and logical channel. Appending data updates the slot's route setting for all voices that use the slot.
+| 位元組（十六進位） | 欄位與數值 |
+| --- | --- |
+| `00 0B` | 後面的格式區段占 11 個位元組。 |
+| `81 00` | 編碼為 G.726（`81`），格式區段的旗標為 `00`。 |
+| `61 64 70 6D 00 03` | 子區塊識別字為 `adpm`，資料長度為 3 個位元組。 |
+| `08 04 01` | 取樣率為 8 kHz，位深為 4 位元，聲道數為 1。 |
 
-A successful load or append selects the active decoder for all slots. The first start of a slot requires the active decoder type to match the slot type. A mismatch leaves the slot undecoded and starts no voice. A slot with a decoded cache can start after another codec is selected. Rejected loads and slot release leave the active decoder selection in place.
+一般播放時，若格式區段的旗標包含 `0x04`，取樣固定送往[路由 0](#輸出路由)。若未設定這個旗標，取樣就跟隨所在聲道的路由。
 
-## MFi 4 Direct `adat` Playback
 
-With `vers` `04xx`, `ainf` bit `0x40` set and a nonzero low-6 declaration start the first `adat` in the resource stage. Direct playback uses selectors `0x80`, `0x81`, and `0x82`. The voice starts at tick `0` on slot `0` and logical channel `0` with start level `127`, and plays the complete decoded resource. Track events are inactive in this mode.
+### 取樣率的單位
 
-## Sampled Conversion
+`adat` 和精簡型 AWC2 記錄取樣率時使用不同的單位。以 8 kHz 為例，兩者的寫法如下。
 
-Sampled export renders the sampled playback timeline as PCM. It excludes melody synthesis. PCM-to-MLD conversion writes the rendered stream as one sample.
+| 取樣來源 | 欄位格式 | 單位 | 寫入的數值 | 位元組（十六進位） |
+| --- | --- | --- | ---: | --- |
+| `adat` 的 `adpm` | 無號整數，1 個位元組 | kHz | 8 | `08` |
+| 精簡型 AWC2 | 無號整數，2 個位元組（BE16） | Hz | 8000 | `1F 40` |
 
-The `0200` targets use NEC or Fujitsu load and gate commands, inline `0x8000` ADPCM, or inline G.726. The `0300` targets use cached `0x8000` ADPCM, inline or counted G.726, or compact AWC2. The `0301` targets use cached `0x8000` ADPCM or counted G.726. Machine-command framing limits the byte count of one load.
+解碼 `0x8000` 和 `0x8002` 時，播放器統一將取樣率換算為 Hz。[快取轉換器](#共用-32-khz-快取轉換器)接受任何大於 0 的取樣率。
 
-Stereo machine targets encode two independent mono streams and use separate slots and channel pan values. The supported G.726 and AWC2 stereo machine profiles use 8 or 16 kHz. WAV conversion writes the input file stem as the MLD title.
 
-The `0400` and `0500` targets use an `adat` resource and track start/stop events. The stop event bounds padding from compressed block framing.
+### MFi 4 的格式範例
 
-## MFiAudio `0x8000`
+Singer Song Writer Lite 10（SSW）寫入 `0400` 時，依下表填寫格式區段的旗標和 `adpm` 的第三個位元組（`adpm[2]`）。表中的數值均為十六進位。
 
-Each channel starts with predictor `0` and step `127`. The decoder processes the high nibble before the low nibble in mono. Stereo uses the high nibble for channel 0 and the low nibble for channel 1, with separate state per channel. Every coded byte contributes one stereo frame, including the last byte of an odd-length payload.
+| 編碼 | 格式區段的旗標 | 單聲道 `adpm[2]` | 雙聲道 `adpm[2]` |
+| --- | --- | --- | --- |
+| ADPCM | `00` | `01` | `0A` |
+| G.726 | `00` | `01` | `02` |
+| AWC2 | `03` | `01` | `0A` |
 
-Each code adds or subtracts `(step >> 3)` plus the selected terms `step`, `step >> 1`, and `step >> 2`. The predictor is clamped to signed PCM16. The next step is `(step * factor) >> 8`, clamped to `[127, 24576]`. The factors are `{230,230,230,230,307,409,512,614}`, indexed by the low three code bits.
+表中的旗標 `03` 並非 AWC2 專用。MLD Player 匯出 `adat` 時，各種編碼都寫入 `03`。`00` 和 `03` 都沒有設定 `0x04`，因此一般播放時，取樣都跟隨所在聲道的路由。
 
-Mono yields two source frames per byte. Stereo yields one source frame per byte. Both feed the common MFiAudio PCM16 cache converter.
+雙聲道 G.726 先寫入左聲道的全部壓縮資料，再寫入右聲道的全部壓縮資料。
 
-## MFiAudio `0x8001` G.726
 
-### Packing
+### 音軌播放與共用快取
 
-4-bit codes are stored low nibble first:
+檔頭的 `ainf` 宣告取樣筆數。各筆取樣按 `adat` 的排列順序從 0 開始編號。
+
+- **槽位**存放指定編號的取樣。第一次播放某筆 `adat` 時，播放器將它登錄到同號槽位。
+- **快取**存放解碼後的音訊。多個聲部播放同一筆取樣時，共用同一份快取。
+- [**取樣聲部**](#取樣聲部)負責播放。每個聲部各自記錄播到了哪一幀。
+
+*例如，第一筆 `adat` 是兩秒鐘的鼓聲。音軌在第 0 秒和第 1 秒各播放一次取樣 0，兩次播放共用槽位 0 的快取。*
+
+| 時間 | 第一個聲部 | 第二個聲部 |
+| --- | --- | --- |
+| 第 0～1 秒 | 播放鼓聲的前半段 | 尚未開始 |
+| 第 1～2 秒 | 播放鼓聲的後半段 | 播放鼓聲的前半段 |
+| 第 2～3 秒 | 已經結束 | 播放鼓聲的後半段 |
+
+音軌用下列[取樣與路由指令](mld_canonical_spec.md#取樣與路由控制-7f)控制播放。
+
+| 事件 | 用途 |
+| --- | --- |
+| `7F 00` | 播放指定編號的取樣。 |
+| `7F 01` | 停止取樣聲道和槽號都相符的聲音。 |
+| `7F 80` | 設定取樣聲道的音量。 |
+| `7F 81` | 設定取樣聲道的聲像。 |
+| `7F 90` | 切換取樣或合成器的輸出路由。 |
+
+取樣播完或中途停止後，快取都會保留。下次播放時，聲部可以直接從快取的第一幀開始讀取。
+
+
+### 追加資料與釋放槽位
+
+`adat` 和機種指令共用一組槽位。機種指令向槽位追加資料時，播放器會先比對新舊資料的編碼。
+
+| 新舊資料的編碼 | 處理方式 |
+| --- | --- |
+| 相同 | 將新資料接在原有壓縮資料的末尾。若路由設定改變，使用這個槽位的聲部也會改用新路由。 |
+| 不同 | 略過這次追加，保留原資料和設定。 |
+
+追加時，槽位裡是否已有快取，會影響新資料能否一起解碼。
+
+- 若尚未建立快取，播放器會在首次播放時將新舊資料一起解碼。
+- 若已有快取，播放器就沿用原來的快取。即使重新播放，也不會解碼追加的資料。
+
+釋放槽位時，播放器會停止所有使用該槽位的聲部，清空壓縮資料和快取，但仍記得這筆 `adat` 已經登錄過。
+
+*沿用上例，釋放槽位 0 後，再次播放取樣 0 時，播放器會直接讀取槽位 0，不會重新載入第一筆 `adat`。若槽位仍是空的，這次就聽不到鼓聲。*
+
+
+### 已載入的取樣為什麼會無聲？
+
+若取樣尚未解碼，而播放器已切換到另一種解碼格式，這筆取樣就會無聲。
+
+播放器在載入取樣時儲存壓縮資料，在首次播放時解碼並建立快取。各槽位共用一個解碼器，解碼格式取決於最後一次成功載入或追加的資料。載入失敗或釋放槽位都不會改變這項設定。
+
+*例如，先將 G.726 鼓聲載入槽位 0，再將 AWC2 人聲載入槽位 1。解碼器已切換到 AWC2，槽位 0 的鼓聲還能播放嗎？*
+
+| 載入 AWC2 前，槽位 0 的狀態 | 載入 AWC2 後，播放槽位 0 的結果 |
+| --- | --- |
+| 只有壓縮資料，尚未解碼。 | 目前的解碼格式與 G.726 不符，聽不到鼓聲。 |
+| 已經解碼，快取仍在。 | 直接播放快取中的鼓聲。 |
+
+
+## MFi 4 直接播放 `adat`
+
+MFi 4 可以略過音軌，直接播放第一筆 `adat`。檔頭須同時符合以下兩項條件。
+
+- `vers` 為 `04xx`。
+- `ainf` 第一個位元組的位元 6（`0x40`）為 1，且低 6 位指定的取樣筆數大於 0。
+
+直接播放支援 `0x80`、`0x81` 和 `0x82` 三種編碼。第一筆 `adat` 必須緊接檔頭，其餘 `adat` 依序相連。最後一筆 `adat` 後面只能接 `trac`。
+
+播放器從 tick 0 開始，以音量 127 播完整筆取樣（槽位 0、邏輯聲道 0）。其餘取樣和音軌裡的指令都略過。
+
+
+## 取樣轉換
+
+轉換器的「取樣」頁籤只處理錄音。一般音色和自訂音色演奏的合成旋律都不會匯出。
+
+| 轉換方向 | 輸出方式 |
+| --- | --- |
+| MLD → WAV | 依原曲指定的時間開始和停止播放各筆取樣，套用音量和聲像後，按選定的取樣率寫成 WAV。 |
+| WAV → MLD | 將 WAV 的 PCM 音訊換算成目標取樣率，再依選定的格式編碼。曲名沿用 WAV 檔名（不含副檔名）。 |
+| MLD → MLD | 依原曲指定的時間將各筆取樣混成 PCM，再依目標機型重新編碼。若原檔有曲名，就沿用原曲名。 |
+
+輸出 MLD 時，轉換器依版本和機型選擇寫入方式。
+
+| 目標版本 | 寫入取樣的方式 |
+| --- | --- |
+| `0200` | NEC 和富士通機型先載入取樣，再用 `gate` 指定播放時長。其餘機型可將 `0x8000` ADPCM 或 G.726 取樣直接寫進音軌。 |
+| `0300` | 可寫入支援快取的 `0x8000` ADPCM、內嵌或附長度計數的 G.726、精簡型 AWC2。 |
+| `0301` | 可寫入支援快取的 `0x8000` ADPCM 或附長度計數的 G.726。 |
+| `0400`、`0500` | 將取樣存入 `adat`，由音軌控制播放和停止。若最後一個壓縮區塊需要補齊，音軌會在原錄音的結尾送出停止指令，略過補入的音訊。 |
+
+[機種專用指令](mld_canonical_spec.md#機種專用指令)的前綴、控制欄位和壓縮資料合計最多 65535 個位元組（BE16）。
+
+用機種指令寫入雙聲道音訊時，轉換器將左、右聲道各編成一筆單聲道取樣，分別存入兩個槽位。再用聲像指令將兩筆取樣分配到左右兩側。
+
+支援這種寫法的 G.726 和 AWC2 機型可選用 8 或 16 kHz 的取樣率。
+
+
+## `0x8000` ADPCM
+
+`0x8000` ADPCM 用 4 個位元記錄一次振幅的變化。這 4 個位元合稱一個「碼字」。
+
+解碼器將上一個取樣值當作這次的預測值，再依碼字和步長 `step` 算出振幅要增加或減少多少。
+
+每個聲道各自記錄預測值和步長。預測值從 0 開始，步長從 127 開始。
+
+| 資料格式 | 高 4 位 | 低 4 位 | 每個位元組可解出幾幀 |
+| --- | --- | --- | ---: |
+| 單聲道 | 第一幀的碼字 | 第二幀的碼字 | 2 |
+| 雙聲道 | 聲道 0 的碼字 | 聲道 1 的碼字 | 1 |
+
+### 從碼字算出振幅
+
+先將變化量設為 `step >> 3`，再逐一檢查碼字的低 3 位。每遇到一個 1，就加上對應的數值。
+
+| 碼字中設為 1 的位元 | 加到變化量的值 |
+| --- | --- |
+| 位元 2 | `step` |
+| 位元 1 | `step >> 1` |
+| 位元 0 | `step >> 2` |
+
+位元 3 指定振幅變化的方向。
+
+- 位元 3 為 0 時，將變化量加到預測值上。
+- 位元 3 為 1 時，從預測值減去變化量。
+
+將結果限制在有號 PCM16 的範圍內（−32768～32767），作為這一幀的振幅和下一幀的預測值。
+
+*例如，第一個碼字為 `0x1`，只有位元 0 為 1。初始步長為 127，變化量為 `(127 >> 3) + (127 >> 2) = 15 + 31 = 46`。位元 3 為 0，第一幀的振幅為 `0 + 46 = 46`。*
+
+### 更新步長
+
+解出振幅後，用碼字的低 3 位查出步長係數 `factor`。
+
+| 低 3 位的值 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `factor` | 230 | 230 | 230 | 230 | 307 | 409 | 512 | 614 |
+
+下一個碼字使用的步長為 `(step * factor) >> 8`，結果限制在 127～24576。
+
+*上例中，碼字 `0x1` 對應的係數為 230。算出的步長為 `(127 × 230) >> 8 = 114`，低於下限，下一個碼字仍用 127。*
+
+解碼後的音訊送往[共用快取轉換器](#共用-32-khz-快取轉換器)。
+
+
+## `0x8001` G.726
+
+### 碼字與預測值
+
+G.726 從每個位元組的最低位開始讀取碼字。
+
+**4 位元格式**每個位元組有兩個碼字，先讀低 4 位，再讀高 4 位。
 
 ```text
 code0 = byte & 0x0F
 code1 = (byte >> 4) & 0x0F
 ```
 
-2-bit codes are stored low bits first:
+**2 位元格式**每個位元組有四個碼字，依序讀取位元 0～1、2～3、4～5、6～7。
 
 ```text
 code0 = byte & 0x03
@@ -96,37 +260,48 @@ code2 = (byte >> 4) & 0x03
 code3 = (byte >> 6) & 0x03
 ```
 
-2-bit codec tables:
+G.726 將取樣值與預測值之間的差分成若干級，用碼字記錄。每一級代表多大的振幅變化，由量化尺度決定。
 
-```text
-inverse quantizer = [116, 365, 365, 116]
-scale adaptation  = [-22, 439, 439, -22]
-speed control     = [0, 7, 7, 0]
-sign bit          = bit 1
-```
+2 位元和 4 位元格式都用相同的步驟還原取樣值，並調整下一個碼字的量化尺度。下表列出 2 位元格式用到的三組數值，碼字的位元 1 是符號位。
 
-The predictor/adaptation state machine is shared with the 4-bit family.
+| 碼字 | 反量化 | 尺度調整 | 速度控制 |
+| ---: | ---: | ---: | ---: |
+| 0 | 116 | −22 | 0 |
+| 1 | 365 | 439 | 7 |
+| 2 | 365 | 439 | 7 |
+| 3 | 116 | −22 | 0 |
 
-The quantizer scale mixes the fast scale `yu` with the integer part of the slow scale `yl`. The adaptation weight `al` is `min(ap >> 2, 64)`.
+解碼器用「反量化」欄的數值和目前的量化尺度 `y` 算出差值的大小，再依符號位決定正負。將差值加到預測值上，就得到這次的振幅 `reconstructed`。
+
+另外兩欄用來[調整下一個碼字的量化尺度](../src/audio/MfiG726Decoder.java#L190)。
+
+- 「尺度調整」用來更新快速尺度 `yu`，再用新的 `yu` 更新慢速尺度 `yl`。快速尺度反映最近幾次的振幅變化，慢速尺度反映較長一段時間的變化。
+- 解碼器會分別計算「速度控制」欄數值的短期和長期平均值，兩者的差異會影響調整速度 `ap`。
+
+解碼器依 `ap` 算出快速尺度的權重 `al = min(ap >> 2, 64)`，再按權重混合兩種尺度，得到下一個碼字所用的 `y`。
+
+- `al = 0` 時，只用慢速尺度。
+- `al = 64` 時，只用快速尺度。
+
+下式中的 `truncTowardZero` 表示向零取整，也就是捨去小數部分。
 
 ```text
 slow = yl >> 6
 y    = slow + truncTowardZero((yu - slow) * al / 64)
 ```
 
-Linear PCM export uses:
+至於這次算出的振幅 `reconstructed`，解碼器會依用途分別處理。
 
-```text
-predictor state    = reconstructed
-linear output      = clamp(reconstructed, -8192, 8191)
-PCM16-domain value = linear output << 2
-```
+| 用途 | 計算方式 |
+| --- | --- |
+| 預測下一個取樣值 | 保留完整的 `reconstructed`。 |
+| 輸出 PCM16 | 先將振幅限制在 −8192～8191，再乘以 4，即 `clamp(reconstructed, -8192, 8191) << 2`。 |
 
-### Mono and Stereo
+### 單聲道與雙聲道
 
-Mono contains one compressed stream.
+單聲道的壓縮資料連續存放。雙聲道則分成等長的兩段，先存左聲道，再存右聲道。兩個聲道各自計算預測值。
 
-Stereo contains two contiguous compressed half-streams:
+`compressedLength` 是壓縮資料的總位元組數。下式的範圍包含起點，不包含終點。
 
 ```text
 half  = compressedLength >> 1
@@ -134,17 +309,32 @@ left  = payload[0 .. half)
 right = payload[half .. half + half)
 ```
 
-Each channel starts with independent predictor state. An odd final compressed byte is outside both halves. The output frame count uses the complete payload length before the split.
+雙聲道的壓縮資料若有奇數個位元組，解碼器會略過最後一個位元組，但仍按原來的總長度計算輸出幀數。
 
-### Source-Rate Conversion
+*例如，`compressedLength = 9` 時，左聲道讀取前 4 個位元組，右聲道讀取接下來的 4 個。第 9 個位元組只用來計算輸出長度。*
 
-The sampled working domain is `32000 Hz`, stereo.
+### 轉為 32 kHz
 
-- `8000 Hz` inserts three zeros after each reconstructed source sample and runs three cascaded IIR sections.
-- `16000 Hz` inserts one zero after each reconstructed source sample and runs three cascaded IIR sections.
-- `32000 Hz` bypasses the IIR and uses the reconstructed samples directly as input state.
+| 原始取樣率 | 每讀入一個取樣值後的處理 |
+| --- | --- |
+| 8 kHz | 在取樣值後插入三個 0，將這四個值依序送入三級串聯的 IIR 濾波器。 |
+| 16 kHz | 在取樣值後插入一個 0，將這兩個值依序送入三級串聯的 IIR 濾波器。 |
+| 32 kHz | 直接使用解碼後的取樣值，略過補零和濾波。 |
 
-Each channel starts with zero filter history and zero input state. Each output phase emits the current state before that phase inserts a reconstructed sample or zero and advances the filter. The first output frame is zero at all three rates.
+三種取樣率的音訊最後都轉成 32 kHz 雙聲道。
+
+解碼器每次先輸出目前的值，再讀取下一個取樣值或補入的 0。兩個聲道的初值都為 0，所以第一幀的左右聲道都為 0。
+
+`outputFrames` 表示預留的輸出幀數，按壓縮資料的總長度計算。`writtenFrames` 表示實際寫入的幀數，按每個聲道解出的取樣值個數計算。預留空間若有剩餘，末尾就補 0。
+
+| 變數 | 含義 |
+| --- | --- |
+| `sourceRate` | 原始取樣率（Hz） |
+| `codedBits` | 每個碼字的位元數 |
+| `channels` | 聲道數 |
+| `compressedLength` | 壓縮資料的總位元組數 |
+| `reconstructedSamplesPerChannel` | 每個聲道實際解出的取樣值個數 |
+| `factor` | 轉成 32 kHz 後，每個輸入幀對應的輸出幀數 |
 
 ```text
 factor        = 32000 / sourceRate
@@ -152,11 +342,30 @@ outputFrames  = floor(8 * compressedLength / (codedBits * channels)) * factor
 writtenFrames = min(outputFrames, reconstructedSamplesPerChannel * factor + 1)
 ```
 
-The current phase is emitted before the decoder detects that it has reached the end of the codewords. Any unwritten frames remain zero at the codec output.
+*沿用上例，雙聲道的壓縮資料共 9 個位元組，取樣率為 8 kHz，位深為 4 位元。每個聲道實際讀入 4 個位元組，解出 8 個取樣值。*
 
-Each IIR section uses `y[n] = c0*x[n] + c1*x[n-1] + c2*x[n-2] + c3*y[n-1] + c4*y[n-2]`. Each section feeds the next section in the listed order. The coefficients are IEEE 754 binary64 bit patterns.
+| 計算項目 | 算式 | 結果 |
+| --- | --- | ---: |
+| 每個輸入幀對應的輸出幀數 | `32000 ÷ 8000` | 4 |
+| 預留幀數 | `(8 × 9) ÷ (4 × 2) × 4` | 36 幀 |
+| 實際寫入的幀數（含最先輸出的一幀） | `8 × 4 + 1` | 33 幀 |
+| 末尾補零的幀數 | `36 − 33` | 3 幀 |
 
-| rate | section | `c0` | `c1` | `c2` | `c3` | `c4` |
+最先輸出的一幀也算在 `outputFrames` 之內，因此即使原始取樣率已是 32 kHz，也未必能寫入所有解出的取樣值。
+
+*例如，32 kHz、4 位元的雙聲道取樣有 8 個位元組的壓縮資料，每個聲道可解出 8 個取樣值。解碼器預留 8 幀，第一幀寫入左右聲道的初值 0，剩下的 7 幀只能寫入各聲道的前 7 個取樣值。*
+
+### 8、16 kHz 的濾波係數
+
+三級濾波器依序處理音訊，前一級的輸出就是下一級的輸入。
+
+在每一級中，`x[n]` 是本次輸入，`y[n]` 是本次輸出。計算本次輸出時，會用到本次輸入、前兩次的輸入和前兩次的輸出。
+
+`y[n] = c0*x[n] + c1*x[n-1] + c2*x[n-2] + c3*y[n-1] + c4*y[n-2]`
+
+各級濾波器的係數 `c0`～`c4` 均為 IEEE 754 雙精度浮點數（binary64）。下表以十六進位列出各係數的位元值。
+
+| 取樣率（Hz） | 級數 | `c0` | `c1` | `c2` | `c3` | `c4` |
 |---:|---:|---|---|---|---|---|
 | 8000 | 1 | `0x3fd8000000000000` | `0xbf70000000000000` | `0x3fd8000000000000` | `0x3ff6a40000000000` | `0xbfe6000000000000` |
 | 8000 | 2 | `0x3fa6000000000000` | `0x3fb0c00000000000` | `0x3fa6000000000000` | `0x3ff7080000000000` | `0xbfe1600000000000` |
@@ -165,67 +374,79 @@ Each IIR section uses `y[n] = c0*x[n] + c1*x[n-1] + c2*x[n-2] + c3*y[n-1] + c4*y
 | 16000 | 2 | `0x3fd6bd9018e75793` | `0x3fd284db9c7368ad` | `0x3fd6bd9018e75793` | `0x3fe2d65a14488c61` | `0xbfe2d65a14488c61` |
 | 16000 | 3 | `0x3fe437c5692b3cc5` | `0x3fcd09aed56b0100` | `0x3fe437c5692b3cc5` | `0x3fd8ab14ec204f2b` | `0xbfec0780fdc1615f` |
 
-### Codec Output and Cache
+### 解碼輸出與快取
 
-The emitted value is truncated toward zero and clamped to signed PCM16. The fixed codec level and primary pan each apply a Q12 coefficient of `4095` with separate truncation toward zero. The secondary component has coefficient zero.
+原始取樣率為 8 或 16 kHz 時，解碼器將濾波結果向零取整，再限制在有號 PCM16 的範圍內。原始取樣率為 32 kHz 時，解碼器直接採用解出的 PCM16 值。
+
+接著，解碼器對每個輸入聲道的取樣值套用音量係數 4095，再分別乘以兩個聲像係數 4095 和 0。後者的結果恆為 0，因此只取前者的結果，轉成 24 位元的 `primary24`。
+
+下式用 `q12` 表示每次乘以係數後，將乘積除以 4096，再向零取整。
 
 ```text
 q12(p)    = (p + (p < 0 ? 4095 : 0)) >> 12
 primary24 = q12(q12(pcm16 * 4095) * 4095) << 8
 ```
 
-The wrapper duplicates the mono primary component or interleaves the two stereo primary components. It then sends the 32-kHz stereo output through phase 0 of the common cache FIR. That phase uses tap `3` with coefficient `8192`, contributes four frames of delay, and preserves the frame count.
+解碼器再依輸入聲道數決定左右聲道各用哪個值，按先左後右的順序交錯寫入。
 
-## Machine-Dependent `0x8001`
+- 單聲道輸入時，左右聲道寫入相同的 `primary24`。
+- 雙聲道輸入時，左右聲道各自計算並寫入 `primary24`。
 
-Handlers `0x109` and `0x106` address one of 64 sampled slots.
+寫入[共用快取](#共用-32-khz-快取轉換器)時，音訊已是 32 kHz，濾波器只用[相位 0 的係數](#相位與係數)。這組係數中，索引 3 的值為 8192，其餘都是 0。
 
-Common control header:
+濾波器按從舊到新的順序保留每個聲道最近八幀的取樣值。最新一幀在索引 7，索引 3 就是四幀前的取樣值。因此，寫入快取的音訊會再延後四幀，總幀數不變。
 
-- byte `0`: logical channel high2, slot low6
-- byte `1`: operation high2, format low6
-- byte `2`: control bit0
 
-Format table:
+## 機種 G.726 指令
 
-| format | sample rate | coded bits | channels |
-|---:|---:|---:|---:|
-| `4` | `8000` | `2` | `1` |
-| `5` | `8000` | `4` | `1` |
-| `12` | `16000` | `2` | `1` |
-| `13` | `16000` | `4` | `1` |
-| `20` | `32000` | `2` | `1` |
-| `21` | `32000` | `4` | `1` |
+音軌可用兩種指令將 G.726 取樣載入槽位 0～63，或播放槽位裡的取樣。
 
-Operations:
+| 處理器 | 指令前綴 |
+| --- | --- |
+| `0x109` | `61 83` |
+| `0x106` | `61 84`、`41 84`、`71 84`、`31 84` |
 
-- `0`: load/refresh
-- `1`: load/refresh, then start
-- `2`: start existing slot
-- `3`: no action
+兩種指令在前綴後都有三個控制位元組。下表的位移從前綴後的第一個位元組算起。
 
-Handler `0x109`:
+| 位移 | 內容 |
+| --- | --- |
+| 0 | 高 2 位指定邏輯聲道，低 6 位指定槽號。 |
+| 1 | 高 2 位指定操作編號，低 6 位指定格式編號。 |
+| 2 | 位元 0 指定是否還有下一段，位元 1～7 略過。 |
 
-```text
-control[3]
-coded payload
-```
+位移 1 的格式編號同時指定取樣率和位深。這六種格式都是單聲道。
 
-`durationByteCount` equals coded-payload length.
+| 取樣率 | 2 位元的格式編號 | 4 位元的格式編號 |
+| --- | ---: | ---: |
+| 8 kHz | 4 | 5 |
+| 16 kHz | 12 | 13 |
+| 32 kHz | 20 | 21 |
 
-An ordinary operation `2` starts the decoded cache without a duration limit.
+一次載入完整取樣時，兩種指令都按下表執行。播放時的起音音量為 127。
 
-Handler `0x106`:
+| 操作 | 作用 |
+| --- | --- |
+| 0 | 只載入取樣。 |
+| 1 | 載入後立即播放。 |
+| 2 | 播放槽位裡已有的取樣。 |
+| 3 | 略過這筆指令。 |
 
-```text
-control[3]
-durationByteCount_be32
-coded payload
-```
+### 資料長度與播放時長
 
-The BE32 count controls duration. The complete body remainder after the count is loaded as coded payload.
+`0x109` 和 `0x106` 都會存下完整的壓縮資料。計算播放時長時，兩者取得位元組數 `durationByteCount` 的方式不同。
 
-Duration calculation:
+| 處理器 | 三個控制位元組後的資料 | `durationByteCount` 的來源 |
+| --- | --- | --- |
+| `0x109` | 壓縮音訊 | 壓縮資料的實際位元組數。 |
+| `0x106` | 位元組數（BE32）、壓縮音訊 | 指令中指定的位元組數。 |
+
+*例如，用 `0x106` 載入 1000 個位元組的壓縮音訊，取樣率為 8 kHz，位深為 4 位元。若指令指定的位元組數為 800，槽位仍會存下全部 1000 個位元組，播放時長則按 800 個位元組計算。*
+
+- 每個位元組可解出 `8 ÷ 4 = 2` 個取樣值。
+- 800 個位元組可解出 `800 × 2 = 1600` 個取樣值。
+- 每秒播放 8000 個取樣值，播放時長為 `1600 ÷ 8000 = 0.2` 秒（200 ms）。
+
+下式中的 `codedBits` 是位深，`sampleRate` 是取樣率（Hz）。取樣值的個數 `sampleCount` 按無號 32 位元整數計算，播放時長四捨五入到毫秒。
 
 ```text
 samplesPerByte = 8 / codedBits
@@ -233,75 +454,125 @@ sampleCount    = (durationByteCount * samplesPerByte) mod 2^32
 durationMs     = floor(sampleCount * 1000 / sampleRate + 0.5)
 ```
 
-Start level is `127`. The duration applies to the started voice. The decoded slot cache remains complete.
+載入完成後，若另用操作 2 播放，`0x109` 會播放槽位裡已解碼的整段音訊，`0x106` 則按這次播放指令指定的位元組數計算時長。
 
-### Shared Pending State
+### 分段載入
 
-Cached `0x8000`, `0x109`, `0x106`, and compact `0x400` share per-slot pending state.
+分段寫入取樣時，第一段將位移 2 的位元 0 設為 1，表示「待續」。播放器會將第一段的操作、邏輯聲道和播放時長記在槽位裡。
 
-State fields include:
+操作 2 只播放已有的取樣，不能用來開始分段載入。
 
-- pending flag
-- cached operation
-- cached logical channel
-- cached duration
+後續的 `0x109` 或 `0x106` 指令若指定同一個槽位，就沿用第一段的聲道和時長。追加資料時不累加時長，收齊後也不按資料總長度重新計算。
 
-For `0x109/0x106`:
+後續各段仍以位移 2 的位元 0 表示是否還有下一段。
 
-- pending + control `0`: restore cached operation/channel/duration and clear pending
-- pending + control `1`: force operation `0`, restore cached channel/duration, retain pending
-- no pending + control `1` + incoming operation other than `2`: cache operation/channel/duration, set pending, release the old slot, execute operation `0`
-- ordinary operation `0/1`: release the old slot before load
-- pending operation `0/1`: load without release
+- 位元 0 為 1 時，繼續追加資料，保留待續標記。
+- 位元 0 為 0 時，清除待續標記，恢復第一段指定的操作。
 
-Load without release appends coded bytes when the current slot type is `0x8001`. A different current type returns a type-mismatch result without slot mutation.
+每次成功追加 G.726 資料時，播放器都會更新槽位裡的格式欄位。若在收齊前就已建立快取，重播時仍會[沿用原來的快取](#追加資料與釋放槽位)，聽不到之後追加的部分。
 
-An append updates the encoded bytes and current format fields. An already-created decoded cache remains allocated.
+每個槽位有一份[待續記錄](mld_canonical_spec.md#不同指令共用的待續狀態)，由支援快取的 ADPCM（`0x003`）、G.726（`0x109`、`0x106`）和精簡型 AWC2（`0x400`）共用。
 
-## MFiAudio `0x8002` AWC2
 
-For a payload of `N` bytes, the minimum is `81` bytes for mono and `162` bytes for stereo. The preflight requires `10 * ceil(channelBytes / 40) > 20`, with `channelBytes = N` for mono or `floor(N / 2)` for stereo.
+## `0x8002` AWC2
 
-Mono reads the low nibble before the high nibble. Stereo reads the low nibble into channel 0 and the high nibble into channel 1. Both use the predictor and step update defined for `0x8000`, with independent state per channel.
+AWC2 每個聲道至少需要 81 個位元組的壓縮資料。以 `N` 表示壓縮資料的總位元組數，原解碼器按下表計算每聲道的資料長度 `channelBytes`。
 
-The codec supplies `2 * N` source frames to the cache converter. All mono frames contain decoded samples. Stereo emits `N` decoded frames, including one from an odd final byte, followed by `N` zero frames.
+| 聲道數 | `channelBytes` | `N` 的最小值 |
+| --- | --- | ---: |
+| 單聲道 | `N` | 81 |
+| 雙聲道 | `floor(N / 2)` | 162 |
 
-### Compact `0x8002`
+原解碼器的長度條件為 `10 * ceil(channelBytes / 40) > 20`。每聲道 80 個位元組時，左式等於 20。增加到 81 個位元組時，左式等於 30，符合條件。
 
-Handler `0x400` body:
+AWC2 和 [`0x8000` ADPCM](#0x8000-adpcm) 都按聲道分別解碼。兩者更新預測值和步長的方法相同，讀取高、低 4 位的順序相反。
 
-- byte `0`: slot
-- byte `1` low2: compact state field
-- byte `1` bit7: channel count (`0` mono, `1` stereo)
-- bytes `2..3`: BE16 source sample rate
-- remaining bytes: 4-bit AWC2 payload
+| AWC2 | 低 4 位 | 高 4 位 | 解碼後的幀數（轉換取樣率前） |
+| --- | --- | --- | --- |
+| 單聲道 | 第一幀的碼字 | 第二幀的碼字 | `2 * N` 幀，全部來自解碼結果。 |
+| 雙聲道 | 聲道 0 的碼字 | 聲道 1 的碼字 | `2 * N` 幀，前 `N` 幀來自解碼結果，後 `N` 幀補零。 |
 
-Native duration:
+雙聲道的每個位元組都包含一對左右聲道的碼字。即使 `N` 是奇數，最後一個位元組也能解出完整的一幀。
+
+*例如，雙聲道的壓縮資料有 163 個位元組。解碼器輸出 326 幀，前 163 幀各有一對左右聲道的取樣值，後 163 幀為靜音。*
+
+### 精簡型 AWC2
+
+部分機型用前綴 `11 01 F0 07` 將 AWC2 直接寫入音軌。下表列出處理器 `0x400` 在前綴之後讀取的欄位。
+
+| 前綴後的位移 | 用途 |
+| --- | --- |
+| 位元組 0 | 槽號 |
+| 位元組 1 | 位元 7 指定聲道數（0 為單聲道，1 為雙聲道），低 2 位存入待續記錄。 |
+| 位元組 2～3 | 取樣率（BE16，單位為 Hz） |
+| 其餘位元組 | 4 位元的 AWC2 壓縮資料 |
+
+計算播放時長時，單聲道和雙聲道都按每個位元組兩幀計算（雙聲道的後半段為靜音）。
+
+`codedPayloadLength` 是壓縮資料的位元組數，`sampleRate` 是取樣率（Hz）。播放時長四捨五入到毫秒。
 
 ```text
 durationMs = round((2 * codedPayloadLength) * 1000 / sampleRate)
 ```
 
-Handler `0x400` sets shared pending state, logical channel `0`, and cached duration. It preserves the cached operation.
+`0x400` 載入取樣後，將槽位標為[待續](mld_canonical_spec.md#載入-awc2-後又收到其他指令)。待續記錄的聲道編號設為 0，播放時長按上式計算，操作編號沿用原值。
 
-Handler `0x401` compact controls:
+音軌可用兩組指令控制取樣。下表列出同一項操作在兩組指令中對應的編號（十進位）。
 
-- `3/4`: start cached slot with low7 level
-- `5`: stop matching logical-channel/slot voice
-- `6`: pan control
-- `7`: backend control
+| 操作 | [`0x401` 的操作編號](mld_canonical_spec.md#精簡型槽位控制) | [`0x402` 的子指令編號](mld_canonical_spec.md#31-10-子指令) |
+| --- | --- | --- |
+| 交給 `0x400` 載入取樣 | 無 | 7 |
+| 交給 `0x407` 設定路由 | 無 | 8 |
+| 播放取樣（音量的低 7 位指定起音音量） | 3、4 | 9、15 |
+| 停止聲道和槽號都相符的取樣 | 5 | 10 |
+| 設定取樣聲像 | 6 | 11 |
+| 控制合成聲道的延音踏板 | 7 | 12 |
 
-Handler `0x402` delegates code `7` to `0x400`, code `9/15` to start, code `10` to stop, code `11` to pan, and code `8` to route-state handler `0x407`.
 
-## Common 32-kHz Cache Converter
+## 共用 32 kHz 快取轉換器
 
-`0x8000`, `0x8002`, and `0x8003` promote PCM16 by shifting left 8 bits and use the shared 32-kHz FIR. The FIR uses eight samples per channel, 512 phases, and zero-initialized history. Each filter input is the promoted sample shifted right 6 bits. The coefficient products accumulate in signed 32-bit arithmetic and the result is shifted right 8 bits.
+播放器將各筆取樣轉成 32 kHz 的雙聲道音訊，存入快取供混音器使用。混音器每秒讀取 32000 幀。
 
-The phase accumulator starts at `1`. Each input frame shifts history toward index `0`, stores the newest sample at index `7`, then subtracts `1` from phase. While phase is below `1`, the converter emits using phase index `trunc(phase * 512)`, then adds the double-precision ratio `sourceRate / 32000`. The converter stops after consuming the source and emitting its pending phases.
+*例如，一秒鐘的 8 kHz 錄音有 8000 幀。轉換器每讀入一幀就輸出四幀，總共輸出 32000 幀，播放時間仍是一秒。*
 
-The coefficients below are ordered from oldest to newest history sample.
+### 每幀的取樣值
 
-| phase index | eight coefficients |
+下列四種編碼都使用同一組有限脈衝響應（FIR）濾波係數。送入濾波器前，解碼器會先按編碼處理取樣值。
+
+- `0x8000`、`0x8002` 和 `0x8003` 將 PCM16 取樣值左移 8 位，保留原始取樣率。
+- `0x8001` G.726 先[轉成 32 kHz](#轉為-32-khz)，再[套用音量和聲像](#解碼輸出與快取)，算出 `primary24`。
+
+濾波器為每個聲道保留最近八個取樣值，初值都為 0。其中 `samples[0]` 是最早讀入的取樣值，`samples[7]` 是最新讀入的取樣值。
+
+「相位」指輸出時刻在相鄰兩個輸入幀之間的相對位置。每輸出一幀，濾波器就依相位從 512 組係數中選出一組。
+
+每個聲道各自計算輸出值。
+
+1. 將八個取樣值各自右移 6 位，再乘以對應的係數。
+2. 用有號 32 位元整數將八個乘積相加。
+3. 將總和右移 8 位，得到這個聲道的輸出值。
+
+### 相位與係數
+
+相位 `phase` 的初值為 1。`sourceRate` 指音訊送入 FIR 濾波器時的取樣率（Hz）。
+
+1. 讀入一幀。將舊的取樣值往 `samples[0]` 移一格，將新的取樣值放在 `samples[7]`，再將 `phase` 減 1。
+2. 若 `phase` 小於 1，用 `trunc(phase * 512)` 選出一組係數，輸出一幀。若 `phase` 大於或等於 1，就回到第 1 步。
+3. 每輸出一幀，將 `phase` 加上 `sourceRate / 32000`（雙精度浮點運算），再回到第 2 步。
+
+所有輸入幀都處理完後，快取大小按實際輸出的幀數決定。
+
+*例如，將 12 kHz 轉成 32 kHz 時，每輸出一幀，相位就增加 `12000 ÷ 32000 = 0.375`。讀入前三幀後，總共輸出八幀。*
+
+| 讀入的幀 | 輸出各幀時的相位 | 輸出幀數 |
+| --- | --- | ---: |
+| 第一幀 | 0、0.375、0.75 | 3 |
+| 第二幀 | 0.125、0.5、0.875 | 3 |
+| 第三幀 | 0.25、0.625 | 2 |
+
+4、8、16 和 32 kHz 的音訊合計會用到下列八組係數。
+
+| 相位索引 | 八個係數（按取樣值從舊到新排列） |
 |---:|---|
 | 0 | `0, 0, 0, 8192, 0, 0, 0, 0` |
 | 64 | `-17, 139, -642, 7952, 939, -210, 32, -1` |
@@ -312,93 +583,230 @@ The coefficients below are ordered from oldest to newest history sample.
 | 384 | `-4, 78, -471, 2132, 7260, -987, 207, -22` |
 | 448 | `-1, 32, -210, 939, 7952, -642, 139, -17` |
 
-`4000 Hz` uses all eight rows, `8000 Hz` uses every second row starting at phase 0, `16000 Hz` uses phases 0 and 256, and `32000 Hz` uses phase 0. For phase index `p`, table row `t` supplies history tap `3 - t` at index `p` and tap `4 + t` at index `512 - p`. [Full coefficient table](../src/audio/MfiPcmCache.java#L7)
+| 送入濾波器的取樣率 | 每讀入一幀後依序使用的相位索引 |
+| --- | --- |
+| 4 kHz | 0、64、128、192、256、320、384、448 |
+| 8 kHz | 0、128、256、384 |
+| 16 kHz | 0、256 |
+| 32 kHz | 0 |
 
-The playback cache is sized from the number of frames emitted by the phase accumulator. The legacy allocation `sourceFrames * floor(32000 / sourceRate)` can be smaller than that count.
+[完整係數表](../src/audio/MfiPcmCache.java#L7)將八個係數分成四對，每列存放一對。設相位索引為 `p`，列號為 `t`（0～3）。第 `t` 列的兩個係數分別對應 `samples[3 - t]` 和 `samples[4 + t]`。
 
-## MFiAudio `0x8003`
+| 列號 `t` | 索引 `p` 的係數乘以 | 索引 `512 - p` 的係數乘以 |
+| ---: | --- | --- |
+| 0 | `samples[3]` | `samples[4]` |
+| 1 | `samples[2]` | `samples[5]` |
+| 2 | `samples[1]` | `samples[6]` |
+| 3 | `samples[0]` | `samples[7]` |
 
-The codec accepts `8000`, `11025`, `16000`, `22050`, `32000`, and `44100` Hz. Active `adat` encodes an integer rate in kHz. Its supported cache rates are `8000`, `16000`, and `32000` Hz.
 
-The payload uses blocked IMA ADPCM. A full block occupies `256` bytes per channel at `8000/11025/16000` Hz, `512` at `22050/32000` Hz, and `1024` at `44100` Hz. Each channel header has a signed LE16 predictor, an index in `0..88`, and one unused byte. The starting predictor is emitted as the first frame. Codes are low nibble first. Stereo stores four code bytes for channel 0 followed by four for channel 1 in each group.
+## `0x8003` 分塊 IMA ADPCM
 
-After reading all channel headers, the decoder uses a full block when the remaining byte count exceeds `2 * (blockBytesPerChannel - 4)`. Otherwise it decodes the remainder as the last block. Stereo remainders require complete eight-byte code groups. The output buffer has two source frames per input byte, with PCM zero after the decoded prefix.
+IMA ADPCM 將音訊分成多個區塊。每個區塊都有自己的起始振幅和步長索引，解碼時從區塊標頭讀取這兩個值。
 
-## Sampled Voice Pool
+原生解碼器支援下表中的六種取樣率。`adat` 的 `adpm` 欄位以整數 kHz 記錄取樣率，只能表示其中的 8、16 和 32 kHz。MLD Player 支援這三種取樣率。
 
-The layered MFiAudio backend maintains 16 active sampled voices.
+| 取樣率（Hz） | 每個聲道的區塊大小（含標頭） |
+| --- | --- |
+| 8000、11025、16000 | 256 位元組 |
+| 22050、32000 | 512 位元組 |
+| 44100 | 1024 位元組 |
 
-A start uses the first inactive voice entry. A full pool reuses the active entry with the oldest start serial.
+### 區塊標頭
 
-Repeated starts of the same channel/slot remain independent voices until stop, release, completion, or pool reuse.
+每個聲道的標頭占四個位元組。單聲道區塊的標頭後緊接著壓縮資料。雙聲道區塊則先放聲道 0 和聲道 1 的標頭，再放兩個聲道的壓縮資料。
 
-A negative start duration plays the entire decoded cache. A nonnegative duration limits the voice to `min(decodedFrames, max(1, durationMs * 32))` frames. At `0 ms`, a nonempty cache contributes its first frame because the mixer checks the end position after mixing that frame.
+| 位元組 | 用途 |
+| --- | --- |
+| 0～1 | 起始預測值（有號 16 位元整數，低位元組在前，LE16）。 |
+| 2 | 步長索引（0～88）。 |
+| 3 | 未使用。 |
 
-## Playback Positioning
+每個區塊的第一幀直接使用各聲道的起始預測值。從第二幀起，每個位元組先解低 4 位，再解高 4 位。
 
-Positioning resets the event cursor and replays events strictly before the target. State updates and sample loads can run during replay. Melodic note-on, note-off, and sampled voice starts are suppressed during replay. Events at the target are processed during normal playback.
+雙聲道的壓縮資料每八個位元組為一組。前四個位元組屬於聲道 0，後四個屬於聲道 1，合計可解出八幀。
 
-## Sampled Level and Pan
+### 最後一個區塊
 
-Global sampled controls:
+先從[取樣率對照表](#0x8003-分塊-ima-adpcm)查出每個聲道的完整區塊大小 `blockBytesPerChannel`，再扣除四個位元組的標頭，得到每個聲道的壓縮資料長度 `B`。
 
-- `B0`: sampled resource level
-- `BD`: relative update of the cached `B0` value
-- `B1`: sampled resource pan
+`B = blockBytesPerChannel - 4`
 
-Machine-dependent sampled logical-channel controls update active sampled voices through the same mixer state.
+讀完本區塊的所有聲道標頭後，解碼器會檢查還剩多少資料。單聲道和雙聲道都以 `2 * B` 為分界。
 
-Sampled gain and pan coefficients are unsigned 16-bit values. Each right shift is applied before the next multiplication. [Coefficient tables](../src/audio/MfiAudioMixer.java#L13)
+| 剩餘的位元組數 | 讀取方式 |
+| --- | --- |
+| 超過 `2 * B` | 每個聲道讀取 `B` 個位元組，再讀下一個區塊的標頭。 |
+| 不超過 `2 * B` | 將剩餘資料全部歸入最後一個區塊。雙聲道的剩餘位元組數必須是 8 的倍數。 |
+
+*例如，取樣率為 8 kHz 時，每個聲道的完整區塊占 256 個位元組。扣除標頭，`B = 256 − 4 = 252`。若讀完單聲道標頭後還剩 504 個位元組，解碼器會將這 504 個位元組全部當作壓縮資料，不會在讀完 252 個位元組後再讀一次標頭。*
+
+解碼器按每個輸入位元組兩幀的容量預留空間，依序寫入各區塊解出的幀。若末尾還有空位，就補零。
+
+
+## 取樣聲部
+
+分層式引擎的每個取樣播放模組有 16 個聲部。每次開始播放一筆取樣，模組都會選用第一個空閒的聲部。若 16 個聲部都在播放，就取代最早啟動的聲部。
+
+即使在同一聲道播放同一個槽位的取樣，每次播放也各用一個聲部。新聲部從頭播放，原來的聲部繼續播放，直到取樣播完、收到停止指令、槽位被釋放或聲部被取代。
+
+### 播放時長與幀數
+
+混音器從 32 kHz 快取讀取音訊，每毫秒可播出 32 幀。
+
+音軌用 `7F 00` 播放 `adat` 時，四種編碼（`0x8000`～`0x8003`）的播放時長 `durationMs` 都設為 −1，表示播到快取末尾。機種指令 `0x002` 和 `0x003` 播放 `0x8000` 取樣時也使用 −1。
+
+若指定播放 0 ms，快取中只要有資料，就會播出一幀。這是因為混音器先混入第一幀，再檢查播放時長。
+
+| 指定的播放時長 `durationMs`（毫秒） | 實際播放幀數 |
+| --- | --- |
+| 負值 | 快取的總幀數（播完整筆取樣） |
+| 0 | 1 幀 |
+| 正值 | 每毫秒 32 幀，最多播到快取的最後一幀 |
+
+若快取共有 `decodedFrames` 幀，且 `durationMs` 大於或等於 0，播放幀數按下式計算。
+
+`播放幀數 = min(decodedFrames, max(1, durationMs * 32))`
+
+
+## 跳至指定位置
+
+跳到曲中某個位置時，播放器會從曲首讀到目標位置，依序載入取樣並套用音量等設定。
+
+讀取目標位置之前的事件時，播放器略過旋律音符的起音和關音，也不啟動取樣聲部。從目標位置起，所有事件照常執行。
+
+## 取樣音量與聲像
+
+第 0 軌用 `B0` 直接設定主音量，用 `BD` 增減主音量。兩條指令都會改變[全曲的取樣音量](mld_canonical_spec.md#全曲與時間控制)。
+
+`B1` 設定取樣的聲像，也就是聲音在左、右聲道之間的音量分配。
+
+[機種專用指令](mld_canonical_spec.md#機種取樣音量與聲像)可以單獨調整一個邏輯聲道的音量和聲像。新設定立即生效（該聲道上正在播放的取樣亦然）。
+
+### 音量係數
+
+混音器先按下列四項設定查出各自的音量係數，再依序相乘，算出這個聲部的音量係數 `gain`。
+
+| 音量來源 | 變數 |
+| --- | --- |
+| 取樣本身的音量 | `resourceLevel` |
+| 這次播放的起音音量 | `startLevel` |
+| 所在邏輯聲道的音量 | `channelLevel` |
+| 全曲的取樣音量 | `globalSampledLevel` |
+
+`level` 是[音量表](../src/audio/MfiAudioMixer.java#L13)，每個係數都是無號 16 位元整數。每乘一次，就將乘積右移 16 位。
 
 ```text
 gain = (level[resourceLevel] * level[startLevel]) >> 16
 gain = (gain * level[channelLevel]) >> 16
 gain = (gain * level[globalSampledLevel]) >> 16
-pan  = clamp(resourcePan + channelPan - 64, 0, 127)
+```
 
+### 聲像與左右聲道音量
+
+取樣聲像 `resourcePan` 和聲道聲像 `channelPan` 都以 64 為中央。混音器先將兩個值相加，減去 64，再將結果限制在 0～127。
+
+合併後的聲像 `pan` 小於 64 時偏右，大於 64 時偏左。左、右聲道的係數取自同一張[聲像表](../src/audio/MfiAudioMixer.java#L32)（`panTable`），表中的係數為無號 16 位元整數。
+
+```text
+pan = clamp(resourcePan + channelPan - 64, 0, 127)
 rightCoefficient = panTable[pan]
 leftCoefficient  = pan == 0 ? 0 : panTable[128 - pan]
+```
+
+*例如，取樣聲像為 64，聲道聲像為 48，合併後的聲像為 `64 + 48 − 64 = 48`。右聲道查表時用索引 48，左聲道用索引 `128 − 48 = 80`，聲音偏右。*
+
+混音器分別計算左、右聲道的輸出。`channelCoefficient` 在左聲道取 `leftCoefficient`，在右聲道取 `rightCoefficient`。`cachedSample` 是從快取讀出的對應聲道取樣值。
+
+```text
 channelGain      = (gain * channelCoefficient) >> 16
 channelOutput    = (signed64(cachedSample) * channelGain) >> 15
 ```
 
-Voice contributions accumulate into the selected stereo route with signed 32-bit wrap.
+混音器按路由分別加總各聲部的輸出，左聲道和右聲道各算一次。若總和超出有號 32 位元整數的範圍，就保留低 32 位。
 
-## Routes
 
-The standard backend has eight auxiliary route entries. For both synth and audio, `thrd` applies selectors `0..7` at startup. They select routes `2..9`. Live `0x7F 90` selectors `8..30` leave the route unchanged. Live selector `31` restores route `0`.
+## 輸出路由
 
-A synthesizer voice captures its route at note-on. FT auxiliary voices use route `0`. A track-zero `0xBF` stops the active sampled voices and restores the default channel routes.
+聲音從聲部送到輸出端所經過的路徑稱為「路由」。
 
-Handler `0x407` consumes 16 route bytes. For each lane:
+- 路由 0 分別保留左、右聲道的聲音。
+- 路由 2～9 是標準音源的八條輔助路由。每條路由都將左右聲道混成單聲道，供聲源定位等效果使用。
+
+檔頭的 `thrd` 分別指定合成聲道和取樣聲道的初始路由。播放途中用 `7F 90` 切換路由時，參數的低 5 位指定設定表索引。
+
+| 設定表索引 | 切換後的路由 |
+| --- | --- |
+| 0～7 | 路由 2～9（索引加 2） |
+| 8～30 | 沿用原路由 |
+| 31 | 路由 0 |
+
+### 切換路由的時機
+
+| 聲音來源 | 新路由何時生效 |
+| --- | --- |
+| 合成音符 | 從下一個音符起生效。正在發聲的音符沿用原路由。 |
+| 一般取樣 | 從下一次混音起生效（正在播放的取樣亦然）。 |
+| 格式區段設有 `0x04` 旗標的取樣 | 固定使用路由 0。 |
+| Fuetrek（FT）輔助聲部 | 固定使用路由 0。 |
+
+第 0 軌執行 `FF BF` 時，播放器停止所有正在播放的取樣，將各聲道恢復為預設路由。
+
+### 機種指令的聲部設定
+
+處理器 `0x407` 依序讀取聲部 0～15 的路由設定。每個聲部占一個位元組（`byte`），其中位元 4、5 決定如何更新路由旗標，位元 2、3 指定路由類別。
 
 ```text
 classA = (byte >> 4) & 3
 classB = (byte >> 2) & 3
 ```
 
-- classA `1`: route flag `0`
-- classA `3`: route flag `1`
-- classA `0/2`: retain route flag
-- classB: stored route class
+| `classA` | 路由旗標 |
+| --- | --- |
+| 0、2 | 維持原值 |
+| 1 | 設為 0 |
+| 3 | 設為 1 |
 
-Ordinary sampled slots and resources read the logical-channel route during mixing. A route change applies to voices already playing on that channel. Route `0` retains stereo. Routes `2..9` each have a separate stereo accumulator. Route `1` has no ordinary exported bus.
+全曲移調時，路由旗標為 0 且路由類別 `classB` 為 1 的合成聲部[維持原調](mld_canonical_spec.md#十六聲部路由表)。
 
-Route `0` exports left and right buses shifted left 2 bits. Each route `2..9` exports a mono bus by adding its stereo channels and shifting left 2 bits, with signed 32-bit wrap. The stereo downmix adds buses `2..9` in order to both main channels using the binary32 coefficient `0x3F3504F3`. Intermediate results round to binary32. Each final result is truncated toward zero, shifted right 8 bits, and clamped to `[-32767, 32767]`.
+### 混成立體聲
 
-## 3D Auxiliary Events
+混音器先將同一路由上各聲部的聲音加在一起，再將結果送到對應的「匯流排」。一般立體聲輸出使用十條匯流排，編號從 0 到 9。
 
-`0x7F F0` uses track `0` and a body of at least six bytes.
+| 路由 | 匯流排輸出 |
+| --- | --- |
+| 0 | 左、右聲道分別累加，各自左移 2 位，分別送到匯流排 0 和 1。 |
+| 1 | `7F 90` 無法選取路由 1，混音器在輸出一般立體聲時也會略過它。 |
+| 2～9 | 每條路由各自將左右聲道的總和左移 2 位，送到同號的單聲道匯流排（溢位時保留低 32 位）。 |
 
-First six body bytes:
+輸出一般立體聲時，混音器依序讀取匯流排 2～9 的單聲道訊號，將每一路乘以約 0.7071，再等量加入左、右主聲道。
 
-- byte `0` low5: zero-based 3D source index
-- byte `1`: raw distance
-- byte `2`: angle-A input
-- byte `3`: angle-B input
-- bytes `4..5`: BE16 raw duration
+這個係數以單精度浮點數（binary32）表示，位元值為 `0x3F3504F3`。MLD Player [每次混合四條輔助匯流排](../src/audio/MfiAudioMixer.java#L182)。加總時使用雙精度運算，部分中間結果會捨入至單精度。
 
-Angles:
+最後將左、右聲道的結果分別向零取整，右移 8 位，再限制在 −32767～32767。
+
+
+## 3D 輔助事件
+
+第 0 軌用 `7F F0` 指定要移動的聲源、目標位置和移動時長。位置資料少於六個位元組時，引擎會略過整筆指令。
+
+聲源編號 `sourceIndex` 對應路由 `sourceIndex + 2`。
+
+*例如，音源只提供兩個聲源時，聲源 0 控制路由 2，聲源 1 控制路由 3。其餘聲源編號無效。*
+
+| 位置 | 用途 |
+| --- | --- |
+| 位元組 0 的低 5 位 | 聲源編號 `sourceIndex`，從 0 起算。 |
+| 位元組 1 | 原始距離 `byte1`。 |
+| 位元組 2 | 水平角 A 的原始值 `byte2`。 |
+| 位元組 3 | 仰角 B 的原始值 `byte3`。 |
+| 位元組 4～5 | 移動時長（BE16，單位為 tick）。引擎依執行指令時的速度和時基[換算成毫秒](mld_canonical_spec.md#3d-聲源事件-7f-f0)。 |
+
+### 目標位置
+
+將角度的原始值乘以 3，再減去 384，就得到以度為單位的角度。水平角 A 限制在 −180°～180°，仰角 B 限制在 −90°～90°。
+
+水平角若為負數，再加上 360°（例如 −90° 記為 270°）。
 
 ```text
 angleA0 = clamp(3 * byte2 - 384, -180, 180)
@@ -406,22 +814,42 @@ angleA  = angleA0 < 0 ? angleA0 + 360 : angleA0
 angleB  = clamp(3 * byte3 - 384, -90, 90)
 ```
 
-Distance scaling:
+標準分層式引擎用 `3DDISTANCE` 設定距離倍率 `distanceScale`。預設倍率為 128，此時換算後的距離 `scaledDistance` 等於原始距離 `byte1`。
 
 ```text
 scaledDistance = min(255, truncTowardZero(distanceScale * byte1 / 128))
 ```
 
-The standard layered `3DDISTANCE` default is `128`.
+半徑 `r = scaledDistance * 0.05`。用半徑、水平角 A 和仰角 B 可算出聲源的目標座標。
 
-Duration uses the active event-order tempo/timebase state.
+`(x, y, z) = r × (sin(A) cos(B), sin(B), cos(A) cos(B))`
 
-The 3D callback dispatches when the source index is below the configured source count. Its route is `sourceIndex + 2`.
+### 移動步數
 
-The positional output maps radius `scaledDistance * 0.05` and the two angles to Cartesian coordinates. The target is `r × (sin(A) cos(B), sin(B), cos(A) cos(B))`.
+播放器每 4096 幀更新一次聲源位置。在 32 kHz 下，每個區塊長 128 ms。聲源從收到指令後的下一個區塊開始移動。
 
-The output updates positions every 4096 frames. The move advances on the block after dispatch and uses `truncTowardZero((durationMs * sampleRate) / 4096000) + 1` steps with a signed 32-bit product. A replacement move starts at the prior target. The final step sets the target exactly and clears velocity.
+`durationMs` 指移動時長（毫秒），`sampleRate` 指取樣率（Hz）。播放器將移動時長換算成完整的區塊數，再加 1，得到移動步數。
 
-The PCM renderer uses eight mono auxiliary buses, the default distance scale, and stereo position and distance gains. It clamps attenuation distance to `[0.6, 12.75]`. Other buses use the ordinary downmix. Position moves with a nonpositive step count after integer wrap are omitted. Device Doppler and speaker virtualization are outside the PCM projection.
+`steps = truncTowardZero((durationMs * sampleRate) / 4096000) + 1`
 
-`0x7F F1..FF` consume their BE16-length bodies and perform no runtime action in the five examined families.
+*例如，在 32 kHz 下指定移動 300 ms，這段時間包含兩個完整的區塊。加上 1，聲源共移動三步。*
+
+式中的乘積使用有號 32 位元整數。若乘積溢位，算出的步數小於或等於 0，播放器就略過這次移動。
+
+聲源在最後一步到達目標，速度歸零。途中若收到新的移動指令，下一段的起點是**上一筆指令的目標位置**。
+
+*例如，聲源正從 A 移向 B，半途又收到移往 C 的指令。下一段會從 B 開始，向 C 移動。*
+
+### 聲源定位與音量
+
+MLD Player 有八條單聲道輔助匯流排。混成立體聲時，播放器會依聲源的方向和距離分別計算左、右聲道的音量。未指定位置的聲音則按[一般立體聲](#混成立體聲)的方式混音。
+
+MLD Player 使用預設距離倍率。計算音量衰減時，先將聲源目前的距離限制在 0.6～12.75，再用 0.6 除以這個距離，得到音量係數。距離在 0.6 以內時，係數固定為 1，音量不再隨距離縮短而增加。
+
+PCM 輸出不含裝置端的都卜勒變調和揚聲器虛擬化。
+
+---
+
+*原始逆向筆記由 GPT 5.6 Sol、6 Astra 與 6.2 Sol 整理。*
+
+*現在的逆向筆記由 ChatGPT 6.3 Astra 和 Gemini 整理。*
