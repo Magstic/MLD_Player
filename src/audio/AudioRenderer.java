@@ -10,40 +10,60 @@ import mld.semantic.NativeProgram;
 
 /** Prepares sampled and synthesized voices for the native PCM mixer. */
 public final class AudioRenderer {
-    private enum SynthBackend { NONE, FT, NORMAL }
+    private enum Output { PLAYBACK, EXPORT, SAMPLES_ONLY }
 
-    public boolean hasRenderableAudio(NativeProgram program) {
-        return program != null && SampledVoiceScheduler.supports(program.audio)
-                && (program.audio.hasSampleStarts() || offlineSynthBackend(program) != SynthBackend.NONE);
+    private final RohmPresetBank rohm;
+
+    public AudioRenderer() {
+        rohm = null;
     }
 
-    /** Live playback keeps the MIDI projection for normal-synth replacement notes. */
+    private AudioRenderer(RohmPresetBank rohm) {
+        this.rohm = rohm;
+    }
+
+    /** Select the built-in instruments once. Each playback pass has its own custom tones. */
+    public static AudioRenderer rohm(int set) {
+        return new AudioRenderer(RohmPresetBank.bundled(set));
+    }
+
+    public boolean synthesizesMelody() {
+        return rohm != null;
+    }
+
+    public boolean hasRenderableAudio(NativeProgram program) {
+        return hasAudio(program, Output.EXPORT);
+    }
+
     public boolean hasPlayableAudio(NativeProgram program) {
-        return program != null && SampledVoiceScheduler.supports(program.audio)
-                && (program.audio.hasSampleStarts() || FtSynthRenderer.hasFtSound(program));
+        return hasAudio(program, Output.PLAYBACK);
     }
 
     public boolean hasRenderableSampledAudio(NativeProgram program) {
-        return program != null && SampledVoiceScheduler.supports(program.audio) && program.audio.hasSampleStarts();
+        return hasAudio(program, Output.SAMPLES_ONLY);
+    }
+
+    private boolean hasAudio(NativeProgram program, Output output) {
+        if (program == null || !SampledVoiceScheduler.supports(program.audio)) return false;
+        if (program.audio.hasSampleStarts()) return true;
+        if (output == Output.SAMPLES_ONLY) return false;
+        if (rohm != null) return !program.melody.noteActions.isEmpty();
+        return FtSynthRenderer.hasFtSound(program)
+                || (output == Output.EXPORT && NormalSynthRenderer.hasReplacement(program));
     }
 
     public StereoPcm render(NativeProgram program) {
-        requireVerifiedProgram(program);
-        return prepareNativePlayback(program, offlineSynthBackend(program), false).renderLinear();
+        return prepare(program, Output.EXPORT).renderLinear();
     }
 
-    /** Renders sampled resources at the requested host output rate. */
     public StereoPcm renderSampled(NativeProgram program, int targetRate) {
         if (targetRate <= 0) throw new IllegalArgumentException("targetRate <= 0");
-        requireVerifiedProgram(program);
-        StereoPcm nativePcm = prepareNativePlayback(program, SynthBackend.NONE, false).renderLinear();
+        StereoPcm nativePcm = prepare(program, Output.SAMPLES_ONLY).renderLinear();
         return PcmResampler.resampleStereo(nativePcm, targetRate);
     }
 
     public AudioPlaybackSource preparePlayback(NativeProgram program) {
-        requireVerifiedProgram(program);
-        SynthBackend synth = FtSynthRenderer.hasFtSound(program) ? SynthBackend.FT : SynthBackend.NONE;
-        return prepareNativePlayback(program, synth, true);
+        return prepare(program, Output.PLAYBACK);
     }
 
     /** Estimates linear duration from semantic start/stop actions without decoding sample payloads. */
@@ -107,9 +127,9 @@ public final class AudioRenderer {
         }
     }
 
-
-    private AudioPlaybackSource prepareNativePlayback(
-            NativeProgram program, SynthBackend synth, boolean playback) {
+    private AudioPlaybackSource prepare(NativeProgram program, Output output) {
+        requireVerifiedProgram(program);
+        boolean playback = output == Output.PLAYBACK;
         boolean continuePcm = playback && program.nativeLoop != null;
         MelodyActivity melody = null;
         if (playback && !continuePcm && program.audio.hasSampleStarts() && !program.melody.noteActions.isEmpty()) {
@@ -129,42 +149,44 @@ public final class AudioRenderer {
             }
         }
         List<AudioPlaybackSource.Voice> voices = sampled.freeze();
-        Set<Integer> replacedNoteOrders = new HashSet<Integer>();
-        FtSynthRenderer.Plan ftPlan = null;
-        if (synth == SynthBackend.FT) {
-            if (continuePcm) {
-                FtSynthRenderer probe = FtSynthRenderer.probe();
-                probe.addEvents(program, 0, program.nativeLoop.initialEndRawTick());
-                probe.collectNoteOrders(Long.MAX_VALUE, replacedNoteOrders);
-            } else if (playback) {
-                ftPlan = new FtSynthRenderer.Plan(program, replacedNoteOrders);
-            } else {
-                FtSynthRenderer.render(program, voices, replacedNoteOrders);
-            }
-        } else if (synth == SynthBackend.NORMAL) {
-            NormalSynthRenderer.render(program, voices);
-        }
+        Set<Integer> renderedNotes = new HashSet<Integer>();
+        SynthPass.Loop loop = continuePcm ? prepareLoop(program, renderedNotes) : null;
+        SynthPass.Plan plan = continuePcm ? null : prepareLinear(program, output, voices, renderedNotes);
+        long endMicros = AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick);
+        return new AudioPlaybackSource(endMicros, voices, renderedNotes, spatial.isEmpty() ? null : spatial,
+                continuePcm ? program : null, loop, plan, melody);
+    }
 
-        long semanticEndMicros = AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick);
-        return new AudioPlaybackSource(
-                semanticEndMicros,
-                voices,
-                replacedNoteOrders,
-                spatial.isEmpty() ? null : spatial,
-                continuePcm ? program : null,
-                synth == SynthBackend.FT,
-                ftPlan,
-                melody);
+    private SynthPass.Plan prepareLinear(NativeProgram program, Output output,
+            List<AudioPlaybackSource.Voice> voices, Set<Integer> renderedNotes) {
+        if (output == Output.SAMPLES_ONLY) return null;
+        if (rohm != null) return new NormalSynthRenderer.Plan(program, rohm, false, renderedNotes);
+        if (FtSynthRenderer.hasFtSound(program)) {
+            if (output == Output.PLAYBACK) return new FtSynthRenderer.Plan(program, renderedNotes);
+            FtSynthRenderer.render(program, voices, renderedNotes);
+        } else if (output == Output.EXPORT && NormalSynthRenderer.hasReplacement(program)) {
+            return new NormalSynthRenderer.Plan(program, RohmPresetBank.bundled(0), true, renderedNotes);
+        }
+        return null;
+    }
+
+    private SynthPass.Loop prepareLoop(NativeProgram program, Set<Integer> renderedNotes) {
+        SynthPass.Loop loop;
+        if (rohm != null) {
+            loop = notesOnly -> NormalSynthRenderer.continuing(rohm);
+        } else if (FtSynthRenderer.hasFtSound(program)) {
+            loop = notesOnly -> notesOnly ? FtSynthRenderer.probe() : FtSynthRenderer.continuing();
+        } else {
+            return null;
+        }
+        SynthPass probe = loop.start(true);
+        probe.addEvents(program, 0L, program.nativeLoop.initialEndRawTick());
+        probe.collectNoteOrders(Long.MAX_VALUE, renderedNotes);
+        return loop;
     }
 
     private static void requireVerifiedProgram(NativeProgram program) {
         if (program == null) throw new IllegalArgumentException("program == null");
         SampledVoiceScheduler.requireSupported(program.audio);
     }
-
-    private static SynthBackend offlineSynthBackend(NativeProgram program) {
-        if (FtSynthRenderer.hasFtSound(program)) return SynthBackend.FT;
-        return NormalSynthRenderer.hasReplacement(program) ? SynthBackend.NORMAL : SynthBackend.NONE;
-    }
-
 }

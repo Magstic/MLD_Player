@@ -7,11 +7,12 @@ import java.util.List;
 import mld.semantic.MachineSynthCommand;
 import mld.semantic.MelodyProgram;
 import mld.semantic.NativeProgram;
+import mld.semantic.RohmCommand;
 import mld.semantic.TimingModel;
 
 /** Note and control events in native synth dispatch order. */
 final class SynthEvent {
-    private static final int BLOCK_FRAMES = 128;
+    static final int BLOCK_FRAMES = 128;
     private static final long BLOCK_MICROS = BLOCK_FRAMES * 1000000L / AudioPlaybackSource.NATIVE_SAMPLE_RATE;
 
     final int tick;
@@ -29,7 +30,7 @@ final class SynthEvent {
         this.tick = tick;
         this.order = order;
         this.micros = micros;
-        frame = ft ? ftFrameAt(micros) : normalFrameAt(micros);
+        frame = ft ? blockFrameAt(micros) : normalFrameAt(micros);
         this.machine = machine;
         this.note = note;
         this.control = control;
@@ -39,12 +40,12 @@ final class SynthEvent {
     static List<SynthEvent> timeline(NativeProgram program, boolean ft,
             long startMicros, int lastRawTick) {
         List<SynthEvent> events = new ArrayList<SynthEvent>();
-        if (ft) {
-            for (MachineSynthCommand command : program.melody.machineSynthCommands) {
-                if (command.rawTick <= lastRawTick && command.ftEffect != MachineSynthCommand.FtEffect.NONE) {
-                    events.add(new SynthEvent(microsAt(program, startMicros, command.rawTick),
-                            command.rawTick, command.order, command, null, null, program.timing, true));
-                }
+        for (MachineSynthCommand command : program.melody.machineSynthCommands) {
+            boolean relevant = ft ? command.ftEffect != MachineSynthCommand.FtEffect.NONE
+                    : command.rohm != null && command.rohm.type != RohmCommand.Type.UNVERIFIED;
+            if (relevant && command.rawTick <= lastRawTick) {
+                events.add(new SynthEvent(microsAt(program, startMicros, command.rawTick),
+                        command.rawTick, command.order, command, null, null, program.timing, ft));
             }
         }
         for (MelodyProgram.NoteAction note : program.melody.noteActions) {
@@ -68,7 +69,7 @@ final class SynthEvent {
         return Math.max(0L, micros - 1L) / BLOCK_MICROS * BLOCK_FRAMES;
     }
 
-    static long ftFrameAt(long micros) {
+    static long blockFrameAt(long micros) {
         return micros / BLOCK_MICROS * BLOCK_FRAMES;
     }
 

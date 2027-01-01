@@ -3,10 +3,6 @@ package audio;
 /** A single FT voice in the 32 kHz integer synthesis stage. */
 final class FtSynthVoice {
     static final int BLOCK_FRAMES = 128;
-    private static final int[] PITCH = {
-        271, 287, 304, 322, 341, 362, 383, 406, 430, 456, 483, 512,
-        271, 287, 304, 322, 341, 362, 383, 406, 430, 456, 483
-    };
 
     private FtSynthPatch patch;
     private final Oscillator first;
@@ -186,7 +182,7 @@ final class FtSynthVoice {
             int remainder = semitones % 12;
             int fractionStep = 2 * wave.step * (pitchFraction + 512) / 1024;
             int adjustedStep = (short)((lfoPitch + 512) * fractionStep / 512);
-            step = ((PITCH[11 + remainder] * adjustedStep) >> 7) & ~7;
+            step = ((FtSynthTables.PITCH[11 + remainder] * adjustedStep) >> 7) & ~7;
             if (difference <= 0) {
                 if (octave < 0) step >>= -octave;
             } else {

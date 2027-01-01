@@ -1,8 +1,8 @@
 package audio;
 
-/** Shared lib003 eight-tap PCM16-to-32-kHz cache conversion. */
+/** Eight-tap resampler for the shared 32 kHz PCM16 cache. */
 final class MfiPcmCache {
-    // The first four taps from MFiAudio.dll 0x1000F030, at phases 0..512.
+    // The first four taps at phases 0..512.
     // The remaining four taps mirror these around phase 256.
     private static final short[][] TAPS = {
         {

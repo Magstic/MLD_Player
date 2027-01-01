@@ -9,9 +9,9 @@ import mld.semantic.NativeProgram;
 /** Continues PCM playback across parser cycles whose audio state can change. */
 final class NativePcmLoop {
     private final NativeProgram program;
-    private final boolean playFt;
+    private final SynthPass.Loop loopSynth;
     private SampledVoiceScheduler scheduler;
-    private FtSynthRenderer ftSynth;
+    private SynthPass synth;
     private NativeLoopRuntime runtime;
     private NativeLoopRuntime.Cycle cycle;
     private List<AudioProgram.AudioAction> actions;
@@ -23,18 +23,21 @@ final class NativePcmLoop {
     private long previousWindowStart;
     private long nextCycleMicros;
 
-    NativePcmLoop(NativeProgram program, boolean playFt) {
+    NativePcmLoop(NativeProgram program, SynthPass.Loop loopSynth) {
         this.program = program;
-        this.playFt = playFt;
+        this.loopSynth = loopSynth;
         reset();
     }
 
     synchronized void mix(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
-        if (start < previousWindowStart) reset();
+        if (start < previousWindowStart
+                || (synth != null && !synth.canContinue(start, firstVoiceMicros))) {
+            reset();
+        }
         previousWindowStart = start;
         long scheduleEnd = end;
-        if (playFt) {
-            int block = FtSynthVoice.BLOCK_FRAMES;
+        if (synth != null) {
+            int block = SynthEvent.BLOCK_FRAMES;
             // A synth event at the end of a block must be queued before that block is rendered.
             scheduleEnd = AudioPlaybackSource.safeAdd(end, (block - end % block) % block + 1);
         }
@@ -63,7 +66,7 @@ final class NativePcmLoop {
         melody.discardBefore(AudioPlaybackSource.frameToMicrosCeil(start, AudioPlaybackSource.NATIVE_SAMPLE_RATE));
         buses.balanceSamples(melody, start, 0L, 1);
         scheduler.mix(buses, start, end, firstVoiceMicros);
-        if (ftSynth != null) ftSynth.mix(buses, start, end, firstVoiceMicros);
+        if (synth != null) synth.mix(buses, start, end, firstVoiceMicros);
         if (!spatial.isEmpty()) {
             spatial.discardBefore(start);
             buses.positionAuxiliary(spatial, start, firstVoiceMicros);
@@ -88,9 +91,9 @@ final class NativePcmLoop {
         runtime = null;
         cycle = null;
         actions = program.audio.executionActions;
-        if (playFt) {
-            ftSynth = FtSynthRenderer.continuing();
-            ftSynth.addEvents(program, 0L, program.nativeLoop.initialEndRawTick());
+        if (loopSynth != null) {
+            synth = loopSynth.start(false);
+            synth.addEvents(program, 0L, program.nativeLoop.initialEndRawTick());
         }
         resourceEvents = program.audio.resourceEvents;
         spatial = new Auxiliary3dTimeline();
@@ -113,7 +116,7 @@ final class NativePcmLoop {
         }
         cycle = next;
         actions = cycle.program.audio.executionActions;
-        if (ftSynth != null) ftSynth.addEvents(cycle.program, cycle.transportStartMicros, Integer.MAX_VALUE);
+        if (synth != null) synth.addEvents(cycle.program, cycle.transportStartMicros, Integer.MAX_VALUE);
         resourceEvents = cycle.program.audio.resourceEvents;
         actionIndex = 0;
         resourceEventIndex = 0;

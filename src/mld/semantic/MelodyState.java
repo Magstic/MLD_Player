@@ -85,7 +85,7 @@ final class MelodyState {
         }
         int order = nextOrder++;
         MelodyProgram.ChannelSnapshot channel = snapshot(ch);
-        NativePatchState patch = ch.appliedPatch;
+        MelodyProgram.NativePatchState patch = ch.appliedPatch;
         int keyNumber = nativeNote & 255;
         boolean replace = logical < 16 && (patch.kind == 17 || machinePatchRegistry.contains(
                 MachineSynthCommand.PatchRegistration.key(patch.kind, patch.value, keyNumber)));
@@ -102,6 +102,7 @@ final class MelodyState {
                         rawEnd,
                         order,
                         channel,
+                        patch,
                         sounding,
                         replace ? (logical == 9 ? 35 : keyNumber) : -1,
                         audio.synthRoute(logical)));
@@ -157,7 +158,7 @@ final class MelodyState {
                     ChannelState ch = channels[logical];
                     ch.mode = e.value & 7;
                     ch.percussion = (e.value & 1) != 0;
-                    if (ch.mode == 1) applyNativePatchHelperState(ch);
+                    if (ch.mode == 1) applyPatch(ch);
                     record(e, logical, PATH_PATCH, ch);
                 }
             }
@@ -277,7 +278,7 @@ final class MelodyState {
         if (l < 0) return;
         ChannelState c = channels[l];
         c.program = e.value & 63;
-        applyNativePatchHelperState(c);
+        applyPatch(c);
         record(e, l, PATH_PATCH, c);
     }
 
@@ -286,7 +287,7 @@ final class MelodyState {
         if (l < 0) return;
         ChannelState c = channels[l];
         c.bank = e.value & 63;
-        if (c.mode == 1) applyNativePatchHelperState(c);
+        if (c.patchMode() == 1) applyPatch(c);
         record(e, l, PATH_PATCH, c);
     }
 
@@ -414,7 +415,7 @@ final class MelodyState {
     }
 
     private MelodyProgram.ChannelSnapshot snapshot(ChannelState c) {
-        NativePatchState p = resolveOfficialNativePatchState(c);
+        MelodyProgram.NativePatchState p = resolvePatch(c, c.mode);
         return new MelodyProgram.ChannelSnapshot(
                 c.mode,
                 c.percussion,
@@ -432,30 +433,30 @@ final class MelodyState {
                 p.value);
     }
 
-    private static NativePatchState resolveOfficialNativePatchState(ChannelState c) {
-        int mode = c.mode & 7;
+    private static MelodyProgram.NativePatchState resolvePatch(ChannelState c, int mode) {
         int bank = c.bank & 63;
         int program = c.program & 63;
+        boolean alternate = bank == 4 || bank == 5;
         if (mode == 0) {
-            if (bank == 0) return new NativePatchState(125, 0, program);
-            if (bank == 4 || bank == 5) return new NativePatchState(121, 1, selectorWithOddBankPage(program, bank));
-            if (bank == 0x36) return new NativePatchState(17, 0, program);
-            if (bank < 0x34) return new NativePatchState(121, 0, selectorWithOddBankPage(program, bank));
-            return new NativePatchState(255, 0, 0);
+            if (bank == 0) return new MelodyProgram.NativePatchState(125, 0, program);
+            if (bank == 0x36) return new MelodyProgram.NativePatchState(17, 0, program);
+            if (bank < 0x34) {
+                return new MelodyProgram.NativePatchState(121, alternate ? 1 : 0, selectorWithOddBankPage(program, bank));
+            }
+        } else if (mode == 1) {
+            if (alternate) return new MelodyProgram.NativePatchState(120, 1, 25);
+            if (bank == 0x34) return new MelodyProgram.NativePatchState(20, 0, program);
+            if (bank == 0x36) return new MelodyProgram.NativePatchState(16, 0, program);
+            if (bank < 0x34) {
+                return new MelodyProgram.NativePatchState(120, 0, selectorWithOddBankPage(program, bank));
+            }
         }
-        if (mode == 1) {
-            if (bank == 4 || bank == 5) return new NativePatchState(120, 1, 25);
-            if (bank == 0x34) return new NativePatchState(20, 0, program);
-            if (bank == 0x36) return new NativePatchState(16, 0, program);
-            if (bank < 0x34) return new NativePatchState(120, 0, selectorWithOddBankPage(program, bank));
-            return new NativePatchState(255, 0, 0);
-        }
-        return new NativePatchState(255, 0, 0);
+        return new MelodyProgram.NativePatchState(255, 0, 0);
     }
 
-    private static void applyNativePatchHelperState(ChannelState c) {
+    private static void applyPatch(ChannelState c) {
         c.noteOnSuppressed = c.mode != 0 && c.mode != 1;
-        if (!c.noteOnSuppressed) c.appliedPatch = resolveOfficialNativePatchState(c);
+        if (!c.noteOnSuppressed) c.appliedPatch = resolvePatch(c, c.patchMode());
     }
 
     private static boolean acceptTrackZero7Bit(SystemEvent e) {
@@ -487,7 +488,7 @@ final class MelodyState {
         for (int i = 0; i < s.length; i++) s[i] = new ChannelState();
         // Channel 9 starts in percussion mode.
         s[9].percussion = true;
-        s[9].appliedPatch = new NativePatchState(120, 0, 0);
+        s[9].appliedPatch = new MelodyProgram.NativePatchState(120, 0, 0);
         return s;
     }
 
@@ -521,22 +522,15 @@ final class MelodyState {
         int pitchRange = DEFAULT_PITCH_RANGE;
         int modulation = DEFAULT_MODULATION;
         boolean noteOnSuppressed;
-        NativePatchState appliedPatch = new NativePatchState(125, 0, 0);
+        MelodyProgram.NativePatchState appliedPatch = new MelodyProgram.NativePatchState(125, 0, 0);
+
+        int patchMode() {
+            // Channel 9 starts as percussion before any explicit mode change.
+            return mode == 0 && percussion ? 1 : mode;
+        }
 
         boolean allowsOrdinaryNoteOn() {
             return !noteOnSuppressed;
-        }
-    }
-
-    private static final class NativePatchState {
-        final int kind;
-        final int sub;
-        final int value;
-
-        NativePatchState(int a, int b, int c) {
-            kind = a;
-            sub = b;
-            value = c;
         }
     }
 
@@ -551,12 +545,14 @@ final class MelodyState {
         final int rawEndTick;
         final int order;
         final MelodyProgram.ChannelSnapshot channel;
+        final MelodyProgram.NativePatchState appliedPatch;
         final boolean sounding;
         final int normalReplacementKey;
         final int synthRoute;
 
         ActiveNote(int a, int b, int c, int d, int e, int f, int g, int h, int i,
-                MelodyProgram.ChannelSnapshot j, boolean k, int normalReplacementKey, int synthRoute) {
+                MelodyProgram.ChannelSnapshot j, MelodyProgram.NativePatchState appliedPatch, boolean k,
+                int normalReplacementKey, int synthRoute) {
             sourceTrack = a;
             sourceVoice = b;
             logicalChannel = c;
@@ -567,6 +563,7 @@ final class MelodyState {
             rawEndTick = h;
             order = i;
             channel = j;
+            this.appliedPatch = appliedPatch;
             sounding = k;
             this.normalReplacementKey = normalReplacementKey;
             this.synthRoute = synthRoute;
@@ -574,7 +571,7 @@ final class MelodyState {
 
         ActiveNote refreshGate(int end) {
             return new ActiveNote(sourceTrack, sourceVoice, logicalChannel, nativeNote, pitchOffset,
-                    velocity, rawStartTick, end, order, channel, sounding, normalReplacementKey, synthRoute);
+                    velocity, rawStartTick, end, order, channel, appliedPatch, sounding, normalReplacementKey, synthRoute);
         }
 
         MelodyProgram.NativeNote toNativeNote(int end, int endOrder) {
@@ -594,6 +591,7 @@ final class MelodyState {
                     actionOrder,
                     order,
                     channel,
+                    appliedPatch,
                     nativeNote & 255,
                     normalReplacementKey,
                     synthRoute);

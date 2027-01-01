@@ -73,6 +73,19 @@ public final class MachineDescriptorMatcher {
             rule(62, 0x407, bytes(0x11), bytes(0x01, 0xF2, 0x07))
     };
 
+    /** SSW and observed ROHM prefixes, including records without a playback handler. */
+    public static boolean isRohmRecord(int vendor, int opcode) {
+        if (vendor != 0x21 && vendor != 0x41 && vendor != 0x61 && vendor != 0x71 && vendor != 0x81) return false;
+        switch (opcode) {
+            case 0x90: case 0x91: case 0x92: case 0x93: case 0x94:
+            case 0xA0: case 0xA1: case 0xA3: case 0xA4: case 0xA5: case 0xA7: case 0xAC:
+            case 0xB0: case 0xB1:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public Match match(byte[] payload) {
         if (payload == null) {
             return null;

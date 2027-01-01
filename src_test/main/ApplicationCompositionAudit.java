@@ -16,6 +16,7 @@ import java.util.zip.ZipOutputStream;
 
 import javax.sound.midi.Sequence;
 
+import audio.AudioRenderer;
 import midi.MidiSequenceEncoder;
 import mld.format.MldFormatException;
 import playback.PlaybackContent;
@@ -72,6 +73,26 @@ public final class ApplicationCompositionAudit {
             yes("playback MIDI participant", content.hasMidi());
             eq("playback notes", 1, content.midi.notes.size());
             no("playback PCM participant", content.hasPcm());
+
+            TrackWorkflow rohm = new TrackWorkflow(AudioRenderer.rohm(0));
+            ApplicationTrack nativeTrack = rohm.load(input);
+            yes("native load needs no MIDI plan", nativeTrack.midi == null);
+            yes("native timing without MIDI", nativeTrack.isPlayable() && nativeTrack.durationMillis > 0);
+            PlaybackContent factory = rohm.preparePlayback(nativeTrack);
+            yes("ROHM plays ordinary notes", factory.hasPcm());
+            no("ROHM note is not doubled by MIDI", factory.hasMidi());
+
+            Files.write(input, fixture(new byte[] {
+                    0, -1, (byte)0xBA, 1, 0, -1, (byte)0xE1, 2, 0, -1, (byte)0xE0, 0,
+                    0, 50, 4, 10, -1, (byte)0xDF, 0
+            }));
+            TrackWorkflow.LoadResult loaded = rohm.loadWithEvents(input);
+            ApplicationTrack outside = loaded.track;
+            eq("MIDI export keeps the out-of-range drum", 1, loaded.compilation.getMidiPlan().notes.size());
+            yes("MIDI export leaves native playback independent", outside.midi == null);
+            PlaybackContent unsupported = rohm.preparePlayback(outside);
+            no("key 85 has no ROHM drum", unsupported.audio.rendersNote(outside.program.melody.noteActions.get(0).order));
+            yes("unsupported notes never open MIDI", unsupported.midi == null && !unsupported.hasMidi());
 
             Sequence workflowSequence = new MidiSequenceEncoder().encode(content.midi);
             eq("playlist duration matches MIDI sequence",

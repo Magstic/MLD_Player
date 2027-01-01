@@ -57,9 +57,53 @@ public final class MdNormalizer {
             MachineDescriptorMatcher.SynthRequest synth = match.synthRequest(payload);
             if (synth != null) populateSynthBridge(payload, synth, details);
             family = populateHandlerDetails(match.handlerId, payload, match.bodyOffset, details);
+        } else if (MachineDescriptorMatcher.isRohmRecord(prefix, selector)) {
+            family = rohmEvidence(payload, selector, details);
         }
         return new MdNormalizedEvent(event.trackIndex, event.eventIndex, event.rawTick,
                 prefix, selector, family, match != null, toHex(payload), details);
+    }
+
+    // SSW export parameters identify the source message even when the effect is unknown.
+    private static String rohmEvidence(byte[] payload, int opcode, Map<String, Object> details) {
+        if (payload.length < 3) return "unknown";
+        int value = u8(payload, 2);
+        switch (opcode) {
+            case 0xA0:
+            case 0xA4:
+                if (payload.length != 3 || value > 127) break;
+                details.put(opcode == 0xA0 ? "reverbType" : "chorusModRate", value);
+                return "rohm_ssw_global_parameter";
+            case 0xAC:
+                if (payload.length != 3 || (value != 0 && value != 16)) break;
+                details.put("chorusSendToReverbAtLeast64", value == 16);
+                return "rohm_ssw_global_parameter";
+            case 0xA3:
+            case 0xA7:
+                if (payload.length != 4 || ((value | payload[3]) & 1) != 0) break;
+                details.put("sswSubcommand", opcode == 0xA3 ? 0 : 1);
+                details.put("sswFirstValue", value >>> 1);
+                details.put("sswSecondValue", u8(payload, 3) >>> 1);
+                return "rohm_ssw_parameter_pair";
+            case 0xA1:
+            case 0xA5:
+                if (payload.length != 3 || (value & 0x2F) != 0x20) break;
+                details.put("sswSubcommand", opcode == 0xA1 ? 2 : 3);
+                details.put("sswFirstValueLowBits", value >>> 6);
+                details.put("sswSecondValueAtLeast64", (value & 16) != 0);
+                return "rohm_ssw_parameter_flags";
+            case 0xB0:
+            case 0xB1:
+                // Same four fields as 93 in observed files. No evidence for binding a slot.
+                if (payload.length != 7 || value != 1 || u8(payload, 3) > 1
+                        || ((payload[4] | payload[5] | payload[6]) & 0xC0) != 0) break;
+                details.put("mode", u8(payload, 3));
+                details.put("bank", u8(payload, 4));
+                details.put("program", u8(payload, 5));
+                details.put("keyOffset", u8(payload, 6));
+                return "rohm_patch_fields";
+        }
+        return "unknown";
     }
 
     private static String populateHandlerDetails(

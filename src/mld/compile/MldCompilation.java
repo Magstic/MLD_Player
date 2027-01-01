@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.List;
 
 import midi.MidiPlan;
+import midi.MidiProjector;
 import mld.decode.DecodedTrack;
 import mld.format.MldDocument;
 import mld.semantic.NativeProgram;
@@ -14,21 +15,18 @@ public final class MldCompilation {
     private final MldDocument document;
     private final List<DecodedTrack> decodedTracks;
     private final NativeProgram nativeProgram;
-    private final MidiPlan midiPlan;
+    private MidiPlan midiPlan;
 
     MldCompilation(
             MldDocument document,
             List<DecodedTrack> decodedTracks,
-            NativeProgram nativeProgram,
-            MidiPlan midiPlan) {
+            NativeProgram nativeProgram) {
         if (document == null) throw new IllegalArgumentException("document == null");
         if (decodedTracks == null) throw new IllegalArgumentException("decodedTracks == null");
         if (nativeProgram == null) throw new IllegalArgumentException("nativeProgram == null");
-        if (midiPlan == null) throw new IllegalArgumentException("midiPlan == null");
         this.document = document;
         this.decodedTracks = Collections.unmodifiableList(new ArrayList<DecodedTrack>(decodedTracks));
         this.nativeProgram = nativeProgram;
-        this.midiPlan = midiPlan;
     }
 
     public MldDocument getDocument() {
@@ -43,7 +41,9 @@ public final class MldCompilation {
         return nativeProgram;
     }
 
-    public MidiPlan getMidiPlan() {
+    /** Native playback uses the original events and clock without a host projection. */
+    public synchronized MidiPlan getMidiPlan() {
+        if (midiPlan == null) midiPlan = new MidiProjector().project(nativeProgram);
         return midiPlan;
     }
 }

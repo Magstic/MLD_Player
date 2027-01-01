@@ -22,7 +22,7 @@ import mld.semantic.NativeProgram;
 import mld.semantic.TimingModel;
 
 /** Executes FT tone edits and independent auxiliary lanes on the shared PCM timeline. */
-final class FtSynthRenderer {
+final class FtSynthRenderer implements SynthPass {
     private static final int BLOCK = FtSynthVoice.BLOCK_FRAMES;
     private static final long BLOCK_MICROS = BLOCK * 1000000L / AudioPlaybackSource.NATIVE_SAMPLE_RATE;
     private static final int MAX_VOICES = 96;
@@ -71,7 +71,7 @@ final class FtSynthRenderer {
     }
 
     /** The same events drive the duration scan and each independent playback pass. */
-    static final class Plan {
+    static final class Plan implements SynthPass.Plan {
         private final List<SynthEvent> events;
         private final List<Long> voiceEnds = new ArrayList<Long>();
         private final long endMicros;
@@ -86,11 +86,11 @@ final class FtSynthRenderer {
             endMicros = last;
         }
 
-        long endFrameAt(long shiftMicros) {
-            return SynthEvent.ftFrameAt(AudioPlaybackSource.safeAdd(shiftMicros, endMicros));
+        public long endFrameAt(long shiftMicros) {
+            return SynthEvent.blockFrameAt(AudioPlaybackSource.safeAdd(shiftMicros, endMicros));
         }
 
-        FtSynthRenderer startPass(long shiftMicros) {
+        public FtSynthRenderer startPass(long shiftMicros) {
             FtSynthRenderer pass = new FtSynthRenderer(Mode.PLAYBACK, new ArrayList<AudioPlaybackSource.Voice>(),
                     voiceEnds, shiftMicros);
             pass.events.addAll(events);
@@ -123,23 +123,23 @@ final class FtSynthRenderer {
         renderer.advance(Long.MAX_VALUE, replacedNoteOrders);
     }
 
-    void addEvents(NativeProgram program, long startMicros, int lastRawTick) {
+    public void addEvents(NativeProgram program, long startMicros, int lastRawTick) {
         events.addAll(SynthEvent.timeline(program, true, startMicros, lastRawTick));
     }
 
-    void collectNoteOrders(long end, Set<Integer> orders) {
+    public void collectNoteOrders(long end, Set<Integer> orders) {
         advance(end, orders);
     }
 
-    boolean canContinue(long start, long firstVoiceMicros) {
+    public boolean canContinue(long start, long firstVoiceMicros) {
         return start >= discardBefore && firstVoiceMicros >= skipBeforeMicros;
     }
 
-    void mix(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
+    public void mix(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
         discardBefore = start;
         if (mode == Mode.PLAYBACK) skipBeforeMicros = firstVoiceMicros;
         for (Voice voice : active) voice.discardBefore(start);
-        advance(end - SynthEvent.ftFrameAt(shiftMicros), null);
+        advance(end - SynthEvent.blockFrameAt(shiftMicros), null);
         AudioPlaybackSource.mixFinishedVoices(rendered, buses, start, end, firstVoiceMicros);
         for (Voice voice : active) {
             long first = Math.max(start, voice.frame);
@@ -427,7 +427,7 @@ final class FtSynthRenderer {
             // A clock correction may start inside a held note. Rebuild its filter
             // history, but skip the waveforms of notes that have already ended.
             long end = voiceEnds.get(nextVoice++);
-            voice.endFrame = SynthEvent.ftFrameAt(AudioPlaybackSource.safeAdd(shiftMicros, end));
+            voice.endFrame = SynthEvent.blockFrameAt(AudioPlaybackSource.safeAdd(shiftMicros, end));
         }
         active.add(voice);
         return false;
@@ -668,7 +668,7 @@ final class FtSynthRenderer {
         Voice(long frame, long micros, long shiftMicros, int channel, int key, int velocity, boolean percussion,
                 int tone, Lane lane, FtSynthVoice synth, int route) {
             this.micros = AudioPlaybackSource.safeAdd(micros, shiftMicros);
-            this.frame = shiftMicros == 0L ? frame : SynthEvent.ftFrameAt(this.micros);
+            this.frame = shiftMicros == 0L ? frame : SynthEvent.blockFrameAt(this.micros);
             this.frameOffset = this.frame - frame;
             this.channel = channel;
             this.key = key;

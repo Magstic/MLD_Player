@@ -7,9 +7,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import audio.AudioRenderer;
 import export.ExportMode;
 import export.ExportService;
 import mld.semantic.Diagnostic;
+import mld.semantic.MelodyProgram;
 import mld.semantic.NativeProgram;
 import midi.MidiPlan;
 import normalize.MdNormalizationResult;
@@ -39,26 +41,36 @@ public final class Cli {
     private void run(Arguments arguments) throws Exception {
         Path inputPath = arguments.inputPath.toAbsolutePath().normalize();
         Path outputDir = arguments.outputDir != null ? arguments.outputDir.toAbsolutePath().normalize() : null;
-        TrackWorkflow workflow = new TrackWorkflow();
+        AudioRenderer renderer = arguments.rohmSet == null
+                ? new AudioRenderer() : AudioRenderer.rohm(arguments.rohmSet);
+        TrackWorkflow workflow = new TrackWorkflow(renderer);
         TrackWorkflow.LoadResult loaded = workflow.loadWithEvents(inputPath);
         ApplicationTrack track = loaded.track;
 
+        if (arguments.rohmSet != null && track.isStandardMidi()) {
+            throw new IllegalArgumentException("--rohm requires MLD input.");
+        }
         if (outputDir != null) {
-            ExportService exporter = new ExportService();
+            ExportService exporter = new ExportService(renderer);
             if (track.isStandardMidi()) {
                 ExportService.BatchArtifacts result = exporter.copyOriginals(
                         Collections.singletonMap(inputPath, null), outputDir, ExportService.OUTPUT_DIRECTORY_NAME);
                 if (!result.failures.isEmpty()) throw new IOException(String.join("\n", result.failures));
             } else {
-                exporter.exportPrepared(track.program, track.midi, inputPath, outputDir, ExportMode.AUTO);
+                exporter.exportPrepared(track.program, loaded.compilation.getMidiPlan(),
+                        inputPath, outputDir, ExportMode.AUTO);
             }
         }
 
-        MdNormalizationResult md = track.isStandardMidi() ? null : new MdNormalizer().normalize(loaded.decodedTracks);
+        MdNormalizationResult md = track.isStandardMidi() ? null
+                : new MdNormalizer().normalize(loaded.compilation.getDecodedTracks());
         List<String> combinedWarnings = md == null ? Collections.<String>emptyList()
                 : collectWarnings(track.program, track.midi, md);
         System.out.print(renderSummary(track, md));
 
+        if (arguments.rohmSet != null) {
+            System.out.println("ROHM sound set: " + arguments.rohmSet);
+        }
         play(workflow, track, resolvePlaybackLoopCount(arguments));
 
         if (!combinedWarnings.isEmpty()) {
@@ -66,7 +78,7 @@ public final class Cli {
         }
     }
 
-    static void play(TrackWorkflow workflow, ApplicationTrack track, int loopCount) throws Exception {
+    private static void play(TrackWorkflow workflow, ApplicationTrack track, int loopCount) throws Exception {
         if (workflow == null || track == null) {
             throw new IllegalArgumentException("Playback workflow and track are required.");
         }
@@ -80,6 +92,15 @@ public final class Cli {
         }
 
         PlaybackContent content = workflow.preparePlayback(track);
+        if (workflow.synthesizesMelody()) {
+            int skipped = 0;
+            for (MelodyProgram.NoteAction note : track.program.melody.noteActions) {
+                if (!note.noteOn) continue;
+                if (track.program.nativeLoop != null && note.rawTick > track.program.nativeLoop.initialEndRawTick()) break;
+                if (!content.audio.rendersNote(note.order)) skipped++;
+            }
+            if (skipped > 0) System.out.println("Unsupported notes skipped in the initial pass: " + skipped);
+        }
         new PlaybackSession().play(
                 content,
                 loopCount,
@@ -103,9 +124,15 @@ public final class Cli {
             builder.append("MIDI events: ").append(track.standardMidi.events.size()).append(System.lineSeparator());
             return builder.append(SECTION_DIVIDER).append(System.lineSeparator()).toString();
         }
-        builder.append("Tempo points: ").append(midi.tempoPoints.size()).append(System.lineSeparator());
-        builder.append("Compiled notes: ").append(midi.notes.size()).append(System.lineSeparator());
-        builder.append("Mapped controls: ").append(midi.mappedControls.size()).append(System.lineSeparator());
+        if (midi == null) {
+            builder.append("Tempo points: ").append(program.timing.points.size()).append(System.lineSeparator());
+            builder.append("Native notes: ").append(program.melody.notes.size()).append(System.lineSeparator());
+            builder.append("Native controls: ").append(program.melody.controls.size()).append(System.lineSeparator());
+        } else {
+            builder.append("Tempo points: ").append(midi.tempoPoints.size()).append(System.lineSeparator());
+            builder.append("Compiled notes: ").append(midi.notes.size()).append(System.lineSeparator());
+            builder.append("Mapped controls: ").append(midi.mappedControls.size()).append(System.lineSeparator());
+        }
         builder.append("Unknown events: ").append(md.unknownEvents.size()).append(System.lineSeparator());
         if (program.loop.hasNativeLoops()) {
             builder.append("Native DD loops: ")
@@ -129,7 +156,7 @@ public final class Cli {
     static List<String> collectWarnings(NativeProgram program, MidiPlan midi, MdNormalizationResult md) {
         List<String> combinedWarnings = new ArrayList<String>();
         combinedWarnings.addAll(program.warnings);
-        combinedWarnings.addAll(midi.warnings);
+        if (midi != null) combinedWarnings.addAll(midi.warnings);
         combinedWarnings.addAll(md.warnings);
         for (Diagnostic diagnostic : program.diagnostics) {
             if (diagnostic.severity == Diagnostic.Severity.INFO) {
@@ -155,7 +182,7 @@ public final class Cli {
 
     private static void printUsage() {
         System.out.println("Usage:");
-        System.out.println("  java -jar mld-player.jar <file.mld|file.mid> [--output <dir>] [--loop [<n|infinite>]]");
+        System.out.println("  java -jar mld-player.jar <file.mld|file.mid> [--rohm <0-4>] [--output <dir>] [--loop [<n|infinite>]]");
         System.out.println("Launcher:");
         System.out.println("  java -jar mld-player.jar            open the Swing player");
         System.out.println("  java -jar mld-player.jar --gui      force the Swing player");
@@ -164,6 +191,7 @@ public final class Cli {
         System.out.println("  native finite DD loops execute their encoded repeat counts and continue");
         System.out.println("  native infinite DD loops remain infinite; --loop repeats completed tracks");
         System.out.println("Options:");
+        System.out.println("  --rohm <0-4>           select a ROHM sound set for MLD playback and WAV export");
         System.out.println("  --output <path>        optional parent directory for AUTO export into MFiExport");
         System.out.println("  --loop [<value>]       repeat the completed track; use without a value for infinite");
         System.out.println("  --help                 show this message");
@@ -173,13 +201,16 @@ public final class Cli {
         final Path inputPath;
         final Path outputDir;
         final int loopCount;
+        final Integer rohmSet;
         final boolean loopSpecified;
         final boolean showHelp;
 
-        Arguments(Path inputPath, Path outputDir, int loopCount, boolean loopSpecified, boolean showHelp) {
+        Arguments(Path inputPath, Path outputDir, int loopCount,
+                boolean loopSpecified, boolean showHelp, Integer rohmSet) {
             this.inputPath = inputPath;
             this.outputDir = outputDir;
             this.loopCount = loopCount;
+            this.rohmSet = rohmSet;
             this.loopSpecified = loopSpecified;
             this.showHelp = showHelp;
         }
@@ -188,6 +219,7 @@ public final class Cli {
             Path input = null;
             Path output = null;
             int loopCount = 0;
+            Integer rohmSet = null;
             boolean loopSpecified = false;
             boolean showHelp = false;
 
@@ -199,6 +231,13 @@ public final class Cli {
                 }
                 if ("--output".equals(arg) && i + 1 < args.length) {
                     output = Paths.get(args[++i]);
+                    continue;
+                }
+                if ("--rohm".equals(arg)) {
+                    if (++i >= args.length || !args[i].matches("[0-4]")) {
+                        throw new IllegalArgumentException("--rohm requires a sound set from 0 to 4.");
+                    }
+                    rohmSet = Integer.valueOf(args[i]);
                     continue;
                 }
                 if ("--loop".equals(arg)) {
@@ -220,7 +259,7 @@ public final class Cli {
                 throw new IllegalArgumentException("Unknown or incomplete argument: " + arg);
             }
 
-            return new Arguments(input, output, loopCount, loopSpecified, showHelp);
+            return new Arguments(input, output, loopCount, loopSpecified, showHelp, rohmSet);
         }
 
         private static int parseLoopCount(String value) {

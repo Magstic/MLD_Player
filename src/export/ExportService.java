@@ -39,9 +39,17 @@ public final class ExportService {
     private final MldCompiler compiler = new MldCompiler();
     private final MidiSequenceEncoder midiEncoder = new MidiSequenceEncoder();
     private final MidiPlanSegmenter midiSegmenter = new MidiPlanSegmenter();
-    private final AudioRenderer audioRenderer = new AudioRenderer();
+    private final AudioRenderer audioRenderer;
     private final WavEncoder wavEncoder = new WavEncoder();
     private final SampledMldEncoder sampledMldEncoder = new SampledMldEncoder();
+
+    public ExportService() {
+        this(new AudioRenderer());
+    }
+
+    public ExportService(AudioRenderer audioRenderer) {
+        this.audioRenderer = audioRenderer;
+    }
 
     public ExportArtifacts exportPrepared(
             NativeProgram program,
@@ -213,7 +221,7 @@ public final class ExportService {
         }
 
         boolean splitLoopMidi = writeMidi && midi.hasLoopRange();
-        String wavExtension = hasMidi ? ".sfx.wav" : ".wav";
+        String wavExtension = hasMidi && !audioRenderer.synthesizesMelody() ? ".sfx.wav" : ".wav";
         List<String> extensions = new ArrayList<String>();
         if (writeMidi) {
             extensions.add("");

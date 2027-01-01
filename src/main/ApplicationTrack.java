@@ -28,14 +28,14 @@ final class ApplicationTrack {
     final long durationMillis;
     final boolean renderableAudio;
 
-    ApplicationTrack(Path input, MldCompilation source, long durationMillis, boolean renderableAudio) {
+    ApplicationTrack(Path input, MldCompilation source, MidiPlan midi, long durationMillis, boolean renderableAudio) {
         MldDocument document = source.getDocument();
         TopLevelChunk version = document.firstTopLevelChunk("vers");
         int generation = document.mfiGeneration();
         this.inputPath = input;
         this.trackCount = document.tracks.size();
         this.program = source.getNativeProgram();
-        this.midi = source.getMidiPlan();
+        this.midi = midi;
         this.standardMidi = null;
         this.title = cleanInfoText(document.lastInfoText("titl"));
         this.copyright = cleanInfoText(document.lastInfoText("copy"));

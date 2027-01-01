@@ -1,7 +1,6 @@
 package audio;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -19,35 +18,35 @@ public final class AudioPlaybackSource {
     public static final int NATIVE_SAMPLE_RATE = 32000;
 
     private final List<Voice> voices;
-    private final Set<Integer> replacedNoteOrders;
+    private final Set<Integer> renderedNotes;
     private final long linearFrameCount;
     private final Auxiliary3dTimeline spatial;
     private final NativeProgram continuingProgram;
-    private final boolean playFt;
-    private final FtSynthRenderer.Plan ftPlan;
+    private final SynthPass.Loop loopSynth;
+    private final SynthPass.Plan synthPlan;
     private final MelodyActivity melody;
 
     AudioPlaybackSource(
             long semanticEndMicros,
             List<Voice> voices,
-            Set<Integer> replacedNoteOrders,
+            Set<Integer> renderedNotes,
             Auxiliary3dTimeline spatial,
             NativeProgram continuingProgram,
-            boolean playFt,
-            FtSynthRenderer.Plan ftPlan,
+            SynthPass.Loop loopSynth,
+            SynthPass.Plan synthPlan,
             MelodyActivity melody) {
         this.voices = Collections.unmodifiableList(new ArrayList<Voice>(voices));
-        this.replacedNoteOrders = Collections.unmodifiableSet(new HashSet<Integer>(replacedNoteOrders));
+        this.renderedNotes = Collections.unmodifiableSet(new HashSet<Integer>(renderedNotes));
         this.spatial = spatial;
         this.continuingProgram = continuingProgram;
-        this.playFt = playFt;
-        this.ftPlan = ftPlan;
+        this.loopSynth = loopSynth;
+        this.synthPlan = synthPlan;
         this.melody = melody;
         long end = Math.max(1L, microsToFrameCeil(semanticEndMicros, NATIVE_SAMPLE_RATE));
         for (Voice voice : voices) {
             end = Math.max(end, safeAdd(voice.startFrame, voice.frameCount));
         }
-        this.linearFrameCount = ftPlan == null ? end : Math.max(end, ftPlan.endFrameAt(0L));
+        this.linearFrameCount = synthPlan == null ? end : Math.max(end, synthPlan.endFrameAt(0L));
     }
 
     public int getSampleRate() {
@@ -55,19 +54,20 @@ public final class AudioPlaybackSource {
     }
 
     public boolean rendersNote(int order) {
-        return replacedNoteOrders.contains(order);
+        return renderedNotes.contains(order);
     }
 
     public Function<NativeLoopRuntime.Cycle, IntPredicate> liveSynthNotes() {
-        if (continuingProgram == null || !playFt) return cycle -> order -> false;
-        FtSynthRenderer probe = FtSynthRenderer.probe();
+        if (loopSynth == null) return cycle -> order -> false;
+        SynthPass probe = loopSynth.start(true);
         int initialEnd = continuingProgram.nativeLoop.initialEndRawTick();
         probe.addEvents(continuingProgram, 0, initialEnd);
-        probe.collectNoteOrders(SynthEvent.ftFrameAt(continuingProgram.nativeLoop.initialEndMicros()), new HashSet<Integer>());
+        long endFrame = SynthEvent.blockFrameAt(continuingProgram.nativeLoop.initialEndMicros());
+        probe.collectNoteOrders(endFrame, new HashSet<Integer>());
         return cycle -> {
             Set<Integer> notes = new HashSet<Integer>();
             probe.addEvents(cycle.program, cycle.transportStartMicros, Integer.MAX_VALUE);
-            long nextFrame = SynthEvent.ftFrameAt(cycle.transportEndMicros) + FtSynthVoice.BLOCK_FRAMES;
+            long nextFrame = SynthEvent.blockFrameAt(cycle.transportEndMicros) + SynthEvent.BLOCK_FRAMES;
             probe.collectNoteOrders(nextFrame, notes);
             return notes::contains;
         };
@@ -79,7 +79,7 @@ public final class AudioPlaybackSource {
 
     StereoPcm renderLinear() {
         // Linear export excludes transport repeats and playback-only melody balancing.
-        return new AudioPcmTimeline(voices, 0, 0L, linearFrameCount, spatial, null, ftPlan, null).renderLinear();
+        return new AudioPcmTimeline(voices, 0, 0L, linearFrameCount, spatial, null, synthPlan, null).renderLinear();
     }
 
     public AudioPcmTimeline forTransport(int requestedLoopCount, long wholePassMicros) {
@@ -89,8 +89,8 @@ public final class AudioPlaybackSource {
                 wholePassMicros,
                 linearFrameCount,
                 spatial,
-                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, playFt),
-                ftPlan,
+                continuingProgram == null ? null : new NativePcmLoop(continuingProgram, loopSynth),
+                synthPlan,
                 melody);
     }
 
@@ -156,22 +156,6 @@ public final class AudioPlaybackSource {
         @Override
         void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
             mixSampled(buses, resource, gainSegments, playbackGain, sourceIndex, targetIndex, count);
-        }
-    }
-
-    static final class SynthVoice extends Voice {
-        private final int[] samples;
-        private final int route;
-
-        SynthVoice(long startMicros, long startFrame, int frameAlignment, int[] samples, int sampleCount, int route) {
-            super(startMicros, startFrame, sampleCount / 2, frameAlignment);
-            this.samples = Arrays.copyOf(samples, sampleCount);
-            this.route = route;
-        }
-
-        @Override
-        void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
-            mixSynth(buses, samples, route, sourceIndex, targetIndex, count);
         }
     }
 

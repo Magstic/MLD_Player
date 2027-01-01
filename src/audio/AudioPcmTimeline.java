@@ -17,8 +17,8 @@ public final class AudioPcmTimeline {
     private final long totalFrames;
     private final Auxiliary3dTimeline spatial;
     private final NativePcmLoop continuingPcm;
-    private final FtSynthRenderer.Plan ftPlan;
-    private final Map<Long, FtSynthRenderer> ftPasses;
+    private final SynthPass.Plan synthPlan;
+    private final Map<Long, SynthPass> synthPasses;
     private final MelodyActivity melody;
 
     AudioPcmTimeline(
@@ -28,13 +28,13 @@ public final class AudioPcmTimeline {
             long linearFrameCount,
             Auxiliary3dTimeline spatial,
             NativePcmLoop continuingPcm,
-            FtSynthRenderer.Plan ftPlan,
+            SynthPass.Plan synthPlan,
             MelodyActivity melody) {
         this.totalWholePasses = requestedWholeLoopCount < 0 ? -1 : Math.max(1, requestedWholeLoopCount + 1);
         this.wholePassMicros = Math.max(1L, wholePassMicros);
         this.continuingPcm = continuingPcm;
-        this.ftPlan = ftPlan;
-        this.ftPasses = ftPlan == null ? null : new HashMap<Long, FtSynthRenderer>();
+        this.synthPlan = synthPlan;
+        this.synthPasses = synthPlan == null ? null : new HashMap<Long, SynthPass>();
         this.melody = melody;
         this.spatial = spatial != null && continuingPcm == null && totalWholePasses != 1
                 ? spatial.repeating(this.wholePassMicros, totalWholePasses) : spatial;
@@ -114,23 +114,23 @@ public final class AudioPcmTimeline {
                 mixPass(buses, start, end, AudioPlaybackSource.safeMultiply(pass, wholePassMicros), firstStartMicros);
             }
         }
-        if (ftPlan != null) mixFt(buses, start, end, firstStartMicros);
+        if (synthPlan != null) mixSynth(buses, start, end, firstStartMicros);
         if (spatial != null) buses.positionAuxiliary(spatial, start, firstStartMicros);
         return buses;
     }
 
-    private synchronized void mixFt(MfiAudioMixer.Buses buses, long start, long end, long firstStartMicros) {
+    private synchronized void mixSynth(MfiAudioMixer.Buses buses, long start, long end, long firstStartMicros) {
         // Consecutive passes can share a block while the previous release fades out.
-        long first = passAtOrAfter(start - ftPlan.endFrameAt(0L) - FtSynthVoice.BLOCK_FRAMES + 1);
-        long limit = passLimit(AudioPlaybackSource.safeAdd(end, FtSynthVoice.BLOCK_FRAMES - 1));
-        ftPasses.keySet().removeIf(pass -> pass < first || pass >= limit);
+        long first = passAtOrAfter(start - synthPlan.endFrameAt(0L) - SynthEvent.BLOCK_FRAMES + 1);
+        long limit = passLimit(AudioPlaybackSource.safeAdd(end, SynthEvent.BLOCK_FRAMES - 1));
+        synthPasses.keySet().removeIf(pass -> pass < first || pass >= limit);
         for (long pass = first; pass < limit; pass++) {
             long shift = AudioPlaybackSource.safeMultiply(pass, wholePassMicros);
-            if (start >= ftPlan.endFrameAt(shift) || end <= SynthEvent.ftFrameAt(shift)) continue;
-            FtSynthRenderer renderer = ftPasses.get(pass);
+            if (start >= synthPlan.endFrameAt(shift) || end <= SynthEvent.blockFrameAt(shift)) continue;
+            SynthPass renderer = synthPasses.get(pass);
             if (renderer == null || !renderer.canContinue(start, firstStartMicros)) {
-                renderer = ftPlan.startPass(shift);
-                ftPasses.put(pass, renderer);
+                renderer = synthPlan.startPass(shift);
+                synthPasses.put(pass, renderer);
             }
             renderer.mix(buses, start, end, firstStartMicros);
         }
@@ -181,7 +181,7 @@ public final class AudioPcmTimeline {
         long nominalMicros = AudioPlaybackSource.safeMultiply(wholePassMicros, totalWholePasses);
         long end = Math.max(1L, AudioPlaybackSource.microsToFrameCeil(nominalMicros, getSampleRate()));
         long lastShift = AudioPlaybackSource.safeMultiply(wholePassMicros, totalWholePasses - 1L);
-        if (ftPlan != null) end = Math.max(end, ftPlan.endFrameAt(lastShift));
+        if (synthPlan != null) end = Math.max(end, synthPlan.endFrameAt(lastShift));
         for (AudioPlaybackSource.Voice voice : voices) {
             long lastStart = instanceStartFrame(voice, lastShift);
             end = Math.max(end, AudioPlaybackSource.safeAdd(lastStart, voice.frameCount));

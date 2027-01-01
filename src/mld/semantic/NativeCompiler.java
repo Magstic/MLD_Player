@@ -88,12 +88,10 @@ public final class NativeCompiler {
             MelodyState melody, AudioSemanticState audio) {
         byte[] payload = event.copyPayload();
         MachineDescriptorMatcher.Match match = MACHINE_DESCRIPTORS.match(payload);
-        if (match != null) {
-            MachineSynthCommand command = MachineSynthCommand.decode(event, match, payload);
-            if (command != null) {
-                melody.processMachine(command);
-                return;
-            }
+        MachineSynthCommand command = MachineSynthCommand.decode(event, match, payload);
+        if (command != null) {
+            melody.processMachine(command);
+            return;
         }
         audio.handleMachine(event, match, payload, order);
     }

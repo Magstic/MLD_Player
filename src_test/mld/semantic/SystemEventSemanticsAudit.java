@@ -17,7 +17,7 @@ import mld.decode.DecodedTrack;
 import mld.decode.TrackEvent;
 import midi.MidiPlan;
 
-/** Standalone regression audit for ordinary 0xFF system-event rules established across the supplied MFi5 DLL families. */
+/** Standalone regression audit for ordinary 0xFF system-event rules across MFi playback modes. */
 public final class SystemEventSemanticsAudit {
     public static void main(String[] args) throws Exception {
         auditSystemEnvelopeFraming();

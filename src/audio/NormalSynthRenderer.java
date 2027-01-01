@@ -6,28 +6,86 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 
 import mld.semantic.MelodyProgram;
 import mld.semantic.NativeProgram;
 
-/** Renders normal-synth factory replacements for offline PCM. */
-final class NormalSynthRenderer {
+/** ROHM playback and replacement tones share the same 64 voices. */
+final class NormalSynthRenderer implements SynthPass {
     private static final int BLOCK = NormalSynthVoice.BLOCK_FRAMES;
     private static final int CHANNELS = 16;
     private static final int DRUM_CHANNEL = 9;
     private static final int MAX_VOICES = 64;
 
-    private final List<AudioPlaybackSource.Voice> rendered;
+    private final RohmToneBank tones;
+    private final boolean replacementsOnly;
+    private final long releaseFrame;
+    private final long shiftMicros;
+    private final List<Voice> block = new ArrayList<Voice>();
     private final Deque<SynthEvent> events = new ArrayDeque<SynthEvent>();
     private final List<Voice> active = new ArrayList<Voice>();
     private final Lane[] lanes = new Lane[CHANNELS];
     private int masterVolume;
     private int masterPan;
     private long frame;
+    private long lastBlock = -1;
+    private long soundEnd;
 
-    private NormalSynthRenderer(List<AudioPlaybackSource.Voice> rendered) {
-        this.rendered = rendered;
+    private NormalSynthRenderer(RohmPresetBank bank, boolean replacementsOnly,
+            long releaseFrame, long shiftMicros) {
+        tones = new RohmToneBank(bank);
+        this.replacementsOnly = replacementsOnly;
+        this.releaseFrame = releaseFrame;
+        this.shiftMicros = shiftMicros;
         resetControls();
+    }
+
+    static final class Plan implements SynthPass.Plan {
+        private final RohmPresetBank bank;
+        private final boolean replacementsOnly;
+        private final List<SynthEvent> events;
+        private final long frames;
+        private final long releaseFrame;
+
+        Plan(NativeProgram program, RohmPresetBank bank, boolean replacementsOnly, Set<Integer> orders) {
+            this.bank = bank;
+            this.replacementsOnly = replacementsOnly;
+            releaseFrame = SynthEvent.blockFrameAt(
+                    AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick));
+            events = SynthEvent.timeline(program, false, 0L, Integer.MAX_VALUE);
+            NormalSynthRenderer scan = startPass(0L);
+            scan.advance(null, 0L, Long.MAX_VALUE, 0L, replacementsOnly ? null : orders);
+            frames = scan.soundEnd;
+        }
+
+        public long endFrameAt(long shiftMicros) {
+            return AudioPlaybackSource.safeAdd(SynthEvent.blockFrameAt(shiftMicros), frames);
+        }
+
+        public NormalSynthRenderer startPass(long shiftMicros) {
+            NormalSynthRenderer pass = new NormalSynthRenderer(bank, replacementsOnly, releaseFrame, shiftMicros);
+            pass.events.addAll(events);
+            return pass;
+        }
+    }
+
+    static NormalSynthRenderer continuing(RohmPresetBank bank) {
+        return new NormalSynthRenderer(bank, false, Long.MAX_VALUE, 0L);
+    }
+
+    public void addEvents(NativeProgram program, long micros, int lastTick) {
+        events.addAll(SynthEvent.timeline(program, false, micros, lastTick));
+    }
+
+    public void collectNoteOrders(long endFrame, Set<Integer> orders) {
+        while (!events.isEmpty() && events.getFirst().frame < endFrame) {
+            SynthEvent event = events.removeFirst();
+            if (event.machine != null) tones.apply(event.machine.rohm);
+            if (event.note != null && event.note.noteOn && tones.select(event.note) != null) {
+                orders.add(event.note.order);
+            }
+        }
     }
 
     static boolean hasReplacement(NativeProgram program) {
@@ -37,32 +95,57 @@ final class NormalSynthRenderer {
         return false;
     }
 
-    static void render(NativeProgram program, List<AudioPlaybackSource.Voice> voices) {
-        NormalSynthRenderer renderer = new NormalSynthRenderer(voices);
-        renderer.events.addAll(SynthEvent.timeline(program, false, 0L, Integer.MAX_VALUE));
-        renderer.renderAll();
+    public boolean canContinue(long start, long firstVoiceMicros) {
+        return start >= SynthEvent.blockFrameAt(shiftMicros) + lastBlock;
     }
 
-    private void renderAll() {
-        while (!events.isEmpty() || !active.isEmpty()) {
+    public void mix(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
+        long shift = SynthEvent.blockFrameAt(shiftMicros);
+        advance(buses, start - shift, end - shift, firstVoiceMicros, null);
+    }
+
+    private void advance(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros,
+            Set<Integer> orders) {
+        if (buses != null && lastBlock >= 0) mixBlock(buses, start, end, firstVoiceMicros);
+        while (frame < end && (!events.isEmpty() || !active.isEmpty())) {
             if (active.isEmpty()) frame = Math.max(frame, events.getFirst().frame);
+            if (frame >= end) break;
+            block.clear();
             while (!events.isEmpty() && events.getFirst().frame <= frame) {
                 SynthEvent event = events.removeFirst();
-                if (event.note != null) note(event, frame);
+                if (event.machine != null) {
+                    if (!replacementsOnly) tones.apply(event.machine.rohm);
+                } else if (event.note != null) note(event, buses != null, orders);
                 else control(event.control);
             }
+            block.addAll(active);
             for (Iterator<Voice> iterator = active.iterator(); iterator.hasNext();) {
                 Voice voice = iterator.next();
-                if (!voice.renderBlock()) {
-                    rendered.add(voice.freeze());
-                    iterator.remove();
-                }
+                if (!voice.renderBlock(buses != null)) iterator.remove();
+                // Sustain can remain down when the linear program ends.
+                else if (frame >= releaseFrame && events.isEmpty() && !voice.released) voice.release(false);
             }
+            lastBlock = frame;
             frame += BLOCK;
+            if (!block.isEmpty()) soundEnd = frame;
+            if (buses != null) mixBlock(buses, start, end, firstVoiceMicros);
         }
     }
 
-    private void note(SynthEvent event, long frame) {
+    // A transport read can end in the middle of a block, even after a voice stopped.
+    private void mixBlock(MfiAudioMixer.Buses buses, long start, long end, long firstVoiceMicros) {
+        long first = Math.max(start, lastBlock);
+        long limit = Math.min(end, lastBlock + BLOCK);
+        if (first >= limit) return;
+        for (Voice voice : block) {
+            if (AudioPlaybackSource.safeAdd(voice.micros, shiftMicros) >= firstVoiceMicros) {
+                AudioPlaybackSource.mixSynth(buses, voice.buffer, voice.route, (int)(first - lastBlock),
+                        (int)(first - start), (int)(limit - first));
+            }
+        }
+    }
+
+    private void note(SynthEvent event, boolean rendering, Set<Integer> orders) {
         MelodyProgram.NoteAction note = event.note;
         int channel = note.logicalChannel;
         if (channel < 0 || channel >= CHANNELS) return;
@@ -76,23 +159,29 @@ final class NormalSynthRenderer {
             }
             return;
         }
-        int key = note.normalReplacementKey;
-        if (key < 0) return;
-        if (channel == DRUM_CHANNEL) {
-            for (NormalSynthVoice.Region region : Presets.DRUM) {
-                startVoice(event, frame, lane, region, key);
-            }
-        } else if (key >= 9) {
-            for (NormalSynthVoice.Region region : Presets.PIANO) {
-                if (key <= region.highestKey) {
-                    startVoice(event, frame, lane, region, key);
-                    break;
-                }
+        if (replacementsOnly && note.normalReplacementKey < 0) return;
+        RohmToneBank.Tone tone = tones.select(note);
+        if (tone == null) return;
+        if (orders != null) orders.add(note.order);
+        if (tone.drum) stopDrums(tone.key);
+        startVoice(event, lane, tone, tone.first, rendering);
+        if (tone.second != null) startVoice(event, lane, tone, tone.second, rendering);
+    }
+
+    // Stop related keys across all drum channels before starting either layer.
+    private void stopDrums(int key) {
+        int first = NormalSynthData.DRUM_CUT[key * 2];
+        int second = NormalSynthData.DRUM_CUT[key * 2 + 1];
+        for (Voice voice : active) {
+            if (voice.drum && (voice.key == first || voice.key == second
+                    || (voice.key == key && NormalSynthData.DRUM_RETRIGGER[key] != 0))) {
+                voice.release(true);
             }
         }
     }
 
-    private void startVoice(SynthEvent event, long frame, Lane lane, NormalSynthVoice.Region region, int key) {
+    private void startVoice(SynthEvent event, Lane lane, RohmToneBank.Tone tone,
+            NormalSynthVoice.Region region, boolean rendering) {
         if (active.size() == MAX_VOICES) {
             Voice quietest = active.get(MAX_VOICES - 1);
             for (int i = MAX_VOICES - 2; i >= 0; i--) {
@@ -101,15 +190,15 @@ final class NormalSynthRenderer {
             }
             active.remove(quietest);
             quietest.release(true);
-            quietest.renderBlock();
-            rendered.add(quietest.freeze());
+            quietest.renderBlock(rendering);
+            block.add(quietest);
         }
         MelodyProgram.NoteAction note = event.note;
         int level = level(lane, note.velocity);
-        int pan = pan(lane);
-        NormalSynthVoice synth = new NormalSynthVoice(region, key, lane.tuning, lane.modulation,
+        int pan = pan(lane, tone.drum, tone.key);
+        NormalSynthVoice synth = new NormalSynthVoice(region, tone.key, lane.tuning, lane.modulation,
                 side(level, 64 - pan), side(level, 64 + pan));
-        active.add(new Voice(event, frame, key, synth));
+        active.add(new Voice(event, tone, synth));
     }
 
     private void control(MelodyProgram.NativeControl control) {
@@ -177,7 +266,7 @@ final class NormalSynthRenderer {
 
     private void updateGain(Voice voice, Lane lane) {
         int level = level(lane, voice.velocity);
-        int pan = pan(lane);
+        int pan = pan(lane, voice.drum, voice.key);
         voice.synth.gain(side(level, 64 - pan), side(level, 64 + pan));
     }
 
@@ -191,8 +280,9 @@ final class NormalSynthRenderer {
         return NormalSynthVoice.q15(result, gain[127]);
     }
 
-    private int pan(Lane lane) {
-        return Math.max(-64, Math.min(63, masterPan + lane.pan));
+    private int pan(Lane lane, boolean drum, int key) {
+        int offset = drum && key >= 35 && key <= 81 ? NormalSynthData.DRUM_PAN[key - 35] - 64 : 0;
+        return Math.max(-64, Math.min(63, masterPan + lane.pan + offset));
     }
 
     private static int side(int level, int pan) {
@@ -213,29 +303,23 @@ final class NormalSynthRenderer {
         boolean sustain;
     }
 
-    private static final class Presets {
-        static final NormalSynthVoice.Region[] PIANO = NormalSynthData.piano();
-        static final NormalSynthVoice.Region[] DRUM = NormalSynthData.bassDrum();
-    }
-
     private static final class Voice {
-        final long frame;
         final long micros;
         final int channel;
         final int key;
+        final boolean drum;
         final int velocity;
         final int route;
         final NormalSynthVoice synth;
         boolean held;
         boolean released;
-        private int[] buffer = new int[BLOCK * 2];
-        private int length;
+        private int[] buffer;
 
-        Voice(SynthEvent event, long frame, int key, NormalSynthVoice synth) {
-            this.frame = frame;
+        Voice(SynthEvent event, RohmToneBank.Tone tone, NormalSynthVoice synth) {
             micros = event.micros;
             channel = event.note.logicalChannel;
-            this.key = key;
+            key = tone.key;
+            drum = tone.drum;
             velocity = event.note.velocity;
             route = event.note.synthRoute;
             this.synth = synth;
@@ -251,16 +335,12 @@ final class NormalSynthRenderer {
             return synth.priority() + (channel == 0 || channel == DRUM_CHANNEL ? 8192 : 0);
         }
 
-        boolean renderBlock() {
-            int size = length + BLOCK * 2;
-            if (size > buffer.length) buffer = Arrays.copyOf(buffer, Math.max(size, buffer.length * 2));
-            boolean sounding = synth.renderBlock(buffer, length);
-            length = size;
-            return sounding;
-        }
-
-        AudioPlaybackSource.Voice freeze() {
-            return new AudioPlaybackSource.SynthVoice(micros, frame, BLOCK, buffer, length, route);
+        boolean renderBlock(boolean rendering) {
+            if (rendering) {
+                if (buffer == null) buffer = new int[BLOCK * 2];
+                else Arrays.fill(buffer, 0);
+            }
+            return synth.renderBlock(buffer, 0);
         }
     }
 }

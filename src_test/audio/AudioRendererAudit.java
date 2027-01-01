@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.IntPredicate;
 import java.util.zip.CRC32;
 
 import mld.compile.MldCompiler;
@@ -24,10 +25,12 @@ import mld.format.MldDocument;
 import mld.format.TopLevelChunk;
 import mld.semantic.AudioProgram;
 import mld.semantic.Diagnostic;
+import mld.semantic.MachineSynthCommand;
 import mld.semantic.MelodyProgram;
 import mld.semantic.NativeCompiler;
 import mld.semantic.NativeLoopRuntime;
 import mld.semantic.NativeProgram;
+import mld.semantic.RohmCommand;
 import mld.semantic.SemanticTestSupport;
 
 /** Deterministic codec, mixer, and sampled playback regressions. */
@@ -52,6 +55,9 @@ public final class AudioRendererAudit {
         auditCrossCodecFirstDecode();
         auditFtSynthesis();
         auditNormalSynthReplacement();
+        auditRohmFactory();
+        auditRohmControls();
+        auditRohmTones();
         auditMfi4DirectAdatPlayback();
         auditActiveAdatTwoBitMatrix();
         auditActiveAdatResourceStop();
@@ -299,6 +305,293 @@ public final class AudioRendererAudit {
                 16384, 0x77F7760BL);
     }
 
+    private static void auditRohmFactory() throws IOException {
+        // Compare 40 stereo blocks with the reference synthesizer, releasing the note at block 28.
+        long[] drum = {0xDD34507FL, 0x44F0A5FAL, 0x5E4706E8L, 0xDD34507FL, 0xBD552CD5L};
+        for (int set = 0; set < drum.length; set++) {
+            RohmPresetBank bank = RohmPresetBank.bundled(set);
+            assertRohmVoice(bank.lookup(120, 0, 36, 0), 36, drum[set]);
+            if (set == 0) {
+                assertRohmVoice(bank.lookup(121, 108, 120, 1), 120, 0xA3E9862CL);
+                assertRohmVoice(bank.lookup(121, 3, 120, 1), 120, 0xAFBCCA83L);
+                if (bank.lookup(120, 0, 34, 0) != null || bank.lookup(121, 0, 8, 0) != null
+                        || bank.lookup(121, 0, 44, 0) == bank.lookup(121, 0, 45, 0)) {
+                    fail("ROHM tone boundaries", "invalid drum key or piano split");
+                }
+            }
+        }
+
+        MldCompiler compiler = new MldCompiler();
+        AudioRenderer renderer = AudioRenderer.rohm(0);
+        assertRohmDrumBank(renderer, 52, 0, 66, 0xC65DAF3BL);
+        assertRohmDrumBank(renderer, 52, 0, 67, 0x339E2665L);
+        assertRohmDrumBank(renderer, 54, 0, 46, 0x54794585L);
+        assertRohmDrumBank(renderer, 54, 9, 46, 0xC04E4588L);
+
+        NativeProgram program = compiler.compile(trackFile(new byte[] {
+                0, (byte)0xFF, (byte)0xE1, 2, 0, 15, 8,
+                10, (byte)0xFF, (byte)0xE0, 3, 0, 19, 23,
+                6, (byte)0xFF, (byte)0xEA, 28, 40, (byte)0xFF, (byte)0xDF, 0
+        })).getNativeProgram();
+        eq("melodic E1 waits for E0", 125, program.melody.noteActions.get(0).appliedPatch.kind);
+        eq("E0 applies the pending bank", 121, program.melody.noteActions.get(2).appliedPatch.kind);
+        StereoPcm linear = renderer.render(program);
+        assertSignalInRange("ROHM ordinary melody", linear, 0, 2048);
+        AudioPlaybackSource source = renderer.preparePlayback(program);
+        AudioPcmTimeline live = source.forTransport(0, source.getLinearDurationMicros());
+        eqLong("ROHM live length", linear.getFrameCount(), live.getTotalFrames());
+        for (int start = 0; start < linear.getFrameCount(); start += 509) {
+            byte[] chunk = live.renderFrames(start, 509);
+            for (int i = 0; i < chunk.length; i += 2) {
+                short sample = (short)((chunk[i] & 255) | (chunk[i + 1] << 8));
+                eq("ROHM streamed samples", linear.sampleAt(start * 2 + i / 2), sample);
+            }
+        }
+        if (!Arrays.equals(live.renderFrames(1, 512, 1L), new byte[2048])
+                || Arrays.equals(live.renderFrames(1, 512), new byte[2048])) {
+            fail("ROHM seek", "incorrect note ownership after backward seek");
+        }
+
+        NativeProgram loop = compile(Arrays.<TrackEvent>asList(
+                system(0, 0, 0xDD, 0), new NoteEvent(0, 1, 1, 1, 15, 0, 15, 3, 63, 0, 0),
+                system(2, 9, 0xDD, 1)), 9);
+        AudioPlaybackSource looping = AudioRenderer.rohm(1).preparePlayback(loop);
+        NativeLoopRuntime.Cycle cycle = loop.nativeLoop.openRuntime().nextCycle();
+        if (!looping.liveSynthNotes().apply(cycle).test(cycle.program.melody.noteActions.get(0).order)) {
+            fail("ROHM loop", "cycle note was not claimed");
+        }
+        AudioPcmTimeline timeline = looping.forTransport(0, looping.getLinearDurationMicros());
+        int count = (int)timeline.frameAtMicros(cycle.transportEndMicros);
+        byte[] whole = timeline.renderFrames(0, count);
+        int boundary = (int)timeline.frameAtMicros(cycle.transportStartMicros);
+        if (Arrays.equals(Arrays.copyOfRange(whole, boundary * 4, whole.length), new byte[whole.length - boundary * 4])) {
+            fail("ROHM loop", "silent second pass");
+        }
+        for (int i = 0; i < count; i += 97) {
+            int end = Math.min(count, i + 97);
+            if (!Arrays.equals(Arrays.copyOfRange(whole, i * 4, end * 4), timeline.renderFrames(i, end - i))) {
+                fail("ROHM loop split block", Integer.toString(i));
+            }
+        }
+    }
+
+    private static void assertRohmDrumBank(AudioRenderer renderer, int bank, int channel, int key,
+            long expected) throws IOException {
+        NativeProgram program = new MldCompiler().compile(trackFile(new byte[] {
+                0, -1, (byte)0xE5, (byte)channel, 0, -1, (byte)0xBA, (byte)(channel * 8 + 1),
+                0, -1, (byte)0xE1, (byte)bank, 0, -1, (byte)0xE0, 5, 0, (byte)(key - 35), 6,
+                2, -1, (byte)0xE3, 42, 2, -1, (byte)0xE2, 47, 20, -1, (byte)0xDF, 0
+        })).getNativeProgram();
+        assertSynthPcmPrefix("ROHM bank " + bank + " channel " + channel + " key " + key,
+                renderer.render(program), 2048, expected);
+    }
+
+    private static void auditRohmControls() throws IOException {
+        // Reference PCM16 from 64 stereo blocks per set, shifted right by six bits.
+        long[] piano = {0x1A52BF96L, 0x72613C3FL, 0xF45268F6L, 0x72613C3FL, 0x72613C3FL};
+        long[] hats = {0xBD099F12L, 0x798C2262L, 0x2BEDCDA6L, 0xBD099F12L, 0xBD099F12L};
+        NativeProgram melody = rohmControls(false);
+        NativeProgram drums = rohmControls(true);
+        for (int set = 0; set < piano.length; set++) {
+            AudioRenderer renderer = AudioRenderer.rohm(set);
+            assertSynthPcmPrefix("ROHM held piano " + set, renderer.render(melody), 8192, piano[set]);
+            assertSynthPcmPrefix("ROHM hi-hat pan and choke " + set, renderer.render(drums), 8192, hats[set]);
+        }
+    }
+
+    private static NativeProgram rohmControls(boolean drums) throws IOException {
+        ByteArrayOutputStream track = new ByteArrayOutputStream();
+        track.write(new byte[] {
+                0, -1, (byte)0xBA, (byte)(drums ? 1 : 0), 0, -1, (byte)0xE1, 2, 0, -1, (byte)0xE0, 0,
+                0, (byte)(drums ? 11 : 15), 18,
+                2, -1, (byte)0xE3, 42, 2, -1, (byte)0xE2, 47,
+                2, -1, (byte)0xB0, 85, 2, -1, (byte)0xB1, 53
+        });
+        if (drums) track.write(new byte[] {2, 7, 8}); // Closed hi-hat (42) cuts off open hi-hat (46).
+        else track.write(new byte[] {2, -1, (byte)0xE9, 32});
+        track.write(new byte[] {
+                2, -1, (byte)0xEA, 60, 2, -1, (byte)0xE7, 5, 0, -1, (byte)0xE4, 48,
+                2, -1, -1, 0, 4, 0x31, 0x10, 12, 127, 4, -1, -1, 0, 4, 0x31, 0x10, 12, 0,
+                20, -1, (byte)0xDF, 0
+        });
+        return new MldCompiler().compile(trackFile(track.toByteArray())).getNativeProgram();
+    }
+
+    private static void auditRohmTones() throws IOException {
+        // Signed triangle, at byte offset 4. Reference output uses sound set 0.
+        int[] wave = {0x41, 0x90, 0, 4, 0, 18, 0, 30, 60, 90, 120, 90, 60, 30,
+                0, -30, -60, -90, -120, -90, -60, -30, 0, 30};
+        int[] descriptor = {0x41, 0x91, 0, 10, 0x80, 1, 0, 0, 0, 16, 0x34, 0x62, 0, 0x9C};
+        int[] tone = {0x41, 0x92, 0, 32, 255, 0xC8, 60, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0,
+                128, 128, 128, 128, 127, 0, 0, 0, 128, 128, 128, 128, 0, 0, 40, 0, 127, 127, 0};
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream track = new DataOutputStream(bytes);
+        int[] preset = tone.clone();
+        preset[2] = 7 * 32;
+        preset[5] = 0;
+        synthMachineEvent(track, preset);
+        synthMachineEvent(track, 0x41, 0x94, 1);
+        synthMachineEvent(track, wave);
+        synthMachineEvent(track, descriptor);
+        synthMachineEvent(track, tone);
+        synthMachineEvent(track, 0x41, 0x93, 7, 0, 2, 4, 0);
+        synthMachineEvent(track, 0x41, 0x94, 0);
+        synthMachineEvent(track, 0x41, 0x93, 8, 0, 2, 3, 0);
+        track.write(new byte[] {
+                0, (byte)0xFF, (byte)0xE1, 2, 0, (byte)0xFF, (byte)0xE0, 3, 0, 15, 8,
+                10, (byte)0xFF, (byte)0xE0, 4, 0, 15, 8,
+                10, (byte)0xFF, (byte)0xE1, 54, 0, (byte)0xFF, (byte)0xE0, 8, 0, 15, 8});
+        synthMachineEvent(track, 0x41, 0x93, 8, 1, 4, 0, 3);
+        track.write(new byte[] {
+                10, (byte)0xFF, (byte)0xE1, 2, 0, (byte)0xFF, (byte)0xE0, 3, 0, 15, 8,
+                10, (byte)0xFF, (byte)0xE5, 9, 0, (byte)0xFF, (byte)0xE1, 4,
+                0, (byte)0xFF, (byte)0xE0, 0, 0, 3, 8, 20, (byte)0xFF, (byte)0xDF, 0});
+        MldCompiler compiler = new MldCompiler();
+        NativeProgram program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
+        RohmPresetBank factory = RohmPresetBank.bundled(0);
+        RohmToneBank bank = new RohmToneBank(factory);
+        List<RohmToneBank.Tone> selected = new ArrayList<RohmToneBank.Tone>();
+        for (SynthEvent event : SynthEvent.timeline(program, false, 0, Integer.MAX_VALUE)) {
+            if (event.machine != null) bank.apply(event.machine.rohm);
+            if (event.note != null && event.note.noteOn) selected.add(bank.select(event.note));
+        }
+        eq("ROHM selection count", 5, selected.size());
+        assertRohmVoice(selected.get(0).first, 60, 0x5E3CF70EL);
+        assertRohmVoice(selected.get(1).first, 60, 0xD3D0F722L);
+        if (selected.get(0).second != null || selected.get(2).first != selected.get(0).first
+                || selected.get(3).first != factory.lookup(121, 3, 60, 0)) {
+            fail("ROHM groups", "direct slot, layer or reassignment mismatch");
+        }
+        eq("ROHM default percussion channel", 120, program.melody.noteActions.get(8).appliedPatch.kind);
+        eq("ROHM drum kit", 25, program.melody.noteActions.get(8).appliedPatch.value);
+        eq("ROHM drum key", 38, selected.get(4).key);
+        assertRohmVoice(selected.get(4).first, 38, 0xA967D22CL);
+
+        AudioRenderer renderer = AudioRenderer.rohm(0);
+        StereoPcm pcm = renderer.render(program);
+        AudioPlaybackSource source = renderer.preparePlayback(program);
+        AudioPcmTimeline live = source.forTransport(0, source.getLinearDurationMicros());
+        byte[] start = live.renderFrames(0, 512);
+        assertSignalInRange("ROHM waveform", pcm, 0, 512);
+        for (int i = 0; i < start.length; i += 2) {
+            eq("ROHM live PCM", pcm.sampleAt(i / 2), (short)((start[i] & 255) | (start[i + 1] << 8)));
+        }
+
+        // Type 4 accepts nonzero factory indices. Wave 90 differs between sets 3 and 4.
+        bytes.reset();
+        preset[5] = 90;
+        synthMachineEvent(track, preset);
+        track.write(new byte[] {0, -1, (byte)0xE1, 54, 0, -1, (byte)0xE0, 7, 0, 15, 4, 8, -1, (byte)0xDF, 0});
+        program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
+        long[] wave90 = {0x7CFA6C9AL, 0xA57CFBEAL, 0xC6D879CBL, 0x7CFA6C9AL, 0x034114B7L};
+        for (int set = 0; set < wave90.length; set++) {
+            bank = new RohmToneBank(RohmPresetBank.bundled(set));
+            bank.apply(program.melody.machineSynthCommands.get(0).rohm);
+            assertRohmVoice(bank.select(program.melody.noteActions.get(0)).first, 60, wave90[set]);
+        }
+
+        // Tone 8 reads descriptor 0. Replacing that descriptor must invalidate the cached region.
+        bytes.reset();
+        synthMachineEvent(track, wave);
+        synthMachineEvent(track, descriptor);
+        synthMachineEvent(track, 0x41, 0x94, 1);
+        tone[5] = 0xC0;
+        synthMachineEvent(track, tone);
+        track.write(new byte[] {0, -1, (byte)0xE1, 54, 0, -1, (byte)0xE0, 8, 0, 15, 4});
+        synthMachineEvent(track, 0x41, 0x94, 0);
+        descriptor[7] = 16;
+        synthMachineEvent(track, descriptor);
+        track.write(new byte[] {8, 15, 4, 10, -1, (byte)0xDF, 0});
+        program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
+        bank = new RohmToneBank(factory);
+        for (SynthEvent event : SynthEvent.timeline(program, false, 0, Integer.MAX_VALUE)) {
+            if (event.machine != null) bank.apply(event.machine.rohm);
+            if (event.note != null && event.note.noteOn) {
+                assertRohmVoice(bank.select(event.note).first, 60, event.tick == 0 ? 0x5E3CF70EL : 0x0B4172A6L);
+            }
+        }
+
+        // No 93. Bank 54 reads the slot directly. The second note lacks the interpolation sample.
+        for (int vendor : new int[] {0x21, 0x41, 0x61, 0x71, 0x81}) {
+            bytes.reset();
+            wave[0] = descriptor[0] = tone[0] = vendor;
+            tone[5] = 0xC0;
+            descriptor[7] = 16;
+            synthMachineEvent(track, wave);
+            synthMachineEvent(track, descriptor);
+            synthMachineEvent(track, tone);
+            track.write(new byte[] {0, (byte)0xFF, (byte)0xE1, 54, 0, (byte)0xFF, (byte)0xE0, 0, 0, 15, 4});
+            descriptor[9] = 18;
+            synthMachineEvent(track, descriptor);
+            descriptor[9] = 16;
+            track.write(new byte[] {8, 15, 4, 10, (byte)0xFF, (byte)0xDF, 0});
+            program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
+            bank = new RohmToneBank(factory);
+            for (SynthEvent event : SynthEvent.timeline(program, false, 0, Integer.MAX_VALUE)) {
+                if (event.machine != null) bank.apply(event.machine.rohm);
+                if (event.note == null || !event.note.noteOn) continue;
+                RohmToneBank.Tone result = bank.select(event.note);
+                if (event.tick == 0) assertRohmVoice(result.first, 60, 0x0B4172A6L);
+                else if (result != null) fail("ROHM incomplete waveform", "read beyond uploaded data");
+            }
+        }
+
+        // The loop repeats without uploading the filter/envelopes or the incomplete second slot.
+        bytes.reset();
+        wave[0] = descriptor[0] = 0x41;
+        descriptor[7] = 0;
+        synthMachineEvent(track, wave);
+        synthMachineEvent(track, descriptor);
+        synthMachineEvent(track, 0x41, 0x92, 0, 32, 255, 0xC0, 59, -12, 3, 45, 26, 9, 10, 5, 3, 10, 9,
+                128, 132, 128, 146, 85, 12, 62, 51, 128, 126, 128, 162, 5, 100, 40, 0, 107, 127, 49);
+        tone[0] = 0x41;
+        tone[2] = 32;
+        tone[5] = 0xC1;
+        synthMachineEvent(track, tone);
+        track.write(new byte[] {0, (byte)0xFF, (byte)0xE1, 54, 1, (byte)0xFF, (byte)0xDD, 0,
+                1, (byte)0xFF, (byte)0xE0, 0, 0, 15, 4, 5, (byte)0xFF, (byte)0xE0, 1,
+                0, 15, 4, 5, (byte)0xFF, (byte)0xDD, 1,
+                0, (byte)0xFF, (byte)0xDF, 0});
+        program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
+        bank = new RohmToneBank(factory);
+        for (MachineSynthCommand command : program.melody.machineSynthCommands) bank.apply(command.rohm);
+        assertRohmVoice(bank.select(program.melody.noteActions.get(0)).first, 60, 0xF6D926CBL);
+        NativeLoopRuntime.Cycle cycle = program.nativeLoop.openRuntime().nextCycle();
+        source = renderer.preparePlayback(program);
+        IntPredicate claimed = source.liveSynthNotes().apply(cycle);
+        if (!claimed.test(cycle.program.melody.noteActions.get(0).order)
+                || claimed.test(cycle.program.melody.noteActions.get(2).order)) {
+            fail("ROHM loop", "incorrect note ownership after the loop restarted");
+        }
+
+        bytes.reset();
+        synthMachineEvent(track, 0x41, 0xB0, 1, 0, 2, 6, 0);
+        synthMachineEvent(track, 0x41, 0x90, 0x1F, 0xFC, 0, 5, 1, 2, 3, 4, 5);
+        synthMachineEvent(track, 0x41, 0x91, 0, 10);
+        track.write(new byte[] {0, (byte)0xFF, (byte)0xDF, 0});
+        program = compiler.compile(trackFile(bytes.toByteArray())).getNativeProgram();
+        eq("ROHM preserved commands", 3, program.melody.machineSynthCommands.size());
+        for (MachineSynthCommand command : program.melody.machineSynthCommands) {
+            if (command.rohm.type != RohmCommand.Type.UNVERIFIED) fail("ROHM evidence", "executed invalid data");
+        }
+        eq("ROHM ignored commands", 0, SynthEvent.timeline(program, false, 0, Integer.MAX_VALUE).size());
+    }
+
+    private static void assertRohmVoice(NormalSynthVoice.Region region, int key, long expected) {
+        NormalSynthVoice voice = new NormalSynthVoice(region, key, 0, 13, 4111, 5277);
+        CRC32 crc = new CRC32();
+        boolean active = true;
+        for (int block = 0; block < 40; block++) {
+            int[] samples = new int[256];
+            if (block == 28) voice.release(false);
+            if (active) active = voice.renderBlock(samples, 0);
+            for (int sample : samples) {
+                for (int shift = 0; shift < 32; shift += 8) crc.update(sample >>> shift);
+            }
+        }
+        eqLong("ROHM native stereo bus", expected, crc.getValue());
+    }
+
     private static void synthMachineEvent(DataOutputStream track, int... payload) throws IOException {
         track.write(new byte[] {0, (byte)0xFF, (byte)0xFF});
         track.writeShort(payload.length);
@@ -418,7 +711,7 @@ public final class AudioRendererAudit {
 
     private static void auditAdpcmVectors() {
         byte[] adpcm = {0x71, (byte)0x8F, (byte)0xED, (byte)0xC3, 1, 0x23, 0x27, (byte)0xAB};
-        // Hashes from the lib003 codec and cache instructions, with allocation stubbed.
+        // Reference values cover decoding and conversion to the shared PCM cache.
         eq("0x8000 mono cache", 0x61762AF7,
                 nativeCacheHash(Mfi8000Decoder.decode(adpcm, 8000, 4, 1), 1));
         eq("0x8000 stereo cache", 0x5534D47A,
@@ -1465,8 +1758,8 @@ public final class AudioRendererAudit {
         buses.add(0, 0, samples[0], samples[1]);
         for (int route = 2; route <= 9; route++) buses.add(0, route, samples[route], 0);
         int pcm = buses.pcmFrame(0);
-        eq("lib003 ten-bus downmix left", 1407, (short)pcm);
-        eq("lib003 ten-bus downmix right", -468, (short)(pcm >>> 16));
+        eq("ten-bus downmix left", 1407, (short)pcm);
+        eq("ten-bus downmix right", -468, (short)(pcm >>> 16));
 
         byte[] encoded = repeatedEncoded(1024);
         List<TrackEvent> events = new ArrayList<TrackEvent>();
@@ -2058,8 +2351,12 @@ public final class AudioRendererAudit {
 
     private static void auditFractionalLoopFramePhase() {
         long passMicros = 78740L;
-        AudioPlaybackSource.Voice impulse = new AudioPlaybackSource.SynthVoice(
-                0L, 0L, 1, new int[] {6400, 6400}, 2, 0);
+        AudioPlaybackSource.Voice impulse = new AudioPlaybackSource.Voice(0L, 0L, 1, 1) {
+            @Override
+            void mix(MfiAudioMixer.Buses buses, int sourceIndex, int targetIndex, int count) {
+                buses.add(targetIndex, 0, 6400, 6400);
+            }
+        };
         AudioPcmTimeline timeline = new AudioPcmTimeline(
                 Collections.singletonList(impulse),
                 -1,

@@ -1,13 +1,8 @@
 package audio;
 
 /**
- * Integer gain and pan stage reconstructed from the official DoJa SDK
- * MFiAudio.dll.
- *
- * The lookup tables below are ported verbatim from the verified MldEngine copy
- * reconstructed from the SDK DLL. Volume controls are not linear: each 0..127 value is mapped through the official
- * squared gain table, then the four stages are multiplied with a >>16 after
- * every stage. Pan uses the DLL's 128-entry equal-power table.
+ * Each of the four volume stages applies a squared gain and shifts the product
+ * right by 16 bits. Pan uses a 128-entry equal-power table.
  */
 public final class MfiAudioMixer {
     private static final int[] GAIN = {

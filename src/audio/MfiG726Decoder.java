@@ -18,7 +18,7 @@ public final class MfiG726Decoder {
                 7, 3, 1, 1, 1, 0, 0, 0
             });
 
-    /* MFiAudio.dll 2-bit G.726 tables. W values are signed 12-bit 0xFEA/0x1B7. */
+    /* 2-bit G.726 tables. W values are signed 12-bit 0xFEA/0x1B7. */
     private static final CodecProfile PROFILE_2BIT = new CodecProfile(
             0x03,
             1,

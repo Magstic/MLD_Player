@@ -12,6 +12,7 @@ import mld.decode.TrackEvent;
 public final class MachineDependentSemanticsAudit {
     public static void main(String[] args) {
         auditEffectiveDescriptorProfile();
+        auditRohmEvidence();
 
         List<MachineDependentEvent> source = new ArrayList<MachineDependentEvent>();
         source.add(md(0, 0x71, 0x81, 0x42));
@@ -115,6 +116,41 @@ public final class MachineDependentSemanticsAudit {
     private static void synthRequest(MdNormalizedEvent event, int subtype, int command) {
         eq("synth subtype", subtype, intDetail(event, "synthRequestSubtype"));
         eq("forwarded synth command", command, intDetail(event, "forwardedFirstByte"));
+    }
+
+    private static void auditRohmEvidence() {
+        List<TrackEvent> events = new ArrayList<TrackEvent>();
+        events.add(md(0, 0x41, 0xA0, 3));
+        events.add(md(1, 0x21, 0xA4, 127));
+        events.add(md(2, 0x61, 0xAC, 16));
+        events.add(md(3, 0x81, 0xA3, 254, 32));
+        events.add(md(4, 0x21, 0xA7, 0, 254));
+        events.add(md(5, 0x41, 0xA1, 0xB0));
+        events.add(md(6, 0x41, 0xA5, 0xE0));
+        events.add(md(7, 0x71, 0xB0, 1, 0, 3, 16, 0));
+        events.add(md(8, 0x41, 0xB1, 1, 1, 2, 0, 1));
+        events.add(md(9, 0x21, 0xA1, 0x50)); // Observed, unlike the SSW encoding.
+        events.add(md(10, 0x41, 0xA3, 3, 0));
+        events.add(md(11, 0x11, 0xA0, 3));
+        DecodedTrack track = new DecodedTrack(
+                0, 0, 0, 0, 0, 0, events.size(), events, Collections.<String>emptyList());
+        List<MdNormalizedEvent> evidence = new MdNormalizer().normalize(Collections.singletonList(track)).unknownEvents;
+        eq("ROHM evidence has no playback handler", events.size(), evidence.size());
+        eq("reverb", 3, intDetail(evidence.get(0), "reverbType"));
+        eq("chorus rate", 127, intDetail(evidence.get(1), "chorusModRate"));
+        bool("chorus send", true, boolDetail(evidence.get(2), "chorusSendToReverbAtLeast64"));
+        eq("A3 source", 0, intDetail(evidence.get(3), "sswSubcommand"));
+        eq("A3 first", 127, intDetail(evidence.get(3), "sswFirstValue"));
+        eq("A7 source", 1, intDetail(evidence.get(4), "sswSubcommand"));
+        eq("A7 second", 127, intDetail(evidence.get(4), "sswSecondValue"));
+        eq("A1 flags", 2, intDetail(evidence.get(5), "sswFirstValueLowBits"));
+        bool("A1 high", true, boolDetail(evidence.get(5), "sswSecondValueAtLeast64"));
+        bool("A5 low", false, boolDetail(evidence.get(6), "sswSecondValueAtLeast64"));
+        eq("B0 program", 16, intDetail(evidence.get(7), "program"));
+        eq("B1 key offset", 1, intDetail(evidence.get(8), "keyOffset"));
+        for (int i = 9; i < evidence.size(); i++) {
+            if (!"unknown".equals(evidence.get(i).family)) fail("ROHM control", "assumed an SSW layout");
+        }
     }
 
     private static void auditEffectiveDescriptorProfile() {

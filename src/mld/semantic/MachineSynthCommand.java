@@ -24,6 +24,7 @@ public final class MachineSynthCommand {
     public final int logicalChannel;
     public final int sustainValue;
     public final List<PatchRegistration> normalPatches;
+    public final RohmCommand rohm;
     public final FtEffect ftEffect;
     public final WaveformTransfer waveform;
     public final WaveformUpdate waveformUpdate;
@@ -33,7 +34,7 @@ public final class MachineSynthCommand {
     public final FtVelocityControl velocityControl;
 
     private MachineSynthCommand(int track, int event, int tick, int order, int handler, int subtype,
-            int channel, int sustain, List<PatchRegistration> patches,
+            int channel, int sustain, List<PatchRegistration> patches, RohmCommand rohm,
             FtEffect ftEffect, WaveformTransfer waveform, WaveformUpdate waveformUpdate,
             FtPatchCommand patchCommand, FtPatchBinding patchBinding,
             FtAuxiliaryVoice auxiliaryVoice, FtVelocityControl velocityControl) {
@@ -46,6 +47,7 @@ public final class MachineSynthCommand {
         logicalChannel = channel;
         sustainValue = sustain;
         normalPatches = patches;
+        this.rohm = rohm;
         this.ftEffect = ftEffect;
         this.waveform = waveform;
         this.waveformUpdate = waveformUpdate;
@@ -61,12 +63,20 @@ public final class MachineSynthCommand {
 
     MachineSynthCommand onTimeline(int tick, int order, WaveformUpdate wave) {
         return new MachineSynthCommand(sourceTrack, eventIndex, tick, order, handlerId, subtype,
-                logicalChannel, sustainValue, normalPatches, ftEffect, waveform, wave,
+                logicalChannel, sustainValue, normalPatches, rohm, ftEffect, waveform, wave,
                 patchCommand, patchBinding, auxiliaryVoice, velocityControl);
     }
 
     static MachineSynthCommand decode(MachineDependentEvent event,
             MachineDescriptorMatcher.Match match, byte[] payload) {
+        RohmCommand rohm = RohmCommand.decode(payload);
+        // SSW can select a tone group with 94 even when no descriptor matches.
+        if (match == null) {
+            if (rohm == null) return null;
+            return new MachineSynthCommand(event.trackIndex, event.eventIndex, event.rawTick, -1,
+                    -1, -1, -1, -1, Collections.<PatchRegistration>emptyList(), rohm,
+                    FtEffect.NONE, null, null, null, null, null, null);
+        }
         MachineDescriptorMatcher.SynthRequest request = match.synthRequest(payload);
         if (request == null) {
             int body = match.bodyOffset;
@@ -77,7 +87,7 @@ public final class MachineSynthCommand {
             if (!sustain) return null;
             return new MachineSynthCommand(event.trackIndex, event.eventIndex, event.rawTick, -1,
                     match.handlerId, -1, u8(payload, body) >> 6, u8(payload, body + 1) >= 64 ? 127 : 0,
-                    Collections.<PatchRegistration>emptyList(), FtEffect.NONE, null,
+                    Collections.<PatchRegistration>emptyList(), null, FtEffect.NONE, null,
                     null, null, null, null, null);
         }
         byte[] forwarded = Arrays.copyOfRange(payload, request.payloadOffset, payload.length);
@@ -89,7 +99,7 @@ public final class MachineSynthCommand {
         int channel = auxiliary != null ? auxiliary.sourceChannel : velocity != null ? velocity.channel : -1;
         return new MachineSynthCommand(event.trackIndex, event.eventIndex, event.rawTick, -1,
                 match.handlerId, request.subtype, channel, -1,
-                Collections.unmodifiableList(patches), ft, waveform(forwarded, ft),
+                Collections.unmodifiableList(patches), rohm, ft, waveform(forwarded, ft),
                 null, parameters, patchBinding(forwarded, ft), auxiliary, velocity);
     }
 
@@ -101,14 +111,8 @@ public final class MachineSynthCommand {
                 && p[2] == 0 && (p[5] & 7) <= 1) {
             patches.add(patch(p[5] & 1, p[6] & 63, p[7] & 63, true, p[4] < 0));
         } else if (subtype == 1 && command == 0x93 && p.length >= 6 && (p[2] & 7) <= 1) {
-            int mode = p[2] & 1;
-            int bank = p[3] & 63;
-            int kind = patch93Kind(mode, bank);
-            if (kind >= 0) {
-                int program = mode == 0 ? pageProgram(bank, p[4] & 63) : (bank == 4 ? 25 : 0);
-                int note = mode == 0 ? 0 : 35 + (p[5] & 63);
-                patches.add(new PatchRegistration(true, kind, program, note));
-            }
+            PatchRegistration registration = patch93(p, 2);
+            if (registration != null) patches.add(registration);
         } else if (subtype == 2 && p.length >= 3) {
             if (command == 4 || command == 5) {
                 if (command == 5 || (p[1] & 0x40) == 0) {
@@ -144,6 +148,16 @@ public final class MachineSynthCommand {
 
     private static int pageProgram(int bank, int program) {
         return program + ((bank & 1) << 6);
+    }
+
+    static PatchRegistration patch93(byte[] p, int offset) {
+        int mode = p[offset] & 1;
+        int bank = p[offset + 1] & 63;
+        int kind = patch93Kind(mode, bank);
+        if (kind < 0) return null;
+        int program = mode == 0 ? pageProgram(bank, p[offset + 2] & 63) : (bank == 4 ? 25 : 0);
+        int note = mode == 0 ? 0 : 35 + (p[offset + 3] & 63);
+        return new PatchRegistration(true, kind, program, note);
     }
 
     private static int patch93Kind(int mode, int bank) {

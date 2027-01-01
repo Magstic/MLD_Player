@@ -595,6 +595,10 @@ public final class ExportSystemAudit {
             ExportService.ExportArtifacts melodyOut = service.exportPrepared(
                     melody.program, melody.midi, parent.resolve("melody.mld"), parent, ExportMode.AUTO);
             isNull("melody WAV", melodyOut.wavPath);
+            ExportService.ExportArtifacts factory = new ExportService(AudioRenderer.rohm(2)).exportPrepared(
+                    melody.program, melody.midi, parent.resolve("factory.mld"), parent, ExportMode.AUTO);
+            auditWaveFile(factory.wavPath, AudioRenderer.rohm(2).render(melody.program));
+            auditMidiClip(factory.midiPath, 401L, 0L);
             auditMidiClip(melodyOut.midiPath, 401L, 0L);
 
             ExportService.ExportArtifacts sampleOut = service.exportPrepared(

@@ -117,6 +117,7 @@ public final class NativeLoopRuntime {
                     action.order,
                     action.startOrder,
                     action.channel,
+                    action.appliedPatch,
                     action.nativeKey,
                     action.normalReplacementKey,
                     action.synthRoute));

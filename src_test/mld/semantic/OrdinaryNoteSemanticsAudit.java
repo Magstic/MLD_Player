@@ -20,7 +20,7 @@ import mld.decode.SystemEvent;
 import mld.decode.DecodedTrack;
 import mld.decode.TrackEvent;
 
-/** Standalone regression audit for ordinary-note rules established across the supplied MFi5 DLL families. */
+/** Standalone regression audit for ordinary-note rules across MFi playback modes. */
 public final class OrdinaryNoteSemanticsAudit {
     public static void main(String[] args) throws Exception {
         auditNoteLayouts();

@@ -34,6 +34,19 @@ public final class MelodyProgram {
         this.finalVoiceMap = Arrays.copyOf(finalVoiceMap, finalVoiceMap.length);
     }
 
+    /** The patch last applied to the sound source. A melodic E1 can leave a bank change pending. */
+    public static final class NativePatchState {
+        public final int kind;
+        public final int sub;
+        public final int value;
+
+        NativePatchState(int kind, int sub, int value) {
+            this.kind = kind;
+            this.sub = sub;
+            this.value = value;
+        }
+    }
+
     /** Immediate native note transition used by the live semantic transport. */
     public static final class NoteAction {
         public final boolean noteOn;
@@ -46,6 +59,7 @@ public final class MelodyProgram {
         public final int order;
         public final int startOrder;
         public final ChannelSnapshot channel;
+        public final NativePatchState appliedPatch;
         public final int nativeKey;
         /** The factory replacement's key, or -1 when the normal backend uses the selected patch. */
         public final int normalReplacementKey;
@@ -62,6 +76,7 @@ public final class MelodyProgram {
                 int order,
                 int startOrder,
                 ChannelSnapshot channel,
+                NativePatchState appliedPatch,
                 int nativeKey,
                 int normalReplacementKey,
                 int synthRoute) {
@@ -75,6 +90,7 @@ public final class MelodyProgram {
             this.order = order;
             this.startOrder = startOrder;
             this.channel = channel;
+            this.appliedPatch = appliedPatch;
             this.nativeKey = nativeKey;
             this.normalReplacementKey = normalReplacementKey;
             this.synthRoute = synthRoute;
