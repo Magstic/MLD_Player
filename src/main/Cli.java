@@ -41,14 +41,13 @@ public final class Cli {
     private void run(Arguments arguments) throws Exception {
         Path inputPath = arguments.inputPath.toAbsolutePath().normalize();
         Path outputDir = arguments.outputDir != null ? arguments.outputDir.toAbsolutePath().normalize() : null;
-        AudioRenderer renderer = arguments.rohmSet == null
-                ? new AudioRenderer() : AudioRenderer.rohm(arguments.rohmSet);
+        AudioRenderer renderer = arguments.renderer();
         TrackWorkflow workflow = new TrackWorkflow(renderer);
         TrackWorkflow.LoadResult loaded = workflow.loadWithEvents(inputPath);
         ApplicationTrack track = loaded.track;
 
-        if (arguments.rohmSet != null && track.isStandardMidi()) {
-            throw new IllegalArgumentException("--rohm requires MLD input.");
+        if (renderer.synthesizesMelody() && track.isStandardMidi()) {
+            throw new IllegalArgumentException("Native synthesis requires MLD input.");
         }
         if (outputDir != null) {
             ExportService exporter = new ExportService(renderer);
@@ -70,6 +69,8 @@ public final class Cli {
 
         if (arguments.rohmSet != null) {
             System.out.println("ROHM sound set: " + arguments.rohmSet);
+        } else if (arguments.fuetrek) {
+            System.out.println("Sound set: Fuetrek");
         }
         play(workflow, track, resolvePlaybackLoopCount(arguments));
 
@@ -182,7 +183,7 @@ public final class Cli {
 
     private static void printUsage() {
         System.out.println("Usage:");
-        System.out.println("  java -jar mld-player.jar <file.mld|file.mid> [--rohm <0-4>] [--output <dir>] [--loop [<n|infinite>]]");
+        System.out.println("  java -jar mld-player.jar <file.mld|file.mid> [--fuetrek | --rohm <0-4>] [--output <dir>] [--loop [<n|infinite>]]");
         System.out.println("Launcher:");
         System.out.println("  java -jar mld-player.jar            open the Swing player");
         System.out.println("  java -jar mld-player.jar --gui      force the Swing player");
@@ -191,6 +192,7 @@ public final class Cli {
         System.out.println("  native finite DD loops execute their encoded repeat counts and continue");
         System.out.println("  native infinite DD loops remain infinite; --loop repeats completed tracks");
         System.out.println("Options:");
+        System.out.println("  --fuetrek              use Fuetrek for MLD playback and WAV export");
         System.out.println("  --rohm <0-4>           select a ROHM sound set for MLD playback and WAV export");
         System.out.println("  --output <path>        optional parent directory for AUTO export into MFiExport");
         System.out.println("  --loop [<value>]       repeat the completed track; use without a value for infinite");
@@ -202,17 +204,27 @@ public final class Cli {
         final Path outputDir;
         final int loopCount;
         final Integer rohmSet;
+        final boolean fuetrek;
         final boolean loopSpecified;
         final boolean showHelp;
 
         Arguments(Path inputPath, Path outputDir, int loopCount,
-                boolean loopSpecified, boolean showHelp, Integer rohmSet) {
+                boolean loopSpecified, boolean showHelp, Integer rohmSet, boolean fuetrek) {
             this.inputPath = inputPath;
             this.outputDir = outputDir;
             this.loopCount = loopCount;
+            if (fuetrek && rohmSet != null) {
+                throw new IllegalArgumentException("Choose either --fuetrek or --rohm.");
+            }
             this.rohmSet = rohmSet;
+            this.fuetrek = fuetrek;
             this.loopSpecified = loopSpecified;
             this.showHelp = showHelp;
+        }
+
+        AudioRenderer renderer() {
+            if (rohmSet != null) return AudioRenderer.rohm(rohmSet);
+            return fuetrek ? AudioRenderer.fuetrek() : new AudioRenderer();
         }
 
         static Arguments parse(String[] args) {
@@ -220,6 +232,7 @@ public final class Cli {
             Path output = null;
             int loopCount = 0;
             Integer rohmSet = null;
+            boolean fuetrek = false;
             boolean loopSpecified = false;
             boolean showHelp = false;
 
@@ -231,6 +244,10 @@ public final class Cli {
                 }
                 if ("--output".equals(arg) && i + 1 < args.length) {
                     output = Paths.get(args[++i]);
+                    continue;
+                }
+                if ("--fuetrek".equals(arg)) {
+                    fuetrek = true;
                     continue;
                 }
                 if ("--rohm".equals(arg)) {
@@ -259,7 +276,7 @@ public final class Cli {
                 throw new IllegalArgumentException("Unknown or incomplete argument: " + arg);
             }
 
-            return new Arguments(input, output, loopCount, loopSpecified, showHelp, rohmSet);
+            return new Arguments(input, output, loopCount, loopSpecified, showHelp, rohmSet, fuetrek);
         }
 
         private static int parseLoopCount(String value) {

@@ -54,6 +54,8 @@ public final class AudioRendererAudit {
         auditAdatSharedSlotCache();
         auditCrossCodecFirstDecode();
         auditFtSynthesis();
+        auditFtFactory();
+        auditFtVoiceLimit();
         auditNormalSynthReplacement();
         auditRohmFactory();
         auditRohmControls();
@@ -131,6 +133,91 @@ public final class AudioRendererAudit {
         for (int i = 6656 * 2; i < 12000 * 2; i++) {
             if (mutedSamples[i] != 0) fail("FT master mute while held", Integer.toString(i));
         }
+    }
+
+    private static void auditFtFactory() throws IOException {
+        AudioRenderer renderer = AudioRenderer.fuetrek();
+        // PCM16 from the reference synthesizer, including the release after block 20.
+        assertFtPreset(0, 2, 60, false, 0xDBFF1C14L);
+        assertFtPreset(2, 2, 60, false, 0xF3582F08L);
+        assertFtPreset(0, 7, 60, false, 0x6A36B61EL);
+        assertFtPreset(3, 63, 60, false, 0x40DF7633L);
+        assertFtPreset(52, 0, 66, true, 0x4FCBA312L);
+        assertFtPreset(52, 0, 67, true, 0xD3F20DD3L);
+        assertFtPreset(4, 0, 46, true, 0xB5EFFE6BL);
+        assertFtPreset(2, 0, 46, true, 0x3CE0DFAFL);
+
+        MldCompiler compiler = new MldCompiler();
+        NativeProgram pending = compiler.compile(trackFile(new byte[] {
+                0, -1, (byte)0xE0, 2, 0, -1, (byte)0xE1, 2, 0, 15, 8, 20, -1, (byte)0xDF, 0
+        })).getNativeProgram();
+        assertSynthPcmPrefix("FT pending bank waits for program change", renderer.render(pending), 4096, 0xDBFF1C14L);
+
+        NativeProgram cross = compiler.compile(trackFile(new byte[] {
+                0, -1, (byte)0xBA, 1, 0, 11, 8, 4, -1, (byte)0xE5, 9, 0, 7, 4, 20, -1, (byte)0xDF, 0
+        })).getNativeProgram();
+        assertSynthPcmPrefix("FT channel 9 cuts off channel 0", renderer.render(cross), 4096, 0xB3FF4D52L);
+
+        NativeProgram sustained = compiler.compile(trackFile(new byte[] {
+                0, 15, 4, 2, -1, -1, 0, 4, 0x31, 0x10, 12, 127, 38, -1, (byte)0xDF, 0
+        })).getNativeProgram();
+        NativeProgram longNote = compiler.compile(trackFile(new byte[] {
+                0, 15, 40, 40, -1, (byte)0xDF, 0
+        })).getNativeProgram();
+        eqShorts("FT final pedal holds through the rest of the song",
+                Arrays.copyOf(renderer.render(longNote).copyInterleavedPcm16(), 24000),
+                Arrays.copyOf(renderer.render(sustained).copyInterleavedPcm16(), 24000));
+
+        NativeProgram held = factoryControls(0);
+        NativeProgram drums = factoryControls(42);
+        assertSynthPcmPrefix("FT held piano and controllers", renderer.render(held), 8192, 0x0EB36FC4L);
+        assertSynthPcmPrefix("FT closed hi-hat fades open hi-hat", renderer.render(drums), 8192, 0x4E51D05FL);
+        assertSynthPcmPrefix("FT pedal hi-hat stops open hi-hat", renderer.render(factoryControls(44)), 8192, 0xE902954FL);
+        assertSynthPcmPrefix("FT crash leaves hi-hat sounding", renderer.render(factoryControls(49)), 8192, 0x85724651L);
+
+        NativeProgram unbound = compiler.compile(ftFixture(false, false, false,
+                new int[] {0x12, 0, 0, 4, 0, 0, 0, 0})).getNativeProgram();
+        NativeProgram plain = compiler.compile(trackFile(new byte[] {
+                0, -1, (byte)0xCB, 125, 0, 15, 16, 0, -1, (byte)0xDF, 0
+        })).getNativeProgram();
+        eqShorts("FT unbound instrument uses factory tone", renderer.render(plain).copyInterleavedPcm16(),
+                renderer.render(unbound).copyInterleavedPcm16());
+        NativeProgram custom = compiler.compile(ftFixture(false, true, false)).getNativeProgram();
+        assertSynthPcmPrefix("FT custom and delayed voices", renderer.render(custom), 3968, 0xF0DB7ED2L);
+        assertSynthPcmPrefix("FT direct slot 0", renderer.render(
+                compiler.compile(ftDirectSlot()).getNativeProgram()), 4096, 0x6C2A5ABBL);
+
+        AudioPlaybackSource source = renderer.preparePlayback(drums);
+        AudioPcmTimeline live = source.forTransport(0, source.getLinearDurationMicros());
+        short[] expected = renderer.render(drums).copyInterleavedPcm16();
+        eqLong("FT live length", expected.length / 2, live.getTotalFrames());
+        for (int start = 0; start < live.getTotalFrames(); start += 509) {
+            checkWindow("FT playback", expected, start, live.renderFrames(start, 509));
+        }
+        checkWindow("FT backward seek", expected, 1400, live.renderFrames(1400, 513));
+    }
+
+    private static void assertFtPreset(int bank, int program, int key, boolean drum, long expected) throws IOException {
+        NativeProgram song = new MldCompiler().compile(trackFile(new byte[] {
+                0, -1, (byte)0xBA, (byte)(drum ? 1 : 0), 0, -1, (byte)0xE1, (byte)bank,
+                0, -1, (byte)0xE0, (byte)program, 0, (byte)(key - (drum ? 35 : 45)), 8, 20, -1, (byte)0xDF, 0
+        })).getNativeProgram();
+        assertSynthPcmPrefix("FT bank " + bank + " program " + program + " key " + key,
+                AudioRenderer.fuetrek().render(song), 4096, expected);
+    }
+
+    private static void auditFtVoiceLimit() throws IOException {
+        ByteArrayOutputStream track = new ByteArrayOutputStream();
+        for (int channel = 0; channel < 3; channel++) {
+            for (int pitch = 0; pitch < 32; pitch++) {
+                int gate = channel == 0 && pitch == 4 ? 2 : 12;
+                track.write(new byte[] {0, (byte)(channel * 64 + pitch), (byte)gate});
+            }
+        }
+        // The 97th note replaces the fifth voice, which has already entered release.
+        track.write(new byte[] {4, 33, 8, 8, -1, (byte)0xDF, 0});
+        NativeProgram program = new MldCompiler().compile(trackFile(track.toByteArray())).getNativeProgram();
+        assertSynthPcmPrefix("FT voice limit", AudioRenderer.fuetrek().render(program), 3072, 0xDD19846FL);
     }
 
     private static void auditFtTransport(AudioRenderer renderer, NativeProgram program) {
@@ -390,8 +477,8 @@ public final class AudioRendererAudit {
         // Reference PCM16 from 64 stereo blocks per set, shifted right by six bits.
         long[] piano = {0x1A52BF96L, 0x72613C3FL, 0xF45268F6L, 0x72613C3FL, 0x72613C3FL};
         long[] hats = {0xBD099F12L, 0x798C2262L, 0x2BEDCDA6L, 0xBD099F12L, 0xBD099F12L};
-        NativeProgram melody = rohmControls(false);
-        NativeProgram drums = rohmControls(true);
+        NativeProgram melody = factoryControls(0);
+        NativeProgram drums = factoryControls(42);
         for (int set = 0; set < piano.length; set++) {
             AudioRenderer renderer = AudioRenderer.rohm(set);
             assertSynthPcmPrefix("ROHM held piano " + set, renderer.render(melody), 8192, piano[set]);
@@ -399,7 +486,8 @@ public final class AudioRendererAudit {
         }
     }
 
-    private static NativeProgram rohmControls(boolean drums) throws IOException {
+    private static NativeProgram factoryControls(int secondDrum) throws IOException {
+        boolean drums = secondDrum != 0;
         ByteArrayOutputStream track = new ByteArrayOutputStream();
         track.write(new byte[] {
                 0, -1, (byte)0xBA, (byte)(drums ? 1 : 0), 0, -1, (byte)0xE1, 2, 0, -1, (byte)0xE0, 0,
@@ -407,7 +495,7 @@ public final class AudioRendererAudit {
                 2, -1, (byte)0xE3, 42, 2, -1, (byte)0xE2, 47,
                 2, -1, (byte)0xB0, 85, 2, -1, (byte)0xB1, 53
         });
-        if (drums) track.write(new byte[] {2, 7, 8}); // Closed hi-hat (42) cuts off open hi-hat (46).
+        if (drums) track.write(new byte[] {2, (byte)(secondDrum - 35), 8});
         else track.write(new byte[] {2, -1, (byte)0xE9, 32});
         track.write(new byte[] {
                 2, -1, (byte)0xEA, 60, 2, -1, (byte)0xE7, 5, 0, -1, (byte)0xE4, 48,
@@ -601,6 +689,24 @@ public final class AudioRendererAudit {
     private static byte[] ftFixture(boolean silent, boolean auxiliary, boolean bulk, int[]... edits) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream track = new DataOutputStream(bytes);
+        writeFtPatch(track, silent, auxiliary, bulk);
+        ftEvent(track, 0x12, 0, 0, 4, 0x80, 0, 0, 0);
+        for (int[] edit : edits) ftEvent(track, edit);
+        track.write(new byte[] {0, 15, (byte)(auxiliary ? 20 : 16), 0, (byte)0xFF, (byte)0xDF, 0});
+        return trackFile(bytes.toByteArray());
+    }
+
+    private static byte[] ftDirectSlot() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream track = new DataOutputStream(bytes);
+        writeFtPatch(track, false, false, false);
+        track.write(new byte[] {0, -1, (byte)0xE1, 54, 0, -1, (byte)0xE0, 0,
+                0, 15, 16, 0, -1, (byte)0xDF, 0});
+        return trackFile(bytes.toByteArray());
+    }
+
+    private static void writeFtPatch(DataOutputStream track, boolean silent, boolean auxiliary, boolean bulk)
+            throws IOException {
         if (auxiliary) {
             ftEvent(track, 0x92, 0x40, 0x80, 0, 10, 0, 0, 0, 63, 0x1F, 2, 0, 0);
         } else {
@@ -635,10 +741,6 @@ public final class AudioRendererAudit {
             ftEvent(track, 0x11, 0, 0x51, 0, 1);
             ftEvent(track, 0x11, 0, 0x30, 0, 0x3F, 0xFF);
         }
-        ftEvent(track, 0x12, 0, 0, 4, 0x80, 0, 0, 0);
-        for (int[] edit : edits) ftEvent(track, edit);
-        track.write(new byte[] {0, 15, (byte)(auxiliary ? 20 : 16), 0, (byte)0xFF, (byte)0xDF, 0});
-        return trackFile(bytes.toByteArray());
     }
 
     private static byte[] trackFile(byte[] track) {
@@ -1424,6 +1526,16 @@ public final class AudioRendererAudit {
         eqShorts("sample-only playback keeps native PCM", original, playbackSamples(renderer, sampled, frames));
         eqShorts("mixed sample export keeps native PCM", original,
                 Arrays.copyOf(renderer.renderSampled(mixed, 32000).copyInterleavedPcm16(), original.length));
+
+        AudioRenderer ft = AudioRenderer.fuetrek();
+        eqShorts("FT sample-only export omits the melody", original,
+                Arrays.copyOf(ft.renderSampled(mixed, 32000).copyInterleavedPcm16(), original.length));
+        short[] nativeMix = ft.render(mixed).copyInterleavedPcm16();
+        if (Arrays.equals(original, Arrays.copyOf(nativeMix, original.length))) {
+            fail("FT mixed export", "only the sample was rendered");
+        }
+        eqShorts("FT mixed export includes the sample before the first note",
+                Arrays.copyOf(original, 1024), Arrays.copyOf(nativeMix, 1024));
 
         short[] balanced = playbackSamples(renderer, mixed, frames);
         MelodyProgram.NativeNote note = mixed.melody.notes.get(0);
@@ -2309,6 +2421,17 @@ public final class AudioRendererAudit {
         NativeProgram finite = compiler.compile(trackFile(track)).getNativeProgram();
         int end = (int)(evolving.nativeLoop.initialEndMicros() * 32 / 1000) + 4000;
         checkLoopFrames("FT synth loop", evolving, new AudioRenderer().render(finite).copyInterleavedPcm16(), end);
+
+        // Without any FT command, the ordinary notes must still follow the evolving loop.
+        loop[loop.length - 1] = 1;
+        NativeProgram nativeLoop = compiler.compile(trackFile(loop)).getNativeProgram();
+        loop[loop.length - 1] = 0x15;
+        AudioRenderer ft = AudioRenderer.fuetrek();
+        short[] expected = ft.render(compiler.compile(trackFile(loop)).getNativeProgram()).copyInterleavedPcm16();
+        AudioPlaybackSource source = ft.preparePlayback(nativeLoop);
+        AudioPcmTimeline live = source.forTransport(0, source.getLinearDurationMicros());
+        if (!live.isInfinite()) fail("FT factory loop", "no continuation");
+        checkWindow("FT factory loop", expected, 0, live.renderFrames(0, end));
     }
 
     private static AudioPcmTimeline checkLoopFrames(

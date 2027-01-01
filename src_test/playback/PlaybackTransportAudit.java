@@ -495,6 +495,11 @@ public final class PlaybackTransportAudit {
         PlaybackContent content = new PlaybackContent(
                 midi, ft ? renderer.preparePlayback(program) : null, program);
         eqBool("ordinary note keeps the MIDI participant", true, content.hasMidi());
+        PlaybackContent nativeFt = new PlaybackContent(null, AudioRenderer.fuetrek().preparePlayback(program), program);
+        eqBool("FT mode reports synthesized notes", true, "native synthesis".equals(PlaybackSession.describeMode(nativeFt)));
+        eqBool("FT takes both voices in the loop", true,
+                program.melody.noteActions.stream().filter(note -> note.noteOn)
+                        .allMatch(note -> nativeFt.isRenderedByPcm(note.order)));
         TransportTimeline timeline = TransportTimeline.from(content, 0);
         RecordingReceiver receiver = new RecordingReceiver();
         MidiPlaybackParticipant participant = MidiPlaybackParticipant.open(content, timeline, receiver::sendBatch);

@@ -21,7 +21,7 @@ import mld.semantic.MelodyProgram;
 import mld.semantic.NativeProgram;
 import mld.semantic.TimingModel;
 
-/** Executes FT tone edits and independent auxiliary lanes on the shared PCM timeline. */
+/** Synthesizes either the whole melody or only the FT parts of hybrid playback. */
 final class FtSynthRenderer implements SynthPass {
     private static final int BLOCK = FtSynthVoice.BLOCK_FRAMES;
     private static final long BLOCK_MICROS = BLOCK * 1000000L / AudioPlaybackSource.NATIVE_SAMPLE_RATE;
@@ -30,8 +30,10 @@ final class FtSynthRenderer implements SynthPass {
     private static final int MAIN_CHANNELS = 16;
 
     private enum Mode { PROBE, MEASURE, OFFLINE, PLAYBACK, CONTINUING }
+    private enum Gate { DOWN, DOWN_WITH_PEDAL, HELD, RELEASED, FORCED }
 
     private final Mode mode;
+    private final boolean fullFt;
     private final List<AudioPlaybackSource.Voice> rendered;
     private final List<Long> voiceEnds;
     private final long shiftMicros;
@@ -48,21 +50,20 @@ final class FtSynthRenderer implements SynthPass {
     private int masterVolume = 127;
     private int masterPan;
     private long frame;
+    private long releaseFrame = Long.MAX_VALUE;
     private long discardBefore;
     private long skipBeforeMicros;
     private int nextVoice;
 
-    static FtSynthRenderer probe() {
-        return new FtSynthRenderer(Mode.PROBE, null, null, 0L);
+    static FtSynthRenderer continuing(boolean fullFt, boolean notesOnly) {
+        return notesOnly ? new FtSynthRenderer(Mode.PROBE, fullFt, null, null, 0L)
+                : new FtSynthRenderer(Mode.CONTINUING, fullFt, new ArrayList<AudioPlaybackSource.Voice>(), null, 0L);
     }
 
-    static FtSynthRenderer continuing() {
-        return new FtSynthRenderer(Mode.CONTINUING, new ArrayList<AudioPlaybackSource.Voice>(), null, 0L);
-    }
-
-    private FtSynthRenderer(Mode mode, List<AudioPlaybackSource.Voice> rendered,
+    private FtSynthRenderer(Mode mode, boolean fullFt, List<AudioPlaybackSource.Voice> rendered,
             List<Long> voiceEnds, long shiftMicros) {
         this.mode = mode;
+        this.fullFt = fullFt;
         this.rendered = rendered;
         this.voiceEnds = voiceEnds;
         this.shiftMicros = shiftMicros;
@@ -75,10 +76,15 @@ final class FtSynthRenderer implements SynthPass {
         private final List<SynthEvent> events;
         private final List<Long> voiceEnds = new ArrayList<Long>();
         private final long endMicros;
+        private final long releaseFrame;
+        private final boolean fullFt;
 
-        Plan(NativeProgram program, Set<Integer> replacedNoteOrders) {
+        Plan(NativeProgram program, boolean fullFt, Set<Integer> replacedNoteOrders) {
+            this.fullFt = fullFt;
             events = SynthEvent.timeline(program, true, 0L, Integer.MAX_VALUE);
-            FtSynthRenderer scan = new FtSynthRenderer(Mode.MEASURE, null, voiceEnds, 0L);
+            FtSynthRenderer scan = new FtSynthRenderer(Mode.MEASURE, fullFt, null, voiceEnds, 0L);
+            releaseFrame = songEndFrame(program);
+            scan.releaseFrame = releaseFrame;
             scan.events.addAll(events);
             scan.advance(Long.MAX_VALUE, replacedNoteOrders);
             long last = 0L;
@@ -91,17 +97,22 @@ final class FtSynthRenderer implements SynthPass {
         }
 
         public FtSynthRenderer startPass(long shiftMicros) {
-            FtSynthRenderer pass = new FtSynthRenderer(Mode.PLAYBACK, new ArrayList<AudioPlaybackSource.Voice>(),
+            FtSynthRenderer pass = new FtSynthRenderer(Mode.PLAYBACK, fullFt, new ArrayList<AudioPlaybackSource.Voice>(),
                     voiceEnds, shiftMicros);
+            pass.releaseFrame = releaseFrame;
             pass.events.addAll(events);
             return pass;
         }
     }
 
+    private static long songEndFrame(NativeProgram program) {
+        return SynthEvent.blockFrameAt(AudioPlaybackSource.playbackMicrosAt(program, program.semanticEndRawTick));
+    }
+
     private static boolean hasFtCommands(NativeProgram program) {
         if (program.melody.noteActions.isEmpty()) return false;
         for (MachineSynthCommand command : program.melody.machineSynthCommands) {
-            if (command.ftEffect == MachineSynthCommand.FtEffect.BIND_PATCH
+            if (command.ftEffect == MachineSynthCommand.FtEffect.PATCH_PARAMETERS
                     || (command.auxiliaryVoice != null && command.auxiliaryVoice.enabled)
                     || (command.velocityControl != null && command.velocityControl.enabled)) {
                 return true;
@@ -112,13 +123,14 @@ final class FtSynthRenderer implements SynthPass {
 
     static boolean hasFtSound(NativeProgram program) {
         if (!hasFtCommands(program)) return false;
-        FtSynthRenderer probe = probe();
+        FtSynthRenderer probe = continuing(false, true);
         probe.addEvents(program, 0, Integer.MAX_VALUE);
         return probe.advance(Long.MAX_VALUE, null);
     }
 
     static void render(NativeProgram program, List<AudioPlaybackSource.Voice> voices, Set<Integer> replacedNoteOrders) {
-        FtSynthRenderer renderer = new FtSynthRenderer(Mode.OFFLINE, voices, null, 0L);
+        FtSynthRenderer renderer = new FtSynthRenderer(Mode.OFFLINE, false, voices, null, 0L);
+        renderer.releaseFrame = songEndFrame(program);
         renderer.addEvents(program, 0, Integer.MAX_VALUE);
         renderer.advance(Long.MAX_VALUE, replacedNoteOrders);
     }
@@ -164,14 +176,14 @@ final class FtSynthRenderer implements SynthPass {
     }
 
     private boolean advance(long end, Set<Integer> noteOrders) {
-        boolean finish = mode != Mode.CONTINUING && mode != Mode.PROBE;
         while (frame < end && (!events.isEmpty() || !queue.isEmpty() || !active.isEmpty())) {
             if (active.isEmpty()) {
                 long next = events.isEmpty() ? Long.MAX_VALUE : events.getFirst().frame;
                 if (!queue.isEmpty()) next = Math.min(next, queue.peek().frame);
+                // A later loop cycle may still supply earlier notes.
+                if (next >= end) break;
                 frame = Math.max(frame, next);
             }
-            if (frame >= end) break;
             while (!events.isEmpty() && events.getFirst().frame <= frame) {
                 SynthEvent event = events.removeFirst();
                 if (event.machine != null) {
@@ -201,15 +213,14 @@ final class FtSynthRenderer implements SynthPass {
                 } else {
                     voice.renderBlock(frame + voice.frameOffset, discardBefore);
                 }
+                voice.priority = voice.synth.priority();
                 if (!voice.synth.isActive()) {
                     finishVoice(voice, frame + BLOCK);
                     iterator.remove();
-                }
-            }
-            if (finish && events.isEmpty() && queue.isEmpty()) {
-                // A final sustain control has no future gate event to release its held keys.
-                for (Voice voice : active) {
-                    if (!voice.released) voice.release(false);
+                } else if (frame >= releaseFrame && events.isEmpty() && queue.isEmpty()
+                        && (voice.keyDown() || voice.gate == Gate.HELD)) {
+                    // The pedal can remain down through the end of a linear song.
+                    voice.release(false);
                 }
             }
             frame += BLOCK;
@@ -384,41 +395,42 @@ final class FtSynthRenderer implements SynthPass {
             return false;
         }
         MelodyProgram.NoteAction note = event.note;
-        int key = (note.channel.percussion ? 35 : 45) + note.pitchOffset;
+        int key = note.nativeKey;
         if (!note.noteOn) {
             for (Voice voice : active) {
-                if (voice.channel == channel && voice.key == key && !voice.released) {
-                    if (lane.sustain) voice.held = true;
+                if (voice.channel == channel && voice.key == key && voice.keyDown()) {
+                    if (voice.gate == Gate.DOWN_WITH_PEDAL) voice.gate = Gate.HELD;
                     else voice.release(false);
                 }
             }
             return false;
         }
-        int kind = aux == null ? note.channel.nativeKind : lane.kind;
-        int program = aux == null ? note.channel.nativeValue : lane.program;
-        int sub = aux == null ? note.channel.nativeSub : lane.sub;
+        // E1 can change the pending bank without changing the instrument currently in use.
+        boolean override = aux != null && aux.patchKind >= 0;
+        int kind = override ? aux.patchKind : note.appliedPatch.kind;
+        int program = override ? aux.patchProgram : note.appliedPatch.value;
+        int sub = override ? 0 : note.appliedPatch.sub;
         boolean percussion = (kind & 1) == 0;
-        int selectedKey = percussion ? key : -1;
-        Integer slot = sub == 0 ? bindings.get(bindingKey(kind, program, selectedKey)) : null;
+        Integer slot = sub == 0 ? bindings.get(bindingKey(kind, program, percussion ? key : -1)) : null;
+        if (slot == null && kind == 17 && program < tones.length) slot = program;
         FtSynthPatch patch = slot == null || (!percussion && (key < 21 || key > 120)) ? null : customTone(slot);
         int tone = patch == null ? -1 : slot;
-        if (patch == null && kind != 255
-                && (aux != null || (!percussion && lane.hasVelocityControl()))) {
+        if (patch == null && kind != 255 && kind != 17
+                && (fullFt || aux != null || (!percussion && lane.hasVelocityControl()))) {
             patch = FtPresetBank.bundled().lookup(kind, program, key);
         }
         if (patch == null) return false;
         if (aux == null && noteOrders != null) noteOrders.add(note.order);
         if (mode == Mode.PROBE) return noteOrders == null;
-        for (Voice voice : active) {
-            if (voice.channel == channel && voice.key == key && !voice.released) voice.release(true);
-        }
+        if (percussion) stopDrums(kind, key, frame);
         int synthKey = tone >= 0 && percussion ? 60 : key;
         FtSynthVoice synth = new FtSynthVoice(patch, synthKey, lane.tuning(aux), lane.modulation);
-        applyGain(synth, lane, lane.velocity(note.velocity, key, percussion));
-        if (active.size() == MAX_VOICES) finishVoice(active.remove(0), frame);
+        if (active.size() == MAX_VOICES) stealVoice(frame);
         int route = aux == null ? note.synthRoute : 0;
+        boolean drumPan = kind == 120 && sub == 0 && tone < 0;
         Voice voice = new Voice(frame, micros, shiftMicros, channel, key, note.velocity,
-                percussion, tone, lane, synth, route);
+                kind, drumPan, tone, lane, synth, route);
+        applyGain(voice);
         // Auxiliary notes can share an event. Pair starts and ends in dispatch order.
         if (mode == Mode.MEASURE) {
             voice.index = voiceEnds.size();
@@ -431,6 +443,33 @@ final class FtSynthRenderer implements SynthPass {
         }
         active.add(voice);
         return false;
+    }
+
+    private void stealVoice(long frame) {
+        // Use the last completed block. Preserve notes started in this block if possible.
+        int selected = 0;
+        for (int i = 1; i < active.size(); i++) {
+            if (active.get(i).stealPriority() < active.get(selected).stealPriority()) selected = i;
+        }
+        finishVoice(active.remove(selected), frame);
+    }
+
+    // Percussion channels sharing a kit can cut each other off, including auxiliary voices.
+    private void stopDrums(int kind, int key, long frame) {
+        boolean standard = kind == 120;
+        int first = standard ? FtSynthTables.DRUM_CUT[key * 2] : -1;
+        int second = standard ? FtSynthTables.DRUM_CUT[key * 2 + 1] : -1;
+        for (Iterator<Voice> iterator = active.iterator(); iterator.hasNext();) {
+            Voice voice = iterator.next();
+            if (voice.kind != kind || voice.gate == Gate.FORCED) continue;
+            boolean related = voice.key == first || voice.key == second;
+            if (voice.key == key || (related && FtSynthTables.DRUM_CUT_IMMEDIATELY[key] != 0)) {
+                finishVoice(voice, frame);
+                iterator.remove();
+            } else if (related) {
+                voice.release(true);
+            }
+        }
     }
 
     private void globalControl(MelodyProgram.NativeControl control) {
@@ -458,7 +497,7 @@ final class FtSynthRenderer implements SynthPass {
                 return;
         }
         for (Voice voice : active) {
-            applyGain(voice.synth, voice.lane, voice.lane.velocity(voice.velocity, voice.key, voice.percussion));
+            applyGain(voice);
         }
     }
 
@@ -466,11 +505,6 @@ final class FtSynthRenderer implements SynthPass {
             MelodyProgram.NativeControl control, int channel, Lane lane, FtAuxiliaryVoice aux) {
         MelodyProgram.ChannelSnapshot state = control.channel;
         switch (control.sourceCommand) {
-            case 0xBA:
-            case 0xE0:
-            case 0xE1:
-                if (control.sourceCommand == 0xE0 || state.mode == 1) lane.patch(state, aux);
-                return;
             case 0xE2:
             case 0xE6:
                 lane.level = 2 * state.level;
@@ -501,18 +535,19 @@ final class FtSynthRenderer implements SynthPass {
                 case 0xE2:
                 case 0xE6:
                 case 0xE3:
-                    applyGain(voice.synth, lane, lane.velocity(voice.velocity, voice.key, voice.percussion));
+                    applyGain(voice);
                     break;
                 case 0xE4:
                 case 0xE8:
-                    if (!voice.released) voice.synth.pitch(lane.tuning(aux));
+                    if (voice.keyDown()) voice.synth.pitch(lane.tuning(aux));
                     break;
                 case 0xEA:
                     voice.modulation = lane.modulation;
                     voice.synth.modulation(lane.modulation);
                     break;
                 case 0xFF:
-                    if (!lane.sustain && voice.held) voice.release(false);
+                    if (voice.keyDown()) voice.gate = lane.sustain ? Gate.DOWN_WITH_PEDAL : Gate.DOWN;
+                    else if (!lane.sustain && voice.gate == Gate.HELD) voice.release(false);
                     break;
                 default:
                     break;
@@ -520,7 +555,9 @@ final class FtSynthRenderer implements SynthPass {
         }
     }
 
-    private void applyGain(FtSynthVoice synth, Lane lane, int velocity) {
+    private void applyGain(Voice voice) {
+        Lane lane = voice.lane;
+        int velocity = lane.velocity(voice.velocity, voice.key, (voice.kind & 1) == 0);
         int[] gain = FtSynthTables.GAIN;
         int[] pan = FtSynthTables.PAN;
         int level = (gain[127] * gain[lane.level]) >> 15;
@@ -530,7 +567,14 @@ final class FtSynthRenderer implements SynthPass {
         level = (level * gain[64]) >> 15;
         int left = (level * pan[64 - masterPan]) >> 15;
         int right = (level * pan[64 + masterPan]) >> 15;
-        synth.gain(2 * ((left * pan[64 - lane.pan]) >> 15), 2 * ((right * pan[64 + lane.pan]) >> 15));
+        left = (left * pan[64 - lane.pan]) >> 15;
+        right = (right * pan[64 + lane.pan]) >> 15;
+        if (voice.drumPan) {
+            int position = FtSynthTables.DRUM_PAN[voice.key - 35];
+            left = (left * FtSynthTables.DRUM_GAIN[127 - position]) >> 15;
+            right = (right * FtSynthTables.DRUM_GAIN[position]) >> 15;
+        }
+        voice.synth.gain(2 * left, 2 * right);
     }
 
     private void resetChannels() {
@@ -578,9 +622,6 @@ final class FtSynthRenderer implements SynthPass {
     }
 
     private static final class Lane {
-        int kind = 125;
-        int program;
-        int sub;
         int level = 100;
         int pan;
         int bend;
@@ -588,21 +629,6 @@ final class FtSynthRenderer implements SynthPass {
         int modulation;
         boolean sustain;
         FtVelocityControl velocityControl;
-
-        void patch(MelodyProgram.ChannelSnapshot state, FtAuxiliaryVoice aux) {
-            kind = state.nativeKind;
-            program = state.nativeValue;
-            sub = state.nativeSub;
-            applyOverride(aux);
-        }
-
-        void applyOverride(FtAuxiliaryVoice aux) {
-            if (aux != null && aux.patchKind >= 0) {
-                kind = aux.patchKind;
-                program = aux.patchProgram;
-                sub = 0;
-            }
-        }
 
         int tuning(FtAuxiliaryVoice aux) {
             if (aux == null) return (bend * range) << 3;
@@ -629,10 +655,6 @@ final class FtSynthRenderer implements SynthPass {
 
         Aux(FtAuxiliaryVoice spec, Lane source) {
             this.spec = spec;
-            lane.kind = source.kind;
-            lane.program = source.program;
-            lane.sub = source.sub;
-            lane.applyOverride(spec);
             lane.level = source.level * spec.levelNumerator / 127;
             lane.pan = clamp(source.pan + 64 + spec.panOffset) - 64;
             lane.bend = source.bend;
@@ -654,26 +676,29 @@ final class FtSynthRenderer implements SynthPass {
         final int channel;
         final int key;
         final int velocity;
-        final boolean percussion;
+        final int kind;
+        final boolean drumPan;
         final int tone;
         final FtSynthVoice synth;
         final Lane lane;
         final int route;
         int modulation;
-        boolean held;
-        boolean released;
+        Gate gate;
+        int priority = Integer.MAX_VALUE;
         int[] buffer = EMPTY;
         int frameCount;
 
-        Voice(long frame, long micros, long shiftMicros, int channel, int key, int velocity, boolean percussion,
-                int tone, Lane lane, FtSynthVoice synth, int route) {
+        Voice(long frame, long micros, long shiftMicros, int channel, int key, int velocity, int kind,
+                boolean drumPan, int tone, Lane lane, FtSynthVoice synth, int route) {
             this.micros = AudioPlaybackSource.safeAdd(micros, shiftMicros);
             this.frame = shiftMicros == 0L ? frame : SynthEvent.blockFrameAt(this.micros);
             this.frameOffset = this.frame - frame;
             this.channel = channel;
             this.key = key;
             this.velocity = velocity;
-            this.percussion = percussion;
+            this.kind = kind;
+            this.gate = lane.sustain && (kind & 1) != 0 ? Gate.DOWN_WITH_PEDAL : Gate.DOWN;
+            this.drumPan = drumPan;
             this.tone = tone;
             this.lane = lane;
             this.modulation = lane.modulation;
@@ -681,10 +706,19 @@ final class FtSynthRenderer implements SynthPass {
             this.route = route;
         }
 
+        int stealPriority() {
+            if (priority == Integer.MAX_VALUE) return priority;
+            // Forced releases precede all eight ordinary envelope stages.
+            return gate == Gate.FORCED ? priority - 8 : priority;
+        }
+
+        boolean keyDown() {
+            return gate == Gate.DOWN || gate == Gate.DOWN_WITH_PEDAL;
+        }
+
         void release(boolean forced) {
             synth.release(forced);
-            held = false;
-            released = true;
+            gate = forced ? Gate.FORCED : Gate.RELEASED;
         }
 
         void discardBefore(long start) {

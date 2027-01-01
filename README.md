@@ -36,6 +36,8 @@ Java 8, and Open GUI of Double-click the JAR!
 
 ```
 java -jar mld-player.jar <file.mld>
+java -jar mld-player.jar <file.mld> --fuetrek            use Fuetrek instruments
+java -jar mld-player.jar <file.mld> --rohm <0-4>         select a ROHM sound set
 java -jar mld-player.jar <file.mld> --output <dir>       AUTO export to <dir>/MFiExport
 java -jar mld-player.jar <file.mld> --loop [n|infinite]  repeat the completed track
 ```

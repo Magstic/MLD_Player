@@ -13,22 +13,28 @@ public final class AudioRenderer {
     private enum Output { PLAYBACK, EXPORT, SAMPLES_ONLY }
 
     private final RohmPresetBank rohm;
+    private final boolean fullFt;
 
     public AudioRenderer() {
-        rohm = null;
+        this(null, false);
     }
 
-    private AudioRenderer(RohmPresetBank rohm) {
+    private AudioRenderer(RohmPresetBank rohm, boolean fullFt) {
         this.rohm = rohm;
+        this.fullFt = fullFt;
+    }
+
+    public static AudioRenderer fuetrek() {
+        return new AudioRenderer(null, true);
     }
 
     /** Select the built-in instruments once. Each playback pass has its own custom tones. */
     public static AudioRenderer rohm(int set) {
-        return new AudioRenderer(RohmPresetBank.bundled(set));
+        return new AudioRenderer(RohmPresetBank.bundled(set), false);
     }
 
     public boolean synthesizesMelody() {
-        return rohm != null;
+        return rohm != null || fullFt;
     }
 
     public boolean hasRenderableAudio(NativeProgram program) {
@@ -47,7 +53,7 @@ public final class AudioRenderer {
         if (program == null || !SampledVoiceScheduler.supports(program.audio)) return false;
         if (program.audio.hasSampleStarts()) return true;
         if (output == Output.SAMPLES_ONLY) return false;
-        if (rohm != null) return !program.melody.noteActions.isEmpty();
+        if (synthesizesMelody()) return !program.melody.noteActions.isEmpty();
         return FtSynthRenderer.hasFtSound(program)
                 || (output == Output.EXPORT && NormalSynthRenderer.hasReplacement(program));
     }
@@ -161,8 +167,8 @@ public final class AudioRenderer {
             List<AudioPlaybackSource.Voice> voices, Set<Integer> renderedNotes) {
         if (output == Output.SAMPLES_ONLY) return null;
         if (rohm != null) return new NormalSynthRenderer.Plan(program, rohm, false, renderedNotes);
-        if (FtSynthRenderer.hasFtSound(program)) {
-            if (output == Output.PLAYBACK) return new FtSynthRenderer.Plan(program, renderedNotes);
+        if (fullFt || FtSynthRenderer.hasFtSound(program)) {
+            if (fullFt || output == Output.PLAYBACK) return new FtSynthRenderer.Plan(program, fullFt, renderedNotes);
             FtSynthRenderer.render(program, voices, renderedNotes);
         } else if (output == Output.EXPORT && NormalSynthRenderer.hasReplacement(program)) {
             return new NormalSynthRenderer.Plan(program, RohmPresetBank.bundled(0), true, renderedNotes);
@@ -174,8 +180,8 @@ public final class AudioRenderer {
         SynthPass.Loop loop;
         if (rohm != null) {
             loop = notesOnly -> NormalSynthRenderer.continuing(rohm);
-        } else if (FtSynthRenderer.hasFtSound(program)) {
-            loop = notesOnly -> notesOnly ? FtSynthRenderer.probe() : FtSynthRenderer.continuing();
+        } else if (fullFt || FtSynthRenderer.hasFtSound(program)) {
+            loop = notesOnly -> FtSynthRenderer.continuing(fullFt, notesOnly);
         } else {
             return null;
         }

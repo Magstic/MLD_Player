@@ -74,6 +74,14 @@ public final class ApplicationCompositionAudit {
             eq("playback notes", 1, content.midi.notes.size());
             no("playback PCM participant", content.hasPcm());
 
+            TrackWorkflow ft = new TrackWorkflow(AudioRenderer.fuetrek());
+            ApplicationTrack ftTrack = ft.load(input);
+            yes("FT load needs no MIDI plan", ftTrack.midi == null);
+            PlaybackContent ftPlayback = ft.preparePlayback(ftTrack);
+            yes("FT plays ordinary notes", ftPlayback.hasPcm()
+                    && ftPlayback.audio.rendersNote(ftTrack.program.melody.noteActions.get(0).order));
+            no("FT playback needs no MIDI device", ftPlayback.hasMidi());
+
             TrackWorkflow rohm = new TrackWorkflow(AudioRenderer.rohm(0));
             ApplicationTrack nativeTrack = rohm.load(input);
             yes("native load needs no MIDI plan", nativeTrack.midi == null);
@@ -93,6 +101,11 @@ public final class ApplicationCompositionAudit {
             PlaybackContent unsupported = rohm.preparePlayback(outside);
             no("key 85 has no ROHM drum", unsupported.audio.rendersNote(outside.program.melody.noteActions.get(0).order));
             yes("unsupported notes never open MIDI", unsupported.midi == null && !unsupported.hasMidi());
+
+            ApplicationTrack ftDrum = ft.load(input);
+            PlaybackContent ftOutside = ft.preparePlayback(ftDrum);
+            no("key 85 has no FT drum", ftOutside.audio.rendersNote(ftDrum.program.melody.noteActions.get(0).order));
+            no("FT skips unsupported notes without MIDI", ftOutside.hasMidi());
 
             Sequence workflowSequence = new MidiSequenceEncoder().encode(content.midi);
             eq("playlist duration matches MIDI sequence",

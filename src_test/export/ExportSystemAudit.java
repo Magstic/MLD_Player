@@ -599,6 +599,11 @@ public final class ExportSystemAudit {
                     melody.program, melody.midi, parent.resolve("factory.mld"), parent, ExportMode.AUTO);
             auditWaveFile(factory.wavPath, AudioRenderer.rohm(2).render(melody.program));
             auditMidiClip(factory.midiPath, 401L, 0L);
+            AudioRenderer ft = AudioRenderer.fuetrek();
+            ExportService.ExportArtifacts nativeFt = new ExportService(ft).exportPrepared(
+                    melody.program, melody.midi, parent.resolve("ft.mld"), parent, ExportMode.AUTO);
+            auditWaveFile(nativeFt.wavPath, ft.render(melody.program));
+            auditMidiClip(nativeFt.midiPath, 401L, 0L);
             auditMidiClip(melodyOut.midiPath, 401L, 0L);
 
             ExportService.ExportArtifacts sampleOut = service.exportPrepared(

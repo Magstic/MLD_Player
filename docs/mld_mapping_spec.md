@@ -178,7 +178,7 @@ MLD 使用 `E1` 選擇音色庫（bank），用 `E0` 選這個庫裡的樂器（
 - `E1` 的參數決定音色庫，`bank = value & 0x3F`。
 - `E0` 的參數決定音色編號，`program = value & 0x3F`。
 
-在 ROHM 播放模式下，[邏輯聲道 9 預設為打擊樂](#音符)。在 `BA` 改變這個聲道的演奏模式之前，`E1` 和 `E0` 都會依打擊樂的規則選擇鼓組。
+在 Fuetrek 和 ROHM 播放模式下，[邏輯聲道 9 預設為打擊樂](#音符)。在 `BA` 改變這個聲道的演奏模式之前，`E1` 和 `E0` 都會依打擊樂的規則選擇鼓組。
 
 轉換器依下表計算出 MIDI 樂器編號（Program）：
 
@@ -577,11 +577,14 @@ MLD Player 預設用 MIDI 播放一般旋律和鼓聲。
 | [一般合成器的替換音色](mld_canonical_spec.md#一般合成器的替換音色) | 按一般規則選擇 MIDI 樂器。 | MIDI 保留原來的樂器對應。匯出 WAV 時，使用原廠替換音色合成聲音。 |
 | Fuetrek 自訂音色與輔助聲部 | 用 Fuetrek 波形和參數合成聲音。已經由 PCM 播放的 Fuetrek 音符不再用 MIDI 重播。 | WAV 保留合成的聲音。 |
 
-在命令列使用 `--rohm 0`～`--rohm 4`，可以為整首曲子選用一套 [ROHM 內建音色](mld_version_spec.md#mld-player-的-rohm-內建音色)。
+若想用同一套音色演奏整首曲子，可以在命令列選擇其中一種播放模式。
 
-即時播放和匯出 WAV 時，MLD Player 都會用這套音色合成旋律和鼓聲，並套用曲中的 [ROHM 自訂音色](mld_canonical_spec.md#rohm-自訂音色)。
+- `--fuetrek` 使用 [Fuetrek 內建音色](mld_canonical_spec.md#ft-內建音色與鼓組)，並套用曲中的[自訂音色](mld_canonical_spec.md#ft-波形與自訂音色)、[輔助聲部與力度設定](mld_canonical_spec.md#ft-輔助聲部與力度)。
+- `--rohm 0`～`--rohm 4` 選用一套 [ROHM 內建音色](mld_version_spec.md#mld-player-的-rohm-內建音色)，並套用曲中的 [ROHM 自訂音色](mld_canonical_spec.md#rohm-自訂音色)。
 
-ROHM 播放模式會略過無法合成的音符。匯出 MIDI 時，仍按原來的規則轉換。
+即時播放和匯出 WAV 時，MLD Player 都會用選定的音色合成旋律和鼓聲，再混入曲中的取樣。無法合成的音符會直接略過。
+
+匯出 MIDI 時，仍按原來的規則轉換。
 
 
 ### 解碼時保留的資料

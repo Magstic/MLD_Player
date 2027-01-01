@@ -157,8 +157,12 @@ public final class PlaybackSession {
     }
 
     static String describeMode(PlaybackContent content) {
-        if (content.hasMidi() && content.hasPcm()) return "mixed MIDI + PCM";
-        return content.hasPcm() ? "sampled PCM" : "host MIDI";
+        if (content.hasMidi()) return content.hasPcm() ? "mixed MIDI + PCM" : "host MIDI";
+        if (content.program.melody.noteActions.stream()
+                .anyMatch(note -> note.noteOn && content.isRenderedByPcm(note.order))) {
+            return content.program.audio.hasSampleStarts() ? "native synthesis + samples" : "native synthesis";
+        }
+        return "sampled PCM";
     }
 
     private static String describeBackend(boolean midi, PcmPlaybackParticipant pcm) {

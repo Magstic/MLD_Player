@@ -21,10 +21,14 @@ final class FtSynthTables {
     static final int[] LFO_PITCH;
     static final int[] LFO_AMPLITUDE;
     static final int[] PITCH;
+    static final int[] DRUM_PAN;
+    static final int[] DRUM_GAIN;
+    static final int[] DRUM_CUT;
+    static final int[] DRUM_CUT_IMMEDIATELY;
 
     static {
         try (SynthData input = new SynthData("fuetrek-tables.bin")) {
-            input.requireHeader("FTT2");
+            input.requireHeader("FTT3");
             INTERPOLATION = input.readShorts(1025);
             GAIN = input.readShorts(128);
             PAN = input.readShorts(129);
@@ -42,6 +46,10 @@ final class FtSynthTables {
             LFO_PITCH = input.readShorts(63);
             LFO_AMPLITUDE = input.readShorts(29);
             PITCH = input.readShorts(23);
+            DRUM_PAN = input.readSignedBytes(47);
+            DRUM_GAIN = input.readUnsignedShorts(128);
+            DRUM_CUT = input.readSignedBytes(256);
+            DRUM_CUT_IMMEDIATELY = input.readSignedBytes(128);
             input.requireEnd();
         } catch (IOException e) {
             throw new IllegalStateException("Cannot load Fuetrek coefficients", e);

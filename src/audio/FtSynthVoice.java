@@ -49,6 +49,11 @@ final class FtSynthVoice {
         return amplitude.stage != 0;
     }
 
+    // Later envelope stages have lower priority when all voices are occupied.
+    int priority() {
+        return 7 - amplitude.stage;
+    }
+
     // Only the amplitude envelope determines when a voice ends. Skip oscillators,
     // filtering and panning when measuring duration or skipping pre-seek notes.
     void advanceEnvelopeBlock() {
